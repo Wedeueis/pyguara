@@ -330,6 +330,8 @@ are converted). The scan is **one directory deep**, not recursive.
 | `-s, --size` | `2048` | Largest page: `2048` is square, `2048x1024` is not. |
 | `-p, --padding` | `2` | Transparent gutter around each sprite. |
 | `--trim` | off | Cut each sprite's fully transparent border off before packing. |
+| `--incremental` | off | Skip the build when nothing it reads has changed since the one `-m` records. Needs `-m`. |
+| `--watch` | off | Build, then rebuild on every change under `-i` until Ctrl+C. Needs `-m`. |
 | `--fit` | `fixed` | Page size: `fixed` is the full `--size`, `tight` crops to what the page holds, `pot` crops and rounds each side up to a power of two, never past `--size`. |
 
 ### Trimming
@@ -343,6 +345,26 @@ time `AtlasRegion.trimmed` says whether a region was cut, and
 the region lands where the whole image would have. Off by default, because
 trimming changes each region's size, and code that draws a region at its
 rect's size would draw it smaller.
+
+### Rebuilding only on change
+
+`--incremental` hashes the bytes of every file under `-i` (sidecars too),
+the generator's settings and the engine version, and records the hash in
+the metadata as `source_hash`. The next run with the same hash, and every
+page still on disk, prints "Atlas is up to date" and writes nothing.
+File times are not hashed, so a fresh checkout of the same sprites skips
+too, which is what a game's `Makefile` or CI step wants.
+
+`--watch` builds that way, then polls `-i` twice a second and rebuilds once
+the folder has held still for a poll, so a save that writes several files
+rebuilds once. It sees added and deleted files as well as edited ones. A
+build that fails, say from a name collision mid-rename, is reported and
+the watch carries on; the next save that fixes it rebuilds. The atlas's own
+output is never a change, even written inside `-i`.
+
+```bash
+pyguara atlas -i assets/sprites -o build/atlas.png -m build/atlas.json --watch
+```
 
 ### Pages
 
