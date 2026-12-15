@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Sprite Atlas Generator CLI Tool.
 
-Pack multiple sprite images into texture atlas pages using a shelf-packing
-algorithm. Generate both the packed images and JSON metadata for runtime loading.
+Pack multiple sprite images into texture atlas pages. Generate both the packed images and JSON metadata for runtime loading.
 
 Usage:
     pyguara atlas -i assets/sprites/ -o atlas.png -m atlas.json
@@ -17,6 +16,8 @@ from pathlib import Path
 from typing import Any
 
 import click
+
+from pyguara.cli.packing import PACKERS
 
 try:
     from PIL import Image
@@ -65,59 +66,16 @@ class PackedSprite:
         self.original_size = original_size or (width, height)
 
 
-class Shelf:
-    """Represents a horizontal shelf in the shelf-packing algorithm."""
-
-    def __init__(self, y: int, height: int, max_width: int):
-        """Initialize a shelf.
-
-        Args:
-            y (int): Y position of the shelf.
-            height (int): Height of the shelf.
-            max_width (int): Maximum width available.
-        """
-        self.y = y
-        self.height = height
-        self.max_width = max_width
-        self.current_x = 0
-
-    def can_fit(self, width: int, height: int) -> bool:
-        """Check if a sprite can fit on this shelf.
-
-        Args:
-            width (int): Sprite width.
-            height (int): Sprite height.
-
-        Returns:
-            bool: True if the sprite fits, False otherwise.
-        """
-        return self.current_x + width <= self.max_width and height <= self.height
-
-    def add(self, width: int) -> int:
-        """Add a sprite to this shelf and return its X position.
-
-        Args:
-            width (int): Sprite width.
-
-        Returns:
-            int: The X position where the sprite was placed.
-        """
-        x = self.current_x
-        self.current_x += width
-        return x
-
-
 FITS = ("fixed", "tight", "pot")
 """How a page is sized once packed: the full `--size`, cropped to what it
 holds, or cropped and rounded up to a power of two."""
 
 
 class AtlasGenerator:
-    """Generates sprite atlases using a shelf-packing algorithm.
+    """Packs sprites into atlas pages, and writes them with their metadata.
 
-    The algorithm sorts sprites by height (descending) and packs them
-    into horizontal shelves, creating new shelves as needed, and a new page
-    once a page is full.
+    Sprites go on the first page with room, by the chosen packer, and onto
+    a new page once none has room.
     """
 
     def __init__(
@@ -128,6 +86,7 @@ class AtlasGenerator:
         atlas_height: int | None = None,
         trim: bool = False,
         fit: str = "fixed",
+        packer: str = "skyline",
     ):
         """Initialize the atlas generator.
 
@@ -138,10 +97,12 @@ class AtlasGenerator:
             atlas_height: Maximum page height, for a page that is not square.
             trim: Cut each sprite's transparent border off before packing.
             fit: One of `FITS`.
+            packer: A name in `PACKERS`: `skyline` packs mixed sizes
+                densest, `shelf` lays plain rows.
 
         Raises:
-            ValueError: If a size is not positive, padding is negative, or
-                `fit` is not one of `FITS`.
+            ValueError: If a size is not positive, padding is negative,
+                `fit` is not one of `FITS`, or `packer` is unknown.
         """
         if atlas_size <= 0 or (atlas_height is not None and atlas_height <= 0):
             raise ValueError("an atlas page must be at least 1x1 pixel")
@@ -149,11 +110,16 @@ class AtlasGenerator:
             raise ValueError(f"padding cannot be negative, got {padding}")
         if fit not in FITS:
             raise ValueError(f"fit must be one of {', '.join(FITS)}, not {fit!r}")
+        if packer not in PACKERS:
+            raise ValueError(
+                f"packer must be one of {', '.join(PACKERS)}, not {packer!r}"
+            )
         self.atlas_size = atlas_size
         self.atlas_height = atlas_height if atlas_height is not None else atlas_size
         self.padding = padding
         self.trim = trim
         self.fit = fit
+        self.packer = packer
 
     def load_images(
         self,
@@ -273,16 +239,17 @@ class AtlasGenerator:
             (*(_trimmed(img) if self.trim else (img, (0, 0))), name, img.size)
             for name, img in images
         ]
-        # Sort images by height (descending) for better packing; the name
-        # breaks ties so the layout does not depend on the input order.
-        sources.sort(key=lambda source: (-source[0].height, source[2]))
+        # The order each packer does best with; the name breaks ties so the
+        # layout does not depend on the input order.
+        if self.packer == "shelf":
+            sources.sort(key=lambda source: (-source[0].height, source[2]))
+        else:
+            sources.sort(
+                key=lambda source: (-source[0].height, -source[0].width, source[2])
+            )
 
-        page = 0
-        shelves: list[Shelf] = []
-        packed_sprites: list[PackedSprite] = []
-        current_y = 0
-
-        for img, offset, name, original_size in sources:
+        padded: list[tuple[int, int]] = []
+        for img, _offset, name, _size in sources:
             width = img.width + self.padding * 2
             height = img.height + self.padding * 2
             if width > self.atlas_size or height > self.atlas_height:
@@ -295,30 +262,26 @@ class AtlasGenerator:
                     f"(sprite {name!r} needs {width}x{height}px including "
                     f"padding). Try increasing --size or reducing sprite count."
                 )
+            padded.append((width, height))
 
-            shelf = next((s for s in shelves if s.can_fit(width, height)), None)
-            if shelf is None:
-                if current_y + height > self.atlas_height:
-                    page += 1
-                    shelves = []
-                    current_y = 0
-                shelf = Shelf(current_y, height, self.atlas_size)
-                shelves.append(shelf)
-                current_y += height
-            x = shelf.add(width)
-            packed_sprites.append(
-                PackedSprite(
-                    name,
-                    img,
-                    x + self.padding,
-                    shelf.y + self.padding,
-                    img.width,
-                    img.height,
-                    page=page,
-                    offset=offset,
-                    original_size=original_size,
-                )
+        placements = PACKERS[self.packer](padded, self.atlas_size, self.atlas_height)
+        packed_sprites = [
+            PackedSprite(
+                name,
+                img,
+                x + self.padding,
+                y + self.padding,
+                img.width,
+                img.height,
+                page=page,
+                offset=offset,
+                original_size=original_size,
             )
+            for (img, offset, name, original_size), (page, x, y) in zip(
+                sources, placements, strict=True
+            )
+        ]
+        page = max(sprite.page for sprite in packed_sprites)
 
         sizes = [self._page_size(packed_sprites, index) for index in range(page + 1)]
         pages = [Image.new("RGBA", size, (0, 0, 0, 0)) for size in sizes]
@@ -526,6 +489,13 @@ def _parse_size(
     help="Page size: the full --size, tight to what it holds, or tight "
     "rounded up to a power of two (default: fixed)",
 )
+@click.option(
+    "--packer",
+    type=click.Choice(list(PACKERS)),
+    default="skyline",
+    help="skyline packs mixed sizes densest; shelf lays plain rows, as "
+    "older versions did (default: skyline)",
+)
 def atlas(
     input_dir: Path,
     output: Path,
@@ -534,11 +504,11 @@ def atlas(
     padding: int,
     trim: bool,
     fit: str,
+    packer: str,
 ) -> None:  # noqa: D301  (\b is Click's no-wrap marker; r""" would defeat it)
     """Generate a sprite atlas from multiple images.
 
-    Pack sprites from INPUT directory into a texture atlas using a
-    shelf-packing algorithm. Sprites that overflow a page go on the next,
+    Pack sprites from INPUT directory into a texture atlas. Sprites that overflow a page go on the next,
     which needs metadata (-m) to say which page holds each sprite.
 
     \b
@@ -560,6 +530,7 @@ def atlas(
             atlas_height=size[1],
             trim=trim,
             fit=fit,
+            packer=packer,
         )
         generator.generate(
             input_path=input_dir,

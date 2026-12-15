@@ -26,7 +26,8 @@ PIL_AVAILABLE = False
 try:
     from PIL import Image
 
-    from pyguara.cli.atlas_generator import AtlasGenerator, Shelf
+    from pyguara.cli.atlas_generator import AtlasGenerator
+    from pyguara.cli.packing import shelf_pack
 
     PIL_AVAILABLE = True
 except ImportError:
@@ -142,21 +143,9 @@ def test_atlas_list_regions():
 
 @pytest.mark.skipif(not PIL_AVAILABLE, reason="PIL not available")
 def test_shelf_packing():
-    """Shelf should pack sprites horizontally."""
-    shelf = Shelf(y=0, height=64, max_width=256)
-
-    assert shelf.can_fit(64, 64) is True
-    assert shelf.can_fit(256, 64) is True
-    assert shelf.can_fit(257, 64) is False  # Too wide
-    assert shelf.can_fit(64, 65) is False  # Too tall
-
-    x1 = shelf.add(64)
-    assert x1 == 0
-
-    x2 = shelf.add(64)
-    assert x2 == 64
-
-    assert shelf.can_fit(129, 64) is False  # Remaining space only 128
+    """Shelf packing fills a row left to right, then starts the next."""
+    placements = shelf_pack([(64, 64), (64, 64), (128, 64), (64, 64)], 256, 256)
+    assert placements == [(0, 0, 0), (0, 64, 0), (0, 128, 0), (0, 0, 64)]
 
 
 @pytest.mark.skipif(not PIL_AVAILABLE, reason="PIL not available")
