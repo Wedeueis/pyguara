@@ -128,6 +128,7 @@ class AtlasGenerator:
         atlas_height: int | None = None,
         trim: bool = False,
         fit: str = "fixed",
+        recursive: bool = True,
     ):
         """Initialize the atlas generator.
 
@@ -138,6 +139,7 @@ class AtlasGenerator:
             atlas_height: Maximum page height, for a page that is not square.
             trim: Cut each sprite's transparent border off before packing.
             fit: One of `FITS`.
+            recursive: Walk subfolders, naming each sprite by its path.
 
         Raises:
             ValueError: If a size is not positive, padding is negative, or
@@ -154,13 +156,18 @@ class AtlasGenerator:
         self.padding = padding
         self.trim = trim
         self.fit = fit
+        self.recursive = recursive
 
     def load_images(
         self,
         input_path: Path,
         exclude: set[Path] | None = None,
     ) -> list[tuple[str, Image.Image]]:
-        """Load all images from a directory.
+        """Load all images from a directory, and its subfolders if `recursive`.
+
+        A sprite is named by its path below `input_path`, without the
+        extension and with `/` between folders: `enemies/goblin`. Files and
+        folders whose names start with a dot are skipped.
 
         Args:
             input_path (Path): Directory containing sprite images.
@@ -172,7 +179,7 @@ class AtlasGenerator:
 
         Raises:
             ValueError: If no images found, the path is invalid, or two files
-                share a stem (``hero.png`` and ``hero.jpg`` would both claim the
+                share a name (``hero.png`` and ``hero.jpg`` would both claim the
                 region name ``hero`` and silently overwrite each other).
         """
         if not input_path.exists():
@@ -186,8 +193,14 @@ class AtlasGenerator:
         stems: dict[str, list[str]] = {}
         supported_formats = {".png", ".jpg", ".jpeg", ".bmp", ".tga"}
 
-        for file_path in sorted(input_path.iterdir()):
+        candidates = input_path.rglob("*") if self.recursive else input_path.iterdir()
+        for file_path in sorted(candidates):
+            relative = file_path.relative_to(input_path)
+            if any(part.startswith(".") for part in relative.parts):
+                continue
             if file_path.suffix.lower() not in supported_formats:
+                continue
+            if not file_path.is_file():
                 continue
             if file_path.resolve() in excluded:
                 continue
@@ -198,8 +211,8 @@ class AtlasGenerator:
                 # when the mode already matches.
                 with Image.open(file_path) as opened:
                     img: Image.Image = opened.convert("RGBA")
-                name = file_path.stem  # Filename without extension
-                stems.setdefault(name, []).append(file_path.name)
+                name = relative.with_suffix("").as_posix()
+                stems.setdefault(name, []).append(relative.as_posix())
                 images.append((name, img))
             except Exception as e:
                 print(f"Warning: Failed to load {file_path}: {e}")
@@ -526,6 +539,12 @@ def _parse_size(
     help="Page size: the full --size, tight to what it holds, or tight "
     "rounded up to a power of two (default: fixed)",
 )
+@click.option(
+    "--recursive/--flat",
+    default=True,
+    help="Take sprites from subfolders too, named by path such as "
+    "enemies/goblin (default: recursive)",
+)
 def atlas(
     input_dir: Path,
     output: Path,
@@ -534,6 +553,7 @@ def atlas(
     padding: int,
     trim: bool,
     fit: str,
+    recursive: bool,
 ) -> None:  # noqa: D301  (\b is Click's no-wrap marker; r""" would defeat it)
     """Generate a sprite atlas from multiple images.
 
@@ -560,6 +580,7 @@ def atlas(
             atlas_height=size[1],
             trim=trim,
             fit=fit,
+            recursive=recursive,
         )
         generator.generate(
             input_path=input_dir,
