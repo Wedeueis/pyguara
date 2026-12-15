@@ -318,7 +318,10 @@ pyguara atlas -i assets/sprites/ -o build/atlas.png -m build/atlas.json \
 ```
 
 Supported inputs: `.png`, `.jpg`, `.jpeg`, `.bmp`, `.tga` (non-`RGBA` images
-are converted). The scan is **one directory deep**, not recursive.
+are converted). Subfolders are included, and a sprite is named by its
+path below `-i` without the extension: `enemies/goblin.png` is the region
+`enemies/goblin`. `--flat` takes only the top folder. Files and folders
+whose names start with a dot are skipped.
 
 ### Options
 
@@ -330,6 +333,7 @@ are converted). The scan is **one directory deep**, not recursive.
 | `-s, --size` | `2048` | Largest page: `2048` is square, `2048x1024` is not. |
 | `-p, --padding` | `2` | Transparent gutter around each sprite. |
 | `--trim` | off | Cut each sprite's fully transparent border off before packing. |
+| `--recursive/--flat` | recursive | Include subfolders, naming sprites by path. |
 | `--fit` | `fixed` | Page size: `fixed` is the full `--size`, `tight` crops to what the page holds, `pot` crops and rounds each side up to a power of two, never past `--size`. |
 
 ### Trimming
@@ -373,7 +377,8 @@ the new run no longer needs.
 }
 ```
 
-A region's name is the source filename **without extension**. `sprite_count`
+A region's name is the source's path below `-i`, **without extension**,
+with `/` between folders on every platform. `sprite_count`
 always equals `len(regions)`. `atlas_size` is page 0's size. Metadata
 without `pages`, `offset` or `page`, as older versions wrote it, loads as
 one untrimmed page. A page `image` must be a bare file name; a path is
@@ -384,7 +389,7 @@ refused, since the metadata travels with the game's assets.
 The generator refuses ambiguous or impossible input rather than producing a
 subtly wrong atlas:
 
-- **Stem collision.** `hero.png` and `hero.jpg` in the same folder both want
+- **Name collision.** `hero.png` and `hero.jpg` in the same folder both want
   the region name `hero`. This raises `ValueError` naming the offending
   files — rename or remove one.
 - **Sprite doesn't fit.** A sprite larger than `--size` in *either*
