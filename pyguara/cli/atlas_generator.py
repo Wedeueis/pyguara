@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Sprite Atlas Generator CLI Tool.
 
-Pack multiple sprite images into texture atlas pages using a shelf-packing
-algorithm. Generate both the packed images and JSON metadata for runtime loading.
+Pack multiple sprite images into texture atlas pages. Generate both the packed images and JSON metadata for runtime loading.
 
 Usage:
     pyguara atlas -i assets/sprites/ -o atlas.png -m atlas.json
@@ -11,15 +10,20 @@ Usage:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import sys
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
 import click
 
+from pyguara import __version__
+from pyguara.cli.packing import PACKERS
 from pyguara.resources.meta import SpritesheetMeta, TextureMeta
 
 try:
@@ -98,59 +102,16 @@ class PackedSprite:
         self.original_size = original_size or (width, height)
 
 
-class Shelf:
-    """Represents a horizontal shelf in the shelf-packing algorithm."""
-
-    def __init__(self, y: int, height: int, max_width: int):
-        """Initialize a shelf.
-
-        Args:
-            y (int): Y position of the shelf.
-            height (int): Height of the shelf.
-            max_width (int): Maximum width available.
-        """
-        self.y = y
-        self.height = height
-        self.max_width = max_width
-        self.current_x = 0
-
-    def can_fit(self, width: int, height: int) -> bool:
-        """Check if a sprite can fit on this shelf.
-
-        Args:
-            width (int): Sprite width.
-            height (int): Sprite height.
-
-        Returns:
-            bool: True if the sprite fits, False otherwise.
-        """
-        return self.current_x + width <= self.max_width and height <= self.height
-
-    def add(self, width: int) -> int:
-        """Add a sprite to this shelf and return its X position.
-
-        Args:
-            width (int): Sprite width.
-
-        Returns:
-            int: The X position where the sprite was placed.
-        """
-        x = self.current_x
-        self.current_x += width
-        return x
-
-
 FITS = ("fixed", "tight", "pot")
 """How a page is sized once packed: the full `--size`, cropped to what it
 holds, or cropped and rounded up to a power of two."""
 
 
 class AtlasGenerator:
-    """Generates sprite atlases using a shelf-packing algorithm.
+    """Packs sprites into atlas pages, and writes them with their metadata.
 
-    The algorithm sorts sprites by height (descending) and packs them
-    into horizontal shelves, creating new shelves as needed, and a new page
-    once a page is full.
+    Sprites go on the first page with room, by the chosen packer, and onto
+    a new page once none has room.
     """
 
     def __init__(
@@ -162,6 +123,7 @@ class AtlasGenerator:
         trim: bool = False,
         fit: str = "fixed",
         recursive: bool = True,
+        packer: str = "skyline",
     ):
         """Initialize the atlas generator.
 
@@ -173,10 +135,12 @@ class AtlasGenerator:
             trim: Cut each sprite's transparent border off before packing.
             fit: One of `FITS`.
             recursive: Walk subfolders, naming each sprite by its path.
+            packer: A name in `PACKERS`: `skyline` packs mixed sizes
+                densest, `shelf` lays plain rows.
 
         Raises:
-            ValueError: If a size is not positive, padding is negative, or
-                `fit` is not one of `FITS`.
+            ValueError: If a size is not positive, padding is negative,
+                `fit` is not one of `FITS`, or `packer` is unknown.
         """
         if atlas_size <= 0 or (atlas_height is not None and atlas_height <= 0):
             raise ValueError("an atlas page must be at least 1x1 pixel")
@@ -184,12 +148,17 @@ class AtlasGenerator:
             raise ValueError(f"padding cannot be negative, got {padding}")
         if fit not in FITS:
             raise ValueError(f"fit must be one of {', '.join(FITS)}, not {fit!r}")
+        if packer not in PACKERS:
+            raise ValueError(
+                f"packer must be one of {', '.join(PACKERS)}, not {packer!r}"
+            )
         self.atlas_size = atlas_size
         self.atlas_height = atlas_height if atlas_height is not None else atlas_size
         self.padding = padding
         self.trim = trim
         self.fit = fit
         self.recursive = recursive
+        self.packer = packer
 
     def load_images(
         self,
@@ -369,16 +338,17 @@ class AtlasGenerator:
             )
             for name, img in images
         ]
-        # Sort images by height (descending) for better packing; the name
-        # breaks ties so the layout does not depend on the input order.
-        sources.sort(key=lambda source: (-source[0].height, source[2]))
+        # The order each packer does best with; the name breaks ties so the
+        # layout does not depend on the input order.
+        if self.packer == "shelf":
+            sources.sort(key=lambda source: (-source[0].height, source[2]))
+        else:
+            sources.sort(
+                key=lambda source: (-source[0].height, -source[0].width, source[2])
+            )
 
-        page = 0
-        shelves: list[Shelf] = []
-        packed_sprites: list[PackedSprite] = []
-        current_y = 0
-
-        for img, offset, name, original_size in sources:
+        padded: list[tuple[int, int]] = []
+        for img, _offset, name, _size in sources:
             width = img.width + self.padding * 2
             height = img.height + self.padding * 2
             if width > self.atlas_size or height > self.atlas_height:
@@ -391,30 +361,26 @@ class AtlasGenerator:
                     f"(sprite {name!r} needs {width}x{height}px including "
                     f"padding). Try increasing --size or reducing sprite count."
                 )
+            padded.append((width, height))
 
-            shelf = next((s for s in shelves if s.can_fit(width, height)), None)
-            if shelf is None:
-                if current_y + height > self.atlas_height:
-                    page += 1
-                    shelves = []
-                    current_y = 0
-                shelf = Shelf(current_y, height, self.atlas_size)
-                shelves.append(shelf)
-                current_y += height
-            x = shelf.add(width)
-            packed_sprites.append(
-                PackedSprite(
-                    name,
-                    img,
-                    x + self.padding,
-                    shelf.y + self.padding,
-                    img.width,
-                    img.height,
-                    page=page,
-                    offset=offset,
-                    original_size=original_size,
-                )
+        placements = PACKERS[self.packer](padded, self.atlas_size, self.atlas_height)
+        packed_sprites = [
+            PackedSprite(
+                name,
+                img,
+                x + self.padding,
+                y + self.padding,
+                img.width,
+                img.height,
+                page=page,
+                offset=offset,
+                original_size=original_size,
             )
+            for (img, offset, name, original_size), (page, x, y) in zip(
+                sources, placements, strict=True
+            )
+        ]
+        page = max(sprite.page for sprite in packed_sprites)
 
         sizes = [self._page_size(packed_sprites, index) for index in range(page + 1)]
         pages = [Image.new("RGBA", size, (0, 0, 0, 0)) for size in sizes]
@@ -458,6 +424,46 @@ class AtlasGenerator:
             width = min(_power_of_two(width), self.atlas_size)
             height = min(_power_of_two(height), self.atlas_height)
         return width, height
+
+    def source_hash(
+        self, input_path: Path, output_path: Path, metadata_path: Path | None
+    ) -> str:
+        """A hash of every input file's bytes and of this generator's settings.
+
+        Two builds with the same hash write the same atlas, so a build whose
+        metadata already holds it can be skipped. File times are left out,
+        so a fresh checkout of unchanged sprites hashes the same.
+        """
+        digest = hashlib.sha256()
+        digest.update(f"{__version__}|{sorted(vars(self).items())!r}".encode())
+        for path in _source_files(input_path, output_path, metadata_path):
+            digest.update(path.relative_to(input_path).as_posix().encode() + b"\0")
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+        return digest.hexdigest()
+
+    def generate_if_changed(
+        self, input_path: Path, output_path: Path, metadata_path: Path
+    ) -> bool:
+        """Generate the atlas unless the last build was from the same inputs.
+
+        The last build is the one `metadata_path` records, and it counts only
+        while all its pages are still there.
+
+        Returns:
+            True if it built, False if it skipped.
+
+        Raises:
+            ValueError: As `generate()` raises it.
+        """
+        current = self.source_hash(input_path, output_path, metadata_path)
+        if _built_from(current, output_path, metadata_path):
+            print(f"Atlas is up to date: {output_path}")
+            return False
+        self.generate(input_path, output_path, metadata_path)
+        recorded = json.loads(metadata_path.read_text(encoding="utf-8"))
+        recorded["source_hash"] = current
+        metadata_path.write_text(json.dumps(recorded, indent=2), encoding="utf-8")
+        return True
 
     def generate(
         self,
@@ -672,6 +678,107 @@ def _detail_fields(details: SpriteDetails | None) -> dict[str, Any]:
     return extra
 
 
+def _source_files(
+    input_path: Path, output_path: Path, metadata_path: Path | None
+) -> list[Path]:
+    """Every file under `input_path` a build could read, outputs left out.
+
+    Wider than the images a build packs: a sidecar or a file that is about
+    to become an image counts too, so a watch sees every edit.
+    """
+    outputs = {
+        output_path.resolve(),
+        *(p.resolve() for p in _previous_pages(output_path, metadata_path)),
+    }
+    if metadata_path is not None:
+        outputs.add(metadata_path.resolve())
+    return sorted(
+        path
+        for path in input_path.rglob("*")
+        if path.is_file()
+        and not any(part.startswith(".") for part in path.relative_to(input_path).parts)
+        and path.resolve() not in outputs
+    )
+
+
+def _built_from(source_hash: str, output_path: Path, metadata_path: Path) -> bool:
+    """Whether `metadata_path` records a build from `source_hash` whose pages remain."""
+    try:
+        recorded = json.loads(metadata_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(recorded, dict) or recorded.get("source_hash") != source_hash:
+        return False
+    pages = recorded.get("pages", [])
+    names = [entry.get("image") for entry in pages if isinstance(entry, dict)]
+    return bool(names) and all(
+        isinstance(name, str) and output_path.with_name(name).is_file()
+        for name in names
+    )
+
+
+def _snapshot(
+    input_path: Path, output_path: Path, metadata_path: Path | None
+) -> list[tuple[str, int, int]]:
+    """Each input file's path, modification time and size: cheap to compare."""
+    snapshot = []
+    for path in _source_files(input_path, output_path, metadata_path):
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        snapshot.append((path.as_posix(), stat.st_mtime_ns, stat.st_size))
+    return snapshot
+
+
+def watch_atlas(
+    generator: AtlasGenerator,
+    input_path: Path,
+    output_path: Path,
+    metadata_path: Path,
+    *,
+    interval: float = 0.5,
+    should_stop: Callable[[], bool] = lambda: False,
+    sleep: Callable[[float], None] = time.sleep,
+) -> int:
+    """Build the atlas, then rebuild it whenever a file under `input_path` changes.
+
+    A change is acted on once the folder has held still for one `interval`,
+    so a save that writes several files rebuilds once. A failed build is
+    reported and the watch goes on, since the next save may fix it.
+
+    Returns:
+        How many builds ran, skipped ones not counted.
+    """
+    builds = 0
+
+    def build() -> None:
+        nonlocal builds
+        try:
+            if generator.generate_if_changed(input_path, output_path, metadata_path):
+                builds += 1
+        except Exception as e:
+            print(f"Error: {e}", file=sys.stderr)
+
+    build()
+    seen = _snapshot(input_path, output_path, metadata_path)
+    while not should_stop():
+        sleep(interval)
+        current = _snapshot(input_path, output_path, metadata_path)
+        if current == seen:
+            continue
+        # Wait for the folder to hold still before building.
+        while not should_stop():
+            sleep(interval)
+            settled = _snapshot(input_path, output_path, metadata_path)
+            if settled == current:
+                break
+            current = settled
+        build()
+        seen = _snapshot(input_path, output_path, metadata_path)
+    return builds
+
+
 def _trimmed(image: Image.Image) -> tuple[Image.Image, tuple[int, int]]:
     """Cut `image`'s fully transparent border off, keeping where it was.
 
@@ -775,6 +882,24 @@ def _parse_size(
     help="Take sprites from subfolders too, named by path such as "
     "enemies/goblin (default: recursive)",
 )
+@click.option(
+    "--packer",
+    type=click.Choice(list(PACKERS)),
+    default="skyline",
+    help="skyline packs mixed sizes densest; shelf lays plain rows, as "
+    "older versions did (default: skyline)",
+)
+@click.option(
+    "--incremental",
+    is_flag=True,
+    help="Skip the build when the sprites and settings match the last one, "
+    "as recorded in -m",
+)
+@click.option(
+    "--watch",
+    is_flag=True,
+    help="Build, then rebuild whenever a file under -i changes, until Ctrl+C. Needs -m",
+)
 def atlas(
     input_dir: Path,
     output: Path,
@@ -784,11 +909,13 @@ def atlas(
     trim: bool,
     fit: str,
     recursive: bool,
+    packer: str,
+    incremental: bool,
+    watch: bool,
 ) -> None:  # noqa: D301  (\b is Click's no-wrap marker; r""" would defeat it)
     """Generate a sprite atlas from multiple images.
 
-    Pack sprites from INPUT directory into a texture atlas using a
-    shelf-packing algorithm. Sprites that overflow a page go on the next,
+    Pack sprites from INPUT directory into a texture atlas. Sprites that overflow a page go on the next,
     which needs metadata (-m) to say which page holds each sprite.
 
     \b
@@ -811,12 +938,28 @@ def atlas(
             trim=trim,
             fit=fit,
             recursive=recursive,
+            packer=packer,
         )
-        generator.generate(
-            input_path=input_dir,
-            output_path=output,
-            metadata_path=metadata,
-        )
+        if (incremental or watch) and metadata is None:
+            raise click.UsageError("--incremental and --watch need -m")
+        if watch:
+            assert metadata is not None
+            click.echo(f"Watching {input_dir}; Ctrl+C to stop")
+            try:
+                watch_atlas(generator, input_dir, output, metadata)
+            except KeyboardInterrupt:
+                return
+        elif incremental:
+            assert metadata is not None
+            generator.generate_if_changed(input_dir, output, metadata)
+        else:
+            generator.generate(
+                input_path=input_dir,
+                output_path=output,
+                metadata_path=metadata,
+            )
+    except click.UsageError:
+        raise
     except Exception as e:
         click.echo(click.style(f"Error: {e}", fg="red"), err=True)
         raise SystemExit(1) from e
