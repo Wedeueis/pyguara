@@ -9,6 +9,7 @@ of truth for all game assets. It handles:
 """
 
 import json
+import math
 import os
 import time
 from collections import OrderedDict
@@ -1178,6 +1179,8 @@ class ResourceManager:
                     original_size=_int_pair(region_data["original_size"]),
                     offset=_int_pair(region_data.get("offset", (0, 0))),
                     page=int(region_data.get("page", 0)),
+                    pivot=_optional_pivot(region_data.get("pivot")),
+                    nine_slice=_optional_insets(region_data.get("nine_slice")),
                 )
             except KeyError as e:
                 raise InvalidMetadataError(
@@ -1205,9 +1208,24 @@ class ResourceManager:
             except Exception as e:
                 raise ResourceLoadError(page_path, str(e)) from e
 
-        atlas = Atlas(
-            texture=pages[0], regions=regions, pages=pages, path=metadata_path
-        )
+        sequences = metadata.get("sequences", {})
+        if not isinstance(sequences, dict) or not all(
+            isinstance(frames, list) and all(isinstance(f, str) for f in frames)
+            for frames in sequences.values()
+        ):
+            raise InvalidMetadataError(
+                metadata_path, "'sequences' must map names to lists of region names"
+            )
+        try:
+            atlas = Atlas(
+                texture=pages[0],
+                regions=regions,
+                pages=pages,
+                path=metadata_path,
+                sequences=sequences,
+            )
+        except ValueError as e:
+            raise InvalidMetadataError(metadata_path, str(e)) from e
 
         logger.debug("Loaded atlas '%s' with %d regions", atlas_path, len(regions))
 
@@ -1218,6 +1236,43 @@ def _int_pair(value: Any) -> tuple[int, int]:
     """Read a two-number list from atlas metadata, as integers."""
     first, second = value
     return int(first), int(second)
+
+
+def _optional_pivot(value: Any) -> tuple[float, float] | None:
+    """Read a region's pivot: two finite numbers, or None when absent.
+
+    Raises:
+        ValueError: If it is present and not two finite numbers.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, list) or len(value) != 2:
+        raise ValueError(f"pivot must be [x, y], got {value!r}")
+    x, y = (float(v) for v in value)
+    if not (math.isfinite(x) and math.isfinite(y)):
+        raise ValueError(f"pivot must be finite, got {value!r}")
+    return (x, y)
+
+
+def _optional_insets(value: Any) -> tuple[int, int, int, int] | None:
+    """Read a region's nine-slice insets: four non-negative ints, or None.
+
+    Raises:
+        ValueError: If it is present and not four non-negative integers.
+    """
+    if value is None:
+        return None
+    if (
+        not isinstance(value, list)
+        or len(value) != 4
+        or not all(isinstance(v, int) and not isinstance(v, bool) for v in value)
+        or min(value) < 0
+    ):
+        raise ValueError(
+            f"nine_slice must be [left, top, right, bottom] in pixels, got {value!r}"
+        )
+    left, top, right, bottom = value
+    return (left, top, right, bottom)
 
 
 def _atlas_page_paths(

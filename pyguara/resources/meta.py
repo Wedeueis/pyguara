@@ -86,6 +86,10 @@ class TextureMeta(AssetMeta):
         srgb: Whether the texture is in sRGB color space.
         wrap_s: Horizontal texture wrapping (repeat, clamp, mirror).
         wrap_t: Vertical texture wrapping (repeat, clamp, mirror).
+        pivot: The point a sprite is placed and turned by, in pixels from
+            the image's (or a frame's) top-left, or None for its centre.
+        nine_slice: The `[left, top, right, bottom]` insets that stay
+            unstretched when the sprite is drawn as a nine-patch, or None.
     """
 
     filter: str = "nearest"
@@ -94,6 +98,8 @@ class TextureMeta(AssetMeta):
     srgb: bool = True
     wrap_s: str = "clamp"
     wrap_t: str = "clamp"
+    pivot: list[float] | None = None
+    nine_slice: list[int] | None = None
 
     def get_filter_mode(self) -> TextureFilter:
         """Get the filter mode as enum."""
@@ -129,22 +135,26 @@ class AudioMeta(AssetMeta):
 
 
 @dataclass
-class SpritesheetMeta(AssetMeta):
-    """Import settings for spritesheet assets.
+class SpritesheetMeta(TextureMeta):
+    """Import settings for a spritesheet: a texture cut into a grid of frames.
+
+    Being a `TextureMeta`, its texture settings apply to the sheet, and its
+    `pivot` and `nine_slice` to each frame.
 
     Attributes:
         frame_width: Width of each frame in pixels.
         frame_height: Height of each frame in pixels.
         margin: Margin around the spritesheet in pixels.
         spacing: Spacing between frames in pixels.
-        filter: Texture filtering mode.
+        frame_count: How many frames the grid holds, row by row; 0 for every
+            cell.
     """
 
     frame_width: int = 32
     frame_height: int = 32
     margin: int = 0
     spacing: int = 0
-    filter: str = "nearest"
+    frame_count: int = 0
 
 
 # Registry of meta types by name
