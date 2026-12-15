@@ -348,6 +348,32 @@ the region lands where the whole image would have. Off by default, because
 trimming changes each region's size, and code that draws a region at its
 rect's size would draw it smaller.
 
+### Pivots, nine-slices and spritesheets
+
+A sprite's `.meta` sidecar (`hero.png.meta`, the file the resource loaders
+read) adds to its region:
+
+```json
+{ "pivot": [8, 22] }
+{ "nine_slice": [4, 6, 4, 6] }
+{ "type": "spritesheet", "frame_width": 16, "frame_height": 16,
+  "margin": 0, "spacing": 1, "frame_count": 6, "pivot": [8, 15] }
+```
+
+- `pivot` is in pixels from the source image's top-left, so it holds with
+  or without `--trim`.
+- `nine_slice` is `[left, top, right, bottom]`. A nine-slice sprite is
+  never trimmed, since its insets are measured from its edges.
+- A spritesheet is cut row by row, as `SpriteSheet.slice_grid` cuts it, and
+  each frame is a region of its own: `goblin/walk/0`, `goblin/walk/1` and so
+  on. `sequences` in the metadata lists them in order, and
+  `Atlas.frames("goblin/walk")` returns them. Its `pivot` and `nine_slice`
+  apply to each frame.
+
+A sidecar that is not JSON, names a type other than `texture` or
+`spritesheet`, has a field its type does not, or gives a pivot, insets or
+grid that cannot apply, stops the build with the file named.
+
 ### Pages
 
 Sprites that overflow a page go on the next one. Page 0 is the `-o` file,
@@ -372,13 +398,16 @@ the new run no longer needs.
   ],
   "regions": {
     "player": { "x": 2, "y": 2, "width": 40, "height": 58,
-                "original_size": [64, 64], "offset": [12, 6], "page": 0 }
-  }
+                "original_size": [64, 64], "offset": [12, 6], "page": 0,
+                "pivot": [32.0, 60.0] }
+  },
+  "sequences": { "goblin/walk": ["goblin/walk/0", "goblin/walk/1"] }
 }
 ```
 
 A region's name is the source's path below `-i`, **without extension**,
-with `/` between folders on every platform. `sprite_count`
+with `/` between folders on every platform. `pivot`, `nine_slice` and `sequences` appear only when a sidecar gave them.
+`sprite_count`
 always equals `len(regions)`. `atlas_size` is page 0's size. Metadata
 without `pages`, `offset` or `page`, as older versions wrote it, loads as
 one untrimmed page. A page `image` must be a bare file name; a path is

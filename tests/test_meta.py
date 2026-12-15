@@ -316,6 +316,22 @@ class TestMetaLoaderLoadMeta:
         assert result.frame_width == 64
         assert result.frame_height == 64
 
+    def test_a_spritesheet_meta_is_the_sheets_texture_meta(
+        self, tmp_path: Path
+    ) -> None:
+        """A sheet's filter reaches the texture loaders, which take TextureMeta."""
+        loader = MetaLoader()
+        asset_path = tmp_path / "sheet.png"
+        (tmp_path / "sheet.png.meta").write_text(
+            json.dumps({"type": "spritesheet", "filter": "linear", "pivot": [4, 8]})
+        )
+
+        result = loader.get_or_default(str(asset_path), TextureMeta)
+
+        assert isinstance(result, SpritesheetMeta)
+        assert result.get_filter_mode() == TextureFilter.LINEAR
+        assert result.pivot == [4, 8]
+
     def test_load_meta_infers_type_from_extension(self, tmp_path: Path) -> None:
         loader = MetaLoader()
         asset_path = tmp_path / "test.png"

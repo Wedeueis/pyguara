@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from pyguara.common.types import Rect, Vector2
+from pyguara.graphics.ninepatch import NinePatchMetrics
 from pyguara.resources.types import Resource, Texture
 
 
@@ -30,6 +31,10 @@ class AtlasRegion:
         original_size (tuple[int, int]): The source image's size before trimming.
         offset (tuple[int, int]): Where `rect`'s top-left sat in the source image.
         page (int): Which of the atlas's textures holds the region.
+        pivot: The point the sprite is placed and turned by, in pixels from
+            the source image's top-left, or None for its centre.
+        nine_slice: The `(left, top, right, bottom)` insets kept unstretched
+            when drawn as a nine-patch, or None.
     """
 
     name: str
@@ -37,6 +42,16 @@ class AtlasRegion:
     original_size: tuple[int, int]
     offset: tuple[int, int] = (0, 0)
     page: int = 0
+    pivot: tuple[float, float] | None = None
+    nine_slice: tuple[int, int, int, int] | None = None
+
+    @property
+    def nine_patch(self) -> NinePatchMetrics | None:
+        """The nine-slice insets as `NinePatchMetrics`, or None."""
+        if self.nine_slice is None:
+            return None
+        left, top, right, bottom = self.nine_slice
+        return NinePatchMetrics(left=left, right=right, top=top, bottom=bottom)
 
     @property
     def trimmed(self) -> bool:
@@ -67,6 +82,7 @@ class Atlas(Resource):
     Attributes:
         pages (list[Texture]): The packed textures, page 0 first.
         regions (Dict[str, AtlasRegion]): Mapping of sprite names to their regions.
+        sequences: Each spritesheet's frame regions, in order, by its name.
     """
 
     def __init__(
@@ -75,6 +91,7 @@ class Atlas(Resource):
         regions: dict[str, AtlasRegion],
         pages: list[Texture] | None = None,
         path: str = "",
+        sequences: dict[str, list[str]] | None = None,
     ):
         """Initialize the atlas.
 
@@ -83,10 +100,12 @@ class Atlas(Resource):
             regions (Dict[str, AtlasRegion]): Mapping of sprite names to regions.
             pages: Every page's texture, `texture` first. None means one page.
             path: The region map it was read from, if any.
+            sequences: Frame region names by spritesheet name.
 
         Raises:
-            ValueError: If `pages` does not start with `texture`, or a region
-                names a page the atlas does not have.
+            ValueError: If `pages` does not start with `texture`, a region
+                names a page the atlas does not have, or a sequence names a
+                region it does not have.
         """
         super().__init__(path)
         self.pages = [texture] if pages is None else list(pages)
@@ -99,6 +118,23 @@ class Atlas(Resource):
                     f"atlas has {len(self.pages)}"
                 )
         self.regions = regions
+        self.sequences = dict(sequences or {})
+        for sequence, frames in self.sequences.items():
+            missing = [frame for frame in frames if frame not in regions]
+            if missing:
+                raise ValueError(
+                    f"sequence {sequence!r} names regions the atlas lacks: {missing}"
+                )
+
+    def frames(self, name: str) -> list[AtlasRegion]:
+        """The frame regions of the spritesheet `name`, in order.
+
+        Raises:
+            KeyError: If the atlas has no spritesheet of that name.
+        """
+        if name not in self.sequences:
+            raise KeyError(f"the atlas has no frame sequence {name!r}")
+        return [self.regions[frame] for frame in self.sequences[name]]
 
     @property
     def native_handle(self) -> Any:
