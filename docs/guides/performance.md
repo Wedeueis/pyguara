@@ -1667,6 +1667,39 @@ The last row measures thread-pool overhead, not disk: 2.5 MB out of the
 page cache costs 0.17 ms, less than the ~0.7 ms it takes to hand the work
 to a pool. Quoted so nobody reads it as "file I/O does not parallelise".
 
+## Atlas packing
+
+`pyguara atlas` packs with a skyline by default: each sprite drops to where
+its top lands lowest. It replaced shelf packing, which laid rows as tall as
+their first sprite and is still `--packer shelf`. Seeded sprite sets, sizes
+including padding, sorted tallest first as the generator sorts them. Each
+cell is pages used, how full the pages are (the last page measured by the
+box its sprites fill, which is what `--fit tight` writes), and the best of
+three runs. Intel i5-10400F, CPython 3.12:
+
+| Sprites | Packer | 256×256 pages | 512×512 pages | 1024×1024 pages |
+| --- | --- | --- | --- | --- |
+| 400 mixed, 12-100 px | shelf | 24, 78.5%, 0.2 ms | 5, 93.0%, 0.3 ms | 2, 94.8%, 0.3 ms |
+| | skyline | **21**, 91.0%, 7.2 ms | 5, 92.9%, 4.6 ms | 2, 94.0%, 4.1 ms |
+| 300 tiles of 36 px, 80 wider or taller | shelf | 12, 84.1%, 0.2 ms | 3, 89.6%, 0.3 ms | 1, 92.0%, 0.3 ms |
+| | skyline | **11**, 93.6%, 1.9 ms | 3, 94.2%, 1.3 ms | 1, 96.8%, 1.2 ms |
+| 300 tall and thin | shelf | 8, 85.6%, 0.2 ms | 2, 84.4%, 0.2 ms | 1, 83.5%, 0.2 ms |
+| | skyline | 8, 90.3%, 5.2 ms | 2, 92.9%, 5.2 ms | 1, 88.1%, 7.5 ms |
+| 400, half wide and half tall | shelf | 17, 73.1%, 0.3 ms | 4, 82.0%, 0.3 ms | 1, 85.8%, 0.4 ms |
+| | skyline | **15**, 83.6%, 18.0 ms | 4, 86.9%, 13.0 ms | 1, 90.7%, 8.4 ms |
+| 3000 mixed, 12-68 px | shelf | 86, 86.8%, 2.3 ms | 20, 93.6%, 2.8 ms | 5, 96.7%, 3.4 ms |
+| | skyline | **80**, 93.7%, 87.1 ms | 20, 95.1%, 38.8 ms | 5, 97.4%, 18.7 ms |
+
+The skyline never needs more pages, needs up to an eighth fewer when pages are
+small, and fills the last page better in all but two cells, where it is
+within 1%. It costs milliseconds where shelves cost fractions of one, but
+under 90 ms for 3000 sprites is small beside writing the pages out.
+
+MaxRects (best short side fit) was measured on the same sets and not
+kept. It saved a page or two on 256-pixel pages, but filled a cropped
+last page worst of the three (61% on the tiles at 1024) and took up to
+1.4 s for 400 sprites, from pruning its overlapping free rectangles.
+
 ## The garbage collector
 
 CPython's cycle collector runs a **full** collection now and then, and a full

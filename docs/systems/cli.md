@@ -306,9 +306,10 @@ the host platform's name is used.
 
 ## `pyguara atlas`
 
-Packs every image in a directory into atlas pages using a shelf-packing
-algorithm (sprites sorted tallest-first, laid into horizontal rows), and
-writes JSON metadata the engine's `ResourceManager.load_atlas` reads back.
+Packs every image in a directory into atlas pages, and writes JSON metadata
+the engine's `ResourceManager.load_atlas` reads back. Sprites are sorted
+tallest first and packed with a skyline: each drops to where its top lands
+lowest, then leftmost, on the first page with room.
 
 ```bash
 pyguara atlas -i assets/sprites/ -o build/atlas.png -m build/atlas.json
@@ -334,6 +335,7 @@ whose names start with a dot are skipped.
 | `-p, --padding` | `2` | Transparent gutter around each sprite. |
 | `--trim` | off | Cut each sprite's fully transparent border off before packing. |
 | `--recursive/--flat` | recursive | Include subfolders, naming sprites by path. |
+| `--packer` | `skyline` | `skyline` packs mixed sizes densest; `shelf` lays rows as tall as their first sprite, as older versions did. Measured in `docs/guides/performance.md`. |
 | `--fit` | `fixed` | Page size: `fixed` is the full `--size`, `tight` crops to what the page holds, `pot` crops and rounds each side up to a power of two, never past `--size`. |
 
 ### Trimming
