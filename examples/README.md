@@ -1,11 +1,23 @@
 # PyGuara Showcase & Tutorials
 
-This directory contains the tutorial series, seven capstone demos and a networking demo.
+This directory contains the tutorial series, seven capstone demos, a networking demo and
+`lantern`, the smallest whole game here.
 
 Run them from the repository root, in the environment `uv sync --all-extras`
 makes. That install puts `pyguara` and `games` on the import path, so no
 demo edits `sys.path`, and each also runs as a module:
 `uv run python -m examples.boot_process.main`.
+
+## Lantern
+
+[lantern](./lantern) is a crypt to walk through by lantern light. Start here
+to see what a game looks like on what the engine sets up by itself: a map drawn
+in Tiled that shows, blocks and casts shadows, a character, lights, coins and a
+label, in one scene file.
+
+* **Key Concepts:** `use_physics`, `use_lighting`, `TilemapView`,
+  `TileCollision`, `LightOccluder`, `CharacterMover`, `TriggerVolume`.
+* **Run:** `uv run python -m examples.lantern.main`
 
 ## Tutorial Series (The Learning Path)
 

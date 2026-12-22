@@ -1625,6 +1625,38 @@ renderer ever became the fallback for a machine with no GPU.
 
 ---
 
+### Shadows -- milliseconds a frame, on the CPU
+
+Working out how far each light reaches, in Rust, for lights of radius 300 and
+square occluders of 32 pixels scattered over 1920x1080, 2,048 directions a
+light. Without a `LightOccluder` in the scene none of it runs. Median of 30,
+2026-12-22.
+
+| Lights | Occluders | ms |
+| --- | --- | --- |
+| 8 | 50 | 0.20 |
+| 8 | 500 | 0.69 |
+| 32 | 500 | 2.7 |
+| 32 | 2,000 | 9.2 |
+
+Following the occluders costs 0.02 ms a frame for 50 and 1.2 ms for 2,000. A
+map's solid tiles are merged into a few rectangles first, so a room is tens of
+occluders. The GPU reads the result 13 times for each pixel a shadowed light
+covers; that part was not measured.
+
+## Trigger volumes
+
+Finding the characters in 20 volumes, for characters moved without a body.
+Before, a character without a body never set off a volume, so the time was
+zero and so was the result. Milliseconds a tick, 2026-12-22.
+
+| Characters | ms |
+| --- | --- |
+| 0 volumes, any number | 0 |
+| 100 | 0.23 |
+| 1,000 | 1.9 |
+| 5,000 | 10.5 |
+
 ## Resource loading, and the GIL
 
 What decides the shape of asynchronous loading here. `pygame-ce` decodes

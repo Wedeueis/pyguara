@@ -24,6 +24,7 @@ GRAPH_DEMOS = [
     "tamandua_murundus",
     "quintal_cerrado",
     "guara_falcao",
+    "lantern",
 ]
 
 _SCRIPT = Path(__file__).with_name("_graph_demo_frame.py")

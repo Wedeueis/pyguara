@@ -51,6 +51,7 @@ class SceneManager:
     def __init__(self) -> None:
         """Initialize Scene Manager."""
         self._scenes: dict[str, Scene] = {}
+        self._screen_size: tuple[int, int] | None = None
         self._current_scene: Scene | None = None
         self._container: DIContainer | None = None  # Store container ref
         self._transition_manager = TransitionManager()
@@ -127,13 +128,21 @@ class SceneManager:
             scene.resolve_dependencies(self._container)
 
     def set_screen_size(self, width: int, height: int) -> None:
-        """Set screen dimensions for transitions.
+        """Set the size of the picture, for transitions and the scenes' cameras.
+
+        A camera that a scene gave a size of its own, as for a split screen,
+        keeps it.
 
         Args:
             width: Screen width in pixels
             height: Screen height in pixels
         """
         self._transition_manager.set_screen_size(width, height)
+        before, self._screen_size = self._screen_size, (width, height)
+        for scene in self._scenes.values():
+            camera = scene.camera
+            if camera is not None and camera.viewport_size == before:
+                camera.set_viewport_size(width, height)
 
     def switch_to(self, scene_name: str, transition: Transition | None = None) -> None:
         """Replace the whole scene stack with one scene.
@@ -534,20 +543,21 @@ class SceneManager:
                 transform.previous_position = transform.position
                 transform.previous_rotation = transform.rotation
 
-    def update(self, dt: float) -> None:
+    def update(self, dt: float, alpha: float = 1.0) -> None:
         """Variable-rate update for UI and smooth animations.
 
         Called once per frame at display framerate.
 
         Args:
             dt: Delta time in seconds (variable).
+            alpha: How far this frame sits between the last two fixed steps,
+                which each scene can read as `render_alpha`.
         """
         # Update transition
         self._transition_manager.update(dt)
 
         for scene in self._active_layer_scenes():
-            scene.system_manager.variable_update(dt)
-            scene.update(dt)
+            self._update_scene(scene, dt, alpha)
 
         if self.is_transitioning():
             return
@@ -555,11 +565,20 @@ class SceneManager:
         # Update all active scenes (in order, bottom to top)
         scenes_to_update = self._get_active_scenes()
         for scene in reversed(scenes_to_update):
-            # Systems first, then the scene, mirroring fixed_update() -- a
-            # scene's own update() should see whatever its systems just
-            # did, not the previous frame's.
-            scene.system_manager.variable_update(dt)
-            scene.update(dt)
+            self._update_scene(scene, dt, alpha)
+
+    @staticmethod
+    def _update_scene(scene: Scene, dt: float, alpha: float) -> None:
+        """Update a scene's systems, then the scene, then its camera.
+
+        The scene sees what its systems just did, and the camera goes where
+        both have put what it follows.
+        """
+        scene.render_alpha = alpha
+        scene.system_manager.variable_update(dt)
+        scene.update(dt)
+        if scene.camera is not None:
+            scene.camera.update(dt, alpha)
 
     def _get_active_scenes(self) -> list[Scene]:
         """Get list of scenes that should receive updates.

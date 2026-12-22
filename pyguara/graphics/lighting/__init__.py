@@ -3,6 +3,7 @@
 This module provides:
 - LightSource: Component for creating dynamic lights
 - AmbientLight: Component for scene-wide ambient lighting
+- LightOccluder: Component for what casts shadows
 - LightingSystem: ECS system that processes lights for rendering
 - AmbientCycle / AmbientCycleSystem: drives AmbientLight around a loop of
   keyframes -- the mechanism under a day/night cycle
@@ -10,6 +11,7 @@ This module provides:
 
 from pyguara.graphics.lighting.components import (
     AmbientLight,
+    LightOccluder,
     LightSource,
     LightType,
 )
@@ -22,6 +24,7 @@ from pyguara.graphics.lighting.cycle import (
 from pyguara.graphics.lighting.light_system import LightData, LightingSystem
 
 __all__ = [
+    "LightOccluder",
     "LightSource",
     "LightType",
     "AmbientLight",

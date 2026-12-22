@@ -162,7 +162,8 @@ Pygame backend materials are ignored, as the comparison table below records.
 
 ## 2D Lighting
 
-Dynamic lighting uses light components and a compositing pass:
+`Scene.use_lighting()`, called in `on_enter()`, lights a scene. Then add light
+components:
 
 ```python
 from pyguara.graphics.lighting import LightSource, AmbientLight
@@ -183,6 +184,32 @@ ambient_entity.add_component(AmbientLight(
 ```
 
 The light pass renders all lights additively, then the composite pass multiplies world × lightmap.
+
+### Shadows
+
+A `LightOccluder` blocks light:
+
+```python
+# A map's walls, or anything with a collider: the colliders are the shape.
+level.add_component(LightOccluder())
+
+# A shape of its own, around the entity's position.
+pillar.add_component(LightOccluder(points=[
+    Vector2(-8, -8), Vector2(8, -8), Vector2(8, 8), Vector2(-8, 8),
+]))
+```
+
+- `reach` is how far light goes into the occluder, 8 by default, so the side
+  of a wall that faces a lamp is lit. 0 leaves the whole of it dark.
+- `closed=False` makes `points` a wall with no thickness.
+- `LightSource.shadow_softness` is how wide the light is: 0 gives a hard edge.
+- `LightSource.shadows = False` makes one light go through everything. A
+  `DIRECTIONAL` light, which has no position, always does.
+- A light inside an occluder is not blocked by it, so a lamp can be on the
+  thing that casts the shadow.
+
+Occluders are followed as they move, turn and scale. After changing a field,
+or a collider one follows, call `entity_manager.notify_component_changed()`.
 
 ### Light types
 
@@ -225,8 +252,9 @@ entity.add_component(LightSource(
 never drops below 75% of its configured intensity, and never below zero
 whatever the value. Two lights with the same settings do not flicker in
 lockstep: the starting phase is derived from the entity id, and from a
-checksum of it rather than `hash()`, so a replay reproduces the same
-flicker on a later run.
+checksum of it rather than `hash()`, so a light with a name of its own,
+`create_entity("torch-1")`, flickers the same on every run. An entity created
+without an id gets a random one.
 
 Flicker resolves **on the CPU**, in `LightingSystem.update(dt)`, folded into
 the intensity the shader receives. That system already walks every light and
@@ -335,8 +363,21 @@ Handles Coordinate Transformation (World Space <-> Screen Space). Supports Zoom
 and Panning. There is one world-to-screen transform (`screen_offset`);
 `world_to_screen` / `screen_to_world` / `get_view_bounds` are conveniences
 built on it and take an optional `viewport` (defaulting to the camera's
-constructed size). Camera rotation is not supported — the render path does not
-rotate.
+constructed size).
+
+`Scene.camera` is advanced once a frame, after the scene's `update()`, and
+follows the size of the picture. A camera you make yourself needs
+`camera.update(dt)` each frame, and `set_viewport_size()`.
+
+```python
+self.camera.set_bounds(tilemap.bounds)
+self.camera.follow(player.get_component(Transform))   # once, in on_enter()
+self.camera.shake(magnitude=8.0, duration=0.3)
+```
+
+Following a `Transform` keeps the camera on the place it is drawn. A camera set
+each frame from `transform.position` moves at the tick rate instead, and the
+player shakes against the world on a fast display.
 
 `position` is where the camera is; `view_position` is where it *looks* this
 frame, which is `position` plus the current shake. Every transform is expressed
@@ -376,7 +417,7 @@ starting one cancels the other. `stop_framing()` ends framing in place.
 #### Lookahead
 
 ```python
-camera.follow(player.position, CameraFollowConstraints(
+camera.follow(player.get_component(Transform), CameraFollowConstraints(
     deadzone=Rect(-50, -50, 100, 100), smooth_time=0.15, lookahead=0.3,
 ))
 ```
@@ -384,8 +425,7 @@ camera.follow(player.position, CameraFollowConstraints(
 Leads the target by `lookahead` seconds of its own velocity, so the view shows
 more of what the player is about to hit than of what they have already passed.
 The camera **measures that velocity itself**, from how far the followed point
-moved since the last frame, so a caller already passing
-`player.transform.position` every frame passes nothing more. It is smoothed
+moved since the last frame. It is smoothed
 with the follow's own `smooth_time`, because a raw per-frame delta is noisy
 enough to visibly jitter the view.
 
@@ -445,7 +485,7 @@ When using Pygame backend, advanced graphics features gracefully degrade:
 |---------|------|--------|
 | Sprite rendering | Native, one call a batch | Software blitting |
 | Per-sprite tint | Per-instance colour | `BLEND_RGBA_MULT` per sprite |
-| Lighting | Dynamic light maps | Fully lit (no shadows) |
+| Lighting | Dynamic light maps, shadows | Fully lit |
 | Post-processing | Bloom, vignette, etc. | Pass-through (no effects) |
 | Materials | `SpriteShader` (WGSL) | Default only |
 

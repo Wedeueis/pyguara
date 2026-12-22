@@ -17,7 +17,8 @@ import struct
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from pyguara.common.types import Color
 
@@ -117,6 +118,17 @@ def _params_preamble(layout: _Layout, group: int = 0) -> list[str]:
 
 
 _BLEND_CODE: dict[str, int] = {"replace": 0, "add": 1, "alpha": 2}
+
+
+class Pixels(NamedTuple):
+    """An image for one draw: tightly packed RGBA, top row first."""
+
+    width: int
+    height: int
+    data: bytes
+
+
+NO_IMAGES: Mapping[str, Pixels] = MappingProxyType({})
 
 
 @dataclass(frozen=True)
@@ -256,6 +268,8 @@ class InstancedShader:
         name: For error messages and the cache.
         attributes: The per-instance values, in the order a row packs them.
         uniforms: Its uniforms, as for `FullscreenShader`.
+        images: Pixels it reads, by name, given to each draw. Read one with
+            `textureLoad`.
         wgsl: A `vertex` entry point taking `@builtin(vertex_index)` and an
             `Instance`, and a `fragment` one; the preamble declares
             `Params`, `Instance` and `quad_corner(index)`, which gives the
@@ -265,6 +279,7 @@ class InstancedShader:
     name: str
     attributes: tuple[Attribute, ...]
     uniforms: tuple[Uniform, ...] = ()
+    images: tuple[str, ...] = ()
     wgsl: str | None = None
     _layout: _Layout = field(init=False, repr=False, default=())
 
@@ -300,6 +315,10 @@ class InstancedShader:
         if self.wgsl is None:
             raise ValueError(f"{self.name} has no WGSL source, so wgpu cannot run it")
         lines = _params_preamble(self._layout)
+        for index, name in enumerate(self.images):
+            lines.append(
+                f"@group(0) @binding({2 + index}) var {name}: texture_2d<f32>;"
+            )
         fields = ",\n".join(
             f"    @location({index}) {a.name}: {_WGSL_TYPE[a.kind]}"
             for index, a in enumerate(self.attributes)
@@ -445,6 +464,7 @@ class GraphicsDevice(ABC):
         output: Framebuffer,
         *,
         blend: Blend = "alpha",
+        images: Mapping[str, Pixels] = NO_IMAGES,
     ) -> None:
         """Draw `count` quads into `output`, one per row of `data`.
 
@@ -458,6 +478,7 @@ class GraphicsDevice(ABC):
             uniforms: A value for each of `shader.uniforms`, by name.
             output: Where to draw.
             blend: How to combine with what `output` holds.
+            images: Pixels for each of `shader.images`, by name.
         """
 
     @abstractmethod
@@ -638,7 +659,10 @@ class WgpuDevice(GraphicsDevice):
         if found is None:
             if isinstance(shader, InstancedShader):
                 effect = self._gpu.create_effect(
-                    shader.wgsl_source(), 0, shader.uniform_bytes, list(shader.floats)
+                    shader.wgsl_source(),
+                    len(shader.images),
+                    shader.uniform_bytes,
+                    list(shader.floats),
                 )
             else:
                 effect = self._gpu.create_effect(
@@ -657,9 +681,15 @@ class WgpuDevice(GraphicsDevice):
         output: Framebuffer,
         *,
         blend: Blend = "alpha",
+        images: Mapping[str, Pixels] = NO_IMAGES,
     ) -> None:
         """Queue the quads in the native frame, then draw into `output`."""
         target = _target_of(output)
+        # A texture for this draw alone: a second scene drawn in the same frame
+        # brings its own pixels, and the queued draw keeps what it was given.
+        uploaded = [
+            self._gpu.create_texture(*images[name], False) for name in shader.images
+        ]
         self._gpu.instanced(
             self._effect(shader),
             target,
@@ -667,7 +697,10 @@ class WgpuDevice(GraphicsDevice):
             count,
             shader.pack(uniforms),
             _BLEND_CODE[blend],
+            uploaded,
         )
+        for image in uploaded:
+            self._gpu.destroy_texture(image)
         self._gpu.set_target(target)
 
     def clear(

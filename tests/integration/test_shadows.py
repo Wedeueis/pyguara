@@ -1,0 +1,222 @@
+"""What stands in the light's way, read off the picture."""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pytest
+
+from pyguara.common.components import Transform
+from pyguara.common.types import Color, Vector2
+from pyguara.ecs.entity import Entity
+from pyguara.graphics.lighting.components import (
+    AmbientLight,
+    LightOccluder,
+    LightSource,
+)
+from pyguara.native import require_extension
+from pyguara.physics.components import Collider, ExtraColliders
+from pyguara.scene.base import Scene
+from tests.integration.test_scene_lighting import _Lit
+
+NIGHT = AmbientLight(color=Color(0, 0, 0), intensity=0.0)
+
+
+@pytest.fixture
+def lit(wgpu_frame):  # type: ignore[no-untyped-def]
+    setup = _Lit(wgpu_frame)
+    yield setup
+    setup.app.shutdown()
+
+
+def _lamp(scene: Scene, x: float, y: float, **options: object) -> Entity:
+    lamp = scene.entity_manager.create_entity("lamp")
+    lamp.add_component(Transform(position=Vector2(x, y)))
+    light = LightSource(radius=100, falloff=8.0, shadow_softness=0.0)
+    for name, value in options.items():
+        setattr(light, name, value)
+    lamp.add_component(light)
+    return lamp
+
+
+def _box(
+    scene: Scene, x: float, y: float, size: float = 20, reach: float = 0
+) -> Entity:
+    box = scene.entity_manager.create_entity("box")
+    box.add_component(Transform(position=Vector2(x, y)))
+    half = size / 2
+    corners = [(-half, -half), (half, -half), (half, half), (-half, half)]
+    points = [Vector2(*corner) for corner in corners]
+    box.add_component(LightOccluder(points=points, reach=reach))
+    return box
+
+
+def test_it_is_dark_behind_a_box_and_light_beside_it(lit: _Lit) -> None:
+    scene = lit.enter("cave")
+    _lamp(scene, 30, 60)
+    _box(scene, 70, 60)
+    scene.use_lighting(NIGHT)
+    shot = lit.shoot(scene)
+
+    assert shot[60, 55] > 200
+    assert shot[60, 70] == 0
+    assert shot[60, 100] == 0
+    assert shot[20, 70] > 200
+
+
+def test_light_reaches_a_little_into_a_wall(lit: _Lit) -> None:
+    scene = lit.enter("cave")
+    _lamp(scene, 30, 60)
+    _box(scene, 70, 60, reach=8)
+    scene.use_lighting(NIGHT)
+    shot = lit.shoot(scene)
+
+    assert shot[60, 65] > 200
+    assert shot[60, 72] == 0
+
+
+def test_light_reaching_far_in_never_comes_out_behind(lit: _Lit) -> None:
+    scene = lit.enter("cave")
+    _lamp(scene, 30, 60)
+    _box(scene, 70, 60, size=10, reach=50)
+    scene.use_lighting(NIGHT)
+    shot = lit.shoot(scene)
+
+    assert shot[60, 72] > 200
+    assert shot[60, 85] == 0
+
+
+def test_a_lamp_inside_its_own_shape_shines(lit: _Lit) -> None:
+    scene = lit.enter("cave")
+    _lamp(scene, 60, 60)
+    _box(scene, 60, 60)
+    _box_two = scene.entity_manager.create_entity("two")
+    _box_two.add_component(Transform(position=Vector2(100, 60)))
+    _box_two.add_component(
+        LightOccluder(points=[Vector2(0, -20), Vector2(0, 20)], closed=False)
+    )
+    scene.use_lighting(NIGHT)
+    shot = lit.shoot(scene)
+
+    assert shot[60, 80] > 200
+    assert shot[60, 110] == 0
+
+
+def test_a_box_follows_its_entity_turned_and_scaled(lit: _Lit) -> None:
+    scene = lit.enter("cave")
+    _lamp(scene, 30, 60)
+    box = _box(scene, 70, 30)
+    lighting = scene.use_lighting(NIGHT)
+    assert lit.shoot(scene)[60, 100] > 100
+
+    transform = box.get_component(Transform)
+    transform.position = Vector2(70, 60)
+    transform.rotation = math.pi / 4
+    lighting.update(0.0)
+    turned = lit.shoot(scene)
+    assert turned[60, 100] == 0
+    assert turned[60, 57] == 0
+    assert turned[51, 61] > 200
+
+    transform.scale = Vector2(0.2, 0.2)
+    assert lit.shoot(scene)[60, 62] > 200
+
+
+def test_a_turned_and_zoomed_camera_moves_the_shadow_too(lit: _Lit) -> None:
+    scene = lit.enter("cave")
+    _lamp(scene, 80, 60)
+    _box(scene, 100, 60, size=10)
+    scene.use_lighting(NIGHT)
+    assert scene.camera is not None
+    scene.camera.rotation = math.pi / 2
+    scene.camera.zoom = 1.5
+    centre = lit.shoot(scene).shape
+    shot = lit.shoot(scene)
+    middle_x, middle_y = centre[1] // 2, centre[0] // 2
+
+    at = scene.camera.world_to_screen(Vector2(112, 60))
+    assert shot[int(at.y), int(at.x)] == 0
+    at = scene.camera.world_to_screen(Vector2(60, 60))
+    assert shot[int(at.y), int(at.x)] > 200
+    assert shot[middle_y, middle_x] > 200
+
+
+def test_a_wide_light_has_a_soft_edge(lit: _Lit) -> None:
+    scene = lit.enter("cave")
+    light = _lamp(scene, 30, 60).get_component(LightSource)
+    _box(scene, 60, 60, size=10)
+    lighting = scene.use_lighting(NIGHT)
+
+    def edge(softness: float) -> int:
+        light.shadow_softness = softness
+        lighting.update(0.0)
+        column = lit.shoot(scene)[:, 105].astype(int)
+        assert column.min() == 0 and column.max() > 200
+        return int(((column > 10) & (column < 130)).sum())
+
+    assert edge(20.0) > edge(0.0) + 4
+
+
+def test_a_light_told_to_ignore_shadows_does(lit: _Lit) -> None:
+    scene = lit.enter("cave")
+    _lamp(scene, 30, 60, shadows=False)
+    _box(scene, 70, 60)
+    scene.use_lighting(NIGHT)
+
+    assert lit.shoot(scene)[60, 80] > 200
+
+
+def test_the_colliders_are_the_shape_when_none_is_given(lit: _Lit) -> None:
+    scene = lit.enter("cave")
+    _lamp(scene, 30, 60)
+    wall = scene.entity_manager.create_entity("wall")
+    wall.add_component(Transform(position=Vector2(70, 60)))
+    wall.add_component(Collider(dimensions=[10.0, 10.0]))
+    wall.add_component(
+        ExtraColliders([Collider(dimensions=[10.0, 10.0], offset=Vector2(0, 40))])
+    )
+    wall.add_component(LightOccluder(reach=0))
+    lighting = scene.use_lighting(NIGHT)
+    shot = lit.shoot(scene)
+    assert shot[60, 100] == 0
+    assert shot[100, 72] == 0
+
+    wall.get_component(Collider).is_sensor = True
+    scene.entity_manager.notify_component_changed("wall", Collider)
+    lighting.update(0.0)
+    assert lit.shoot(scene)[60, 100] > 100
+
+
+def test_the_distances_by_angle() -> None:
+    """A wall ten away: the distance at an angle is 10 over its cosine."""
+    reach = require_extension("Shadows").light_reach
+
+    def pack(*rows: tuple[float, ...]) -> bytes:
+        return np.array(rows, dtype="<f4").tobytes()
+
+    wall = pack((10, -100), (10, 100))
+    outline = pack((0, 2, 0, 0))
+    pixels, rows = reach(wall, outline, pack((0, 0, 40), (500, 0, 40)), 360)
+    assert rows == [0, -1]
+    texels = np.frombuffer(pixels, np.uint8).reshape(360, 4).astype(float)
+    found = (texels[:, 0] * 256 + texels[:, 1]) / 65535 * 40
+    angles = np.radians(np.arange(360) + 0.5)
+    expected = np.where(np.cos(angles) > 0.25, 10 / np.cos(angles), 40)
+    assert found == pytest.approx(expected, abs=0.01)
+
+
+@pytest.mark.parametrize(
+    ("points", "outlines", "lights"),
+    [
+        (b"123", b"", b""),
+        (np.zeros(4, "<f4").tobytes(), np.array([0, 3, 1, 0], "<f4").tobytes(), b""),
+        (np.array([np.nan, 0], "<f4").tobytes(), b"", b""),
+    ],
+    ids=["half a point", "past the end", "not a number"],
+)
+def test_input_that_makes_no_sense_is_refused(
+    points: bytes, outlines: bytes, lights: bytes
+) -> None:
+    with pytest.raises(ValueError):
+        require_extension("Shadows").light_reach(points, outlines, lights, 64)

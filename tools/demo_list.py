@@ -41,6 +41,7 @@ _SCENES: dict[str, str] = {
     "net_horde": "SideBySideScene",
     "guara_falcao": "TitleScene",
     "input_events": "InputScene",
+    "lantern": "CryptScene",
     "physics_integration": "PhysicsScene",
     "protocolo_bandeira": "MenuScene",
     "quintal_cerrado": "TitleScene",

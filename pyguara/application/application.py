@@ -1133,16 +1133,19 @@ class Application:
         self._audio_system.update()
 
         # Variable-rate scene update (animations, camera, etc.)
-        self._scene_manager.update(dt)
+        self._scene_manager.update(dt, self._alpha())
+
+    def _alpha(self) -> float:
+        """How far this frame sits between the last two fixed steps, 0 to 1.
+
+        `Transform.interpolate` entities use it to avoid looking like they move
+        at the physics rate.
+        """
+        return self._accumulator / self._fixed_dt if self._fixed_dt > 0 else 0.0
 
     def _render(self) -> None:
-        """Draw one frame through whichever pipeline the backend provides.
-
-        Computes `alpha` -- how far this frame sits between the last two fixed
-        steps -- which `Transform.interpolate` entities use to avoid looking
-        like they move at the physics rate.
-        """
-        alpha = self._accumulator / self._fixed_dt if self._fixed_dt > 0 else 0.0
+        """Draw one frame through whichever pipeline the backend provides."""
+        alpha = self._alpha()
 
         if self._render_graph is not None:
             self._render_with_graph(alpha)

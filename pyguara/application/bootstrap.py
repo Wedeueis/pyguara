@@ -810,6 +810,15 @@ def _register_core_components(registry: ComponentRegistry) -> None:
     from pyguara.graphics.components.sprite import Sprite
 
     registry.register(Sprite)
+    from pyguara.graphics.lighting.components import (
+        AmbientLight,
+        LightOccluder,
+        LightSource,
+    )
+
+    registry.register(AmbientLight)
+    registry.register(LightOccluder)
+    registry.register(LightSource)
 
     # Physics components. No `PlatformerController` here: it moved to
     # `kits/platformer_movement`, and core neither imports a kit nor

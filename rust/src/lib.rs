@@ -65,6 +65,7 @@ mod mixer;
 mod net;
 mod particles;
 mod physics;
+mod shadow;
 mod replica;
 mod sparks;
 mod spatialhash;
@@ -99,6 +100,7 @@ fn pyguara_core_rs(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<window::NativeWindow>()?;
     module.add_class::<window::NativeClipboard>()?;
     module.add_class::<steam::NativeSteam>()?;
+    module.add_function(wrap_pyfunction!(shadow::light_reach, module)?)?;
     module.add_function(wrap_pyfunction!(steam::steam_library_name, module)?)?;
     module.add_function(wrap_pyfunction!(window::keycode_table, module)?)?;
     module.add_function(wrap_pyfunction!(window::x11_keyboard_available, module)?)?;

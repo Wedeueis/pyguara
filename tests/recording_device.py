@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from pyguara.graphics.pipeline.device import GraphicsDevice
+from pyguara.graphics.pipeline.device import NO_IMAGES, GraphicsDevice
 
 
 @dataclass
@@ -73,11 +73,11 @@ class RecordingDevice(GraphicsDevice):
         output: Any,
         *,
         blend: Any = "alpha",
+        images: Any = NO_IMAGES,
     ) -> None:
         shader.pack(uniforms)
-        self.runs.append(
-            Run(shader, {"data": data, "count": count}, dict(uniforms), output, blend)
-        )
+        inputs = {"data": data, "count": count, **images}
+        self.runs.append(Run(shader, inputs, dict(uniforms), output, blend))
 
     def clear(self, buffer: Any, rgba: tuple[float, float, float, float]) -> None:
         self.clears.append((buffer, rgba))
