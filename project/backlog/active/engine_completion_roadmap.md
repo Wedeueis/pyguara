@@ -142,7 +142,7 @@ no statement the code contradicts.
 | **`pyguara new <name>`** | A project that runs: `pyproject.toml`, a scene, config, an assets folder, `AGENTS.md` from `pyguara studio instructions`. No `sys.path` edits. **Done** (#456) | M |
 | **A one-call entry point** | `pyguara.run(MyScene)`, with the scene's dispatcher supplied by the engine. The explicit bootstrap stays for those who want it. **Done** (#454, with `Application.quit()` in #453) | S |
 | **Demos as installed code** | Drop the `sys.path.append` from every `examples/*/main.py`; run them as modules. **Done** (#455): no demo edits `sys.path`, and the documented script form stays, since the editable install makes both work | S |
-| **PyPI release** | 0.6.0 (2026-11-01) and 0.7.0 (2026-11-16) are published. *0.8.0 closes phase 6* | S |
+| **PyPI release** | 0.6.0 (2026-11-01), 0.7.0 (2026-11-16) and 0.8.0 (2026-11-18) are published. *0.9.0 closes phase 9* | S |
 | **Hosted docs with an API reference** | Deploy the mkdocs site; generate the reference from docstrings, which are already there. **Done** (#457, deploy fixed in #451) | M |
 
 **Done when** `pip install pyguara && pyguara new demo && cd demo &&
@@ -320,16 +320,16 @@ demo, and the rest is built now.
 
 | Order | Issue | What |
 | --- | --- | --- |
-| 4 | Prefab production layer ([#51](https://github.com/Wedeueis/pyguara/issues/51)) | Spawn tables, variants, schema migration; the demo spawns through them |
-| 5 | Resource dependency graph ([#272](https://github.com/Wedeueis/pyguara/issues/272)) | After #51, whose prefabs are the first resources to depend on others |
-| 6 | Audio production layer ([#72](https://github.com/Wedeueis/pyguara/issues/72)) | Sound variation on a cosmetic stream, interactive music, ducking |
-| 7 | Input production layer ([#73](https://github.com/Wedeueis/pyguara/issues/73)) | Buffering, hold, tap, double-tap and chords, local co-op joining. A change to `events/` is asked first |
-| 8 | The rest of the asset pipeline ([#61](https://github.com/Wedeueis/pyguara/issues/61)) | Denser packing, namespaced input, richer metadata, a watch mode |
-| 9 | Non-square tiles ([#346](https://github.com/Wedeueis/pyguara/issues/346)) | A `(width, height)` tile size through the tilemap model and its collision merge |
+| 4 | Prefab production layer ([#51](https://github.com/Wedeueis/pyguara/issues/51)) | Spawn tables, variants, schema migration; the demo spawns through them. **Done** (#549 to #552, #556, #557, #559 to #561) |
+| 5 | Resource dependency graph ([#272](https://github.com/Wedeueis/pyguara/issues/272)) | After #51, whose prefabs are the first resources to depend on others. **Done** (#562, #563) |
+| 6 | Audio production layer ([#72](https://github.com/Wedeueis/pyguara/issues/72)) | Sound variation on a cosmetic stream, interactive music, ducking. **Done** (#569, #572) |
+| 7 | Input production layer ([#73](https://github.com/Wedeueis/pyguara/issues/73)) | Buffering, hold, tap, double-tap and chords, local co-op joining. A change to `events/` is asked first. **Done** (#573 to #576), with no change to `events/` |
+| 8 | The rest of the asset pipeline ([#61](https://github.com/Wedeueis/pyguara/issues/61)) | Denser packing, namespaced input, richer metadata, a watch mode. **Done** (#577, #579, #581). Rotated packing and #61's `pyguara build` items moved to #583 |
+| 9 | Non-square tiles ([#346](https://github.com/Wedeueis/pyguara/issues/346)) | A `(width, height)` tile size through the tilemap model and its collision merge. **Done** (#566) |
 
 **Done when** the horde demo runs 10,000 enemies with its frame time
 measured and recorded, culling and the swarm are each landed or dropped on that
-measurement, and issues 4 to 9 are closed.
+measurement, and issues 4 to 9 are closed. *Done 2026-12-22: the demo is Correição (#537), culling landed (#535) and the swarm replaced 6g (#541 to #547).*
 
 ## What is not in this roadmap
 
