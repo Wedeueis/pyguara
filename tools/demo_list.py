@@ -35,6 +35,7 @@ PACKAGE = EXAMPLES_DIR.name
 # names itself instead of failing during discovery.
 _SCENES: dict[str, str] = {
     "asset_pipeline": "AssetScene",
+    "boitata": "NightScene",
     "boot_process": "BootScene",
     "correicao": "HordeScene",
     "ecs_mental_model": "ECSScene",

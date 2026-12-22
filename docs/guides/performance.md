@@ -1384,6 +1384,44 @@ Against the 4 us it takes to submit, sort and batch a sprite, that is about
 2.5%. A scene whose materials draw beyond a sprite's own box can set
 `cull_sprites = False`.
 
+### Things with rules of their own — milliseconds a frame
+
+`tools/table_probe.py` runs one small game two ways: an entity for each thing,
+or a row of a `Table`. Each thing flies, swerves by its kind, ages, dies and is
+replaced, bounces off 90 stones, and is removed when it meets the player. All
+are on screen, turned and tinted. *Rules* is a tick; *draw* is from the scene's
+`render` to the hand-over to the GPU. Medians, WSL2, CPython 3.12, release
+build, 2026-12-22:
+
+| Things | Rules, entities | Rules, table | Draw, entities | Draw, table | Whole frame |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 0.42 | 0.40 | 0.35 | 0.09 | 1.6x |
+| 1,000 | 1.92 | 0.57 | 2.84 | 0.15 | 6.6x |
+| 5,000 | 10.30 | 1.15 | 18.75 | 0.39 | 19x |
+| 10,000 | 20.98 | 1.93 | 41.50 | 0.70 | 24x |
+| 30,000 | 62.62 | 4.94 | 119.04 | 1.98 | 26x |
+
+So entities fit a 60 Hz frame up to about 2,500 of these, and a table past
+30,000. At 100 the rules cost the same, and a loop is easier to read. Making
+10,000 takes 159 ms as entities and 0.5 ms as rows.
+
+The parts, at 10,000 rows, in milliseconds:
+
+| | |
+| --- | ---: |
+| `position += velocity * dt` | 0.02 |
+| `near`, against one point | 0.05 |
+| `near`, against 200 points | 0.26 |
+| `near`, every row against every other, at 8 px | 2.2 |
+| Placing the rows on screen | 0.33 |
+| Handing them to the GPU as native rows | 0.47 |
+| Handing them over as a `RenderBatch` of lists | 5.3 |
+
+The last two are why the wgpu renderer takes a `RowBatch`.
+
+`examples/boitata` at 10,000 embers: 2.7 ms a tick and 3.1 ms to draw, its 120
+entities included. At 30,000: 7.7 and 4.2.
+
 ### Sprites from columns — milliseconds to build a frame
 
 ADR 0008's deciding criterion: the CPU side of a 20,000-sprite frame, under
