@@ -74,8 +74,8 @@ class HandlerRecord:
         callback: Receives the event. Returning False stops propagation.
         priority: Higher runs first.
         filter_func: Optional predicate; the callback runs only if it passes.
-        owner: Whatever registered this, for bulk teardown, held through
-            `_OwnerRef` so the dispatcher adds no strong reference of its
+        owner: Whatever registered this, for bulk teardown: a bound method's
+            own object unless told otherwise. Held through `_OwnerRef` so the dispatcher adds no strong reference of its
             own. A bound-method `callback` still holds its `__self__`,
             usually the owner, strongly, so the owner lives as long as
             the subscription does.
@@ -177,12 +177,15 @@ class EventDispatcher:
                 returns True.
             owner: Anything at all -- a scene, a system -- that
                 `clear_subscribers(owner=...)` can later drop in one call.
-                Held weakly where the object allows it. A bound-method
-                handler still holds its `self`, which is normally the owner,
-                so subscribing can keep the owner alive.
+                Defaults to the handler's `self` when it is a bound method.
+                Held weakly where the object allows it, though the handler
+                still holds its own `self`, so subscribing can keep the owner
+                alive.
             once: Remove the subscription after its first delivery. The
                 handler still runs; it simply does not run again.
         """
+        if owner is None:
+            owner = getattr(handler, "__self__", None)
         record = HandlerRecord(
             callback=handler,
             priority=priority,

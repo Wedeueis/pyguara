@@ -163,6 +163,7 @@ class _Camera:
     """A camera with a fixed zoom and screen offset."""
 
     zoom = ZOOM
+    rotation = 0.0
 
     def screen_offset(self, viewport: Any) -> Vector2:
         """Return the fixed offset, whatever the viewport."""

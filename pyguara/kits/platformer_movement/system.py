@@ -121,7 +121,7 @@ class PlatformerSystem:
             centre, half_extents = collider_bounds(
                 transform, collider, _DEFAULT_HALF_EXTENTS
             )
-            collider_offset = collider.offset if collider else Vector2(0.0, 0.0)
+            collider_offset = centre - transform.position
 
             # Consume this tick's movement/jump intent
             if controller.pending_input.move < 0:

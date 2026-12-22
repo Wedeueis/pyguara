@@ -25,7 +25,8 @@ use pyo3::exceptions::{PyKeyError, PyValueError};
 use pyo3::prelude::*;
 use rapier2d_f64::parry::bounding_volume::Aabb;
 use rapier2d_f64::parry::query::intersection_test;
-use rapier2d_f64::parry::shape::{Ball, Cuboid};
+use rapier2d_f64::parry::shape::{Ball, Capsule, Cuboid, TriMesh};
+use rapier2d_f64::parry::transformation::hertel_mehlhorn;
 use rapier2d_f64::prelude::*;
 
 /// Mask that a query accepts everything with.
@@ -74,6 +75,49 @@ type Swept = (f64, f64, f64, f64, Option<u64>, Option<u64>);
 /// One body for `step_bodies`: box centre, collider offset, half extents
 /// before the skin, velocity, remainder, and the body's own owner slot.
 type StepRow = (f64, f64, f64, f64, f64, f64, f64, f64, f64, f64, Option<u64>);
+
+/// A capsule filling a `width` by `height` box, along its longer side.
+fn capsule(width: f64, height: f64) -> Capsule {
+    let radius = width.min(height) / 2.0;
+    let reach = width.max(height) / 2.0 - radius;
+    let end = if height >= width { Vector::new(0.0, reach) } else { Vector::new(reach, 0.0) };
+    Capsule::new(-end, end, radius)
+}
+
+/// A solid polygon from its outline, split into convex pieces if it needs it.
+fn polygon(points: &[(f64, f64)]) -> PyResult<SharedShape> {
+    if points.len() < 3 {
+        return Err(PyValueError::new_err("a polygon needs at least three points"));
+    }
+    let mut outline: Vec<Vector> = points.iter().map(|&(x, y)| Vector::new(x, y)).collect();
+    let count = outline.len();
+    let cross = |i: usize| {
+        let (a, b, c) = (outline[i], outline[(i + 1) % count], outline[(i + 2) % count]);
+        (b - a).perp_dot(c - b)
+    };
+    let turns: Vec<f64> = (0..count).map(cross).collect();
+    if turns.iter().all(|turn| turn.abs() < 1e-9) {
+        return Err(PyValueError::new_err("a polygon's points are all on one line"));
+    }
+    let convex = turns.iter().all(|turn| *turn >= 0.0) || turns.iter().all(|turn| *turn <= 0.0);
+    if convex {
+        return SharedShape::convex_hull(&outline)
+            .ok_or_else(|| PyValueError::new_err("a polygon's points enclose no area"));
+    }
+    let area: f64 = (0..count).map(|i| outline[i].perp_dot(outline[(i + 1) % count])).sum();
+    if area < 0.0 {
+        // The decomposition expects a counter-clockwise outline.
+        outline.reverse();
+    }
+    // Exact: triangles, then merged back into as few convex pieces as fit.
+    let crossed = || PyValueError::new_err("a polygon's outline crosses itself");
+    let mesh = TriMesh::from_polygon(outline.clone()).ok_or_else(crossed)?;
+    let pieces: Option<Vec<(Pose, SharedShape)>> = hertel_mehlhorn(&outline, mesh.indices())
+        .into_iter()
+        .map(|piece| SharedShape::convex_polyline(piece).map(|shape| (Pose::IDENTITY, shape)))
+        .collect();
+    pieces.filter(|pieces| !pieces.is_empty()).map(SharedShape::compound).ok_or_else(crossed)
+}
 
 /// Drops contacts between shapes in the same non-zero group, pairs the
 /// collision system asked not to resolve, and a one-way surface's contacts
@@ -171,6 +215,8 @@ pub struct NativePhysicsWorld {
     suppressed: HashSet<Pair>,
     /// One-way colliders and the normal of their solid face.
     one_way: HashMap<ColliderHandle, Vector>,
+    /// Where each dynamic body was when `take_moved` last reported it.
+    reported: HashMap<RigidBodyHandle, (f64, f64, f64)>,
     /// What touched after the last substep.
     touching: HashMap<Pair, Touch>,
     /// Events since Python last took them.
@@ -482,6 +528,7 @@ impl NativePhysicsWorld {
             pending_mass: HashMap::new(),
             suppressed: HashSet::new(),
             one_way: HashMap::new(),
+            reported: HashMap::new(),
             touching: HashMap::new(),
             events: Vec::new(),
             reporting: false,
@@ -552,17 +599,100 @@ impl NativePhysicsWorld {
         }
         self.world.remove_body(body);
         self.pending_mass.remove(&body);
+        self.reported.remove(&body);
         self.forced.retain(|forced| *forced != body);
         self.stale = true;
+    }
+
+    /// Remove a body's colliders and keep the body, for giving it others.
+    ///
+    /// Args:
+    ///     handle: The body's handle.
+    ///     mass: The body's mass until a collider with density gives it one.
+    fn clear_colliders(&mut self, handle: u64, mass: f64) -> PyResult<()> {
+        let colliders = self.body(handle)?.colliders().to_vec();
+        for collider in colliders {
+            self.one_way.remove(&collider);
+            self.world.remove_collider(collider);
+        }
+        let body = Self::body_handle(handle);
+        if let Some(rigid) = self.world.bodies.get_mut(body) {
+            if rigid.is_dynamic() && mass > 0.0 {
+                rigid.set_additional_mass(mass, true);
+                self.pending_mass.insert(body, mass);
+            }
+        }
+        self.stale = true;
+        Ok(())
+    }
+
+    /// Change what a body is, keeping its position, velocity and joints.
+    ///
+    /// Args:
+    ///     handle: The body's handle.
+    ///     kind: 0 static, 1 kinematic, 2 dynamic.
+    ///     fixed_rotation: Never let it turn.
+    ///     gravity_scale: Multiplier on world gravity.
+    fn configure_body(&mut self, handle: u64, kind: u8, fixed_rotation: bool, gravity_scale: f64) -> PyResult<()> {
+        let kind = match kind {
+            0 => RigidBodyType::Fixed,
+            1 => RigidBodyType::KinematicVelocityBased,
+            2 => RigidBodyType::Dynamic,
+            other => return Err(PyValueError::new_err(format!("no body kind {other}"))),
+        };
+        let body = self.body_mut(handle)?;
+        body.set_body_type(kind, true);
+        body.lock_rotations(fixed_rotation, true);
+        body.set_gravity_scale(gravity_scale, true);
+        self.stale = true;
+        Ok(())
+    }
+
+    /// Take a body out of the simulation and every query, or put it back.
+    fn set_body_enabled(&mut self, handle: u64, enabled: bool) -> PyResult<()> {
+        self.body_mut(handle)?.set_enabled(enabled);
+        self.stale = true;
+        Ok(())
+    }
+
+    /// A body's spin, in radians per second.
+    fn angular_velocity(&self, handle: u64) -> PyResult<f64> {
+        Ok(self.body(handle)?.angvel())
+    }
+
+    /// Set a body's spin, in radians per second, waking it.
+    fn set_angular_velocity(&mut self, handle: u64, value: f64) -> PyResult<()> {
+        self.body_mut(handle)?.set_angvel(value, true);
+        Ok(())
+    }
+
+    /// Dynamic bodies that are not where this last reported them.
+    ///
+    /// Returns:
+    ///     `(owner, x, y, angle_radians)` per body, in a fixed order.
+    fn take_moved(&mut self) -> Vec<(u64, f64, f64, f64)> {
+        let mut moved = Vec::new();
+        for (handle, body) in self.world.bodies.iter() {
+            if !body.is_dynamic() || !body.is_enabled() {
+                continue;
+            }
+            let position = body.translation();
+            let now = (position.x, position.y, body.rotation().angle());
+            if self.reported.insert(handle, now) != Some(now) {
+                moved.push((owner_of(body.user_data), now.0, now.1, now.2));
+            }
+        }
+        moved
     }
 
     /// Attach a collider.
     ///
     /// Args:
     ///     body: The body's handle.
-    ///     kind: "circle" (`a` is the radius) or "box" (`a`, `b` are width and height).
+    ///     kind: "circle" (`a` is the radius), "box" or "capsule" (`a`, `b`
+    ///         are width and height), "polygon" or "segment" (`points`).
     ///     a: First dimension.
-    ///     b: Second dimension, for a box.
+    ///     b: Second dimension.
     ///     offset_x: Offset from the body's origin.
     ///     offset_y: Likewise.
     ///     friction: Multiplied with the other shape's.
@@ -574,9 +704,12 @@ impl NativePhysicsWorld {
     ///     sensor: Detect overlaps without blocking.
     ///     one_way: The world-space normal of the solid face of a one-way
     ///         surface, or None for a shape solid from every side.
+    ///     points: A polygon's outline, or a segment's points in order. A
+    ///         concave outline is split into convex pieces.
     ///
     /// Returns:
     ///     The collider's handle.
+    #[pyo3(signature = (body, kind, a, b, offset_x, offset_y, friction, restitution, density, category, mask, group, sensor, one_way, points = Vec::new()))]
     #[allow(clippy::too_many_arguments)]
     fn add_collider(
         &mut self,
@@ -594,11 +727,21 @@ impl NativePhysicsWorld {
         group: u32,
         sensor: bool,
         one_way: Option<(f64, f64)>,
+        points: Vec<(f64, f64)>,
     ) -> PyResult<u64> {
         let owner = owner_of(self.body(body)?.user_data);
         let builder = match kind {
             "circle" => ColliderBuilder::ball(a),
             "box" => ColliderBuilder::cuboid(a / 2.0, b / 2.0),
+            "capsule" => ColliderBuilder::new(SharedShape::new(capsule(a, b))),
+            "polygon" => ColliderBuilder::new(polygon(&points)?),
+            "segment" => {
+                if points.len() < 2 {
+                    return Err(PyValueError::new_err("a segment needs at least two points"));
+                }
+                let line = points.iter().map(|&(x, y)| Vector::new(x, y)).collect();
+                ColliderBuilder::polyline(line, None)
+            }
             other => return Err(PyValueError::new_err(format!("no collider kind {other:?}"))),
         };
         let mut builder = builder

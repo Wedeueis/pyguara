@@ -12,12 +12,15 @@ needs no debug support from one.
 
 from __future__ import annotations
 
+import itertools
+
 from pyguara.common.components import Transform
-from pyguara.common.types import Color, Rect, Vector2
+from pyguara.common.types import Color, Vector2
+from pyguara.ecs.entity import Entity
 from pyguara.ecs.manager import EntityManager
-from pyguara.graphics.protocols import IRenderer
-from pyguara.physics.bounds import collider_bounds
-from pyguara.physics.components import Collider, RigidBody
+from pyguara.graphics.protocols import IRenderer, UIRenderer
+from pyguara.physics.bounds import collider_outline
+from pyguara.physics.components import Collider, ExtraColliders, RigidBody
 from pyguara.physics.types import BodyType, ShapeType
 
 STATIC = Color(80, 220, 120)
@@ -27,6 +30,35 @@ SENSOR = Color(240, 230, 90)
 ONE_WAY = Color(230, 120, 240)
 GROUNDED = Color(120, 255, 120)
 AIRBORNE = Color(255, 110, 110)
+
+
+def colliders_of(entity: Entity) -> list[Collider]:
+    """Return every collider an entity has, its `ExtraColliders` included."""
+    found = [entity.get_component(Collider)] if entity.has_component(Collider) else []
+    if entity.has_component(ExtraColliders):
+        found.extend(entity.get_component(ExtraColliders).colliders)
+    return found
+
+
+def draw_outline(
+    renderer: IRenderer | UIRenderer,
+    points: list[Vector2],
+    colour: Color,
+    *,
+    closed: bool = True,
+) -> None:
+    """Draw a one-pixel line through `points`.
+
+    Args:
+        renderer: Where to draw.
+        points: The outline, in the renderer's coordinates.
+        colour: Its colour.
+        closed: Join the last point back to the first.
+    """
+    for start, end in itertools.pairwise(points):
+        renderer.draw_line(start, end, colour, 1)
+    if closed and len(points) > 2:
+        renderer.draw_line(points[-1], points[0], colour, 1)
 
 
 class ColliderDebugRenderer:
@@ -60,42 +92,21 @@ class ColliderDebugRenderer:
 
         for entity in self._entity_manager.get_entities_with(Transform, Collider):
             transform = entity.get_component(Transform)
-            collider = entity.get_component(Collider)
-            colour = self._colour(entity, collider)
-
-            # Through `collider_bounds`, so this overlay and the simulation
-            # cannot disagree about where a collider is. They used to: this
-            # applied `collider.offset` and the engine's BOX shape and every
-            # mover probe did not, so the outline was drawn somewhere the
-            # physics had nothing. The default is unreachable -- the query
-            # above requires a `Collider`.
-            centre_world, _ = collider_bounds(transform, collider, Vector2.zero())
-            centre = centre_world - offset
-
-            if collider.shape_type == ShapeType.CIRCLE:
-                renderer.draw_circle(centre, collider.dimensions[0], colour, width=1)
-            else:
-                width, height = collider.dimensions[0], collider.dimensions[1]
-                renderer.draw_rect(
-                    Rect(
-                        int(centre.x - width / 2),
-                        int(centre.y - height / 2),
-                        int(width),
-                        int(height),
-                    ),
-                    colour,
-                    width=1,
-                )
+            for shape in colliders_of(entity):
+                colour = self._colour(entity, shape)
+                outline = [p - offset for p in collider_outline(transform, shape)]
+                closed = shape.shape_type is not ShapeType.SEGMENT
+                draw_outline(renderer, outline, colour, closed=closed)
 
     @staticmethod
-    def _colour(entity: object, collider: Collider) -> Color:
+    def _colour(entity: Entity, collider: Collider) -> Color:
         """Pick a colour conveying what kind of collider this is."""
         if collider.is_sensor:
             return SENSOR
         if collider.one_way:
             return ONE_WAY
-        if entity.has_component(RigidBody):  # type: ignore[attr-defined]
-            body_type = entity.get_component(RigidBody).body_type  # type: ignore[attr-defined]
+        if entity.has_component(RigidBody):
+            body_type = entity.get_component(RigidBody).body_type
             if body_type == BodyType.DYNAMIC:
                 return DYNAMIC
             if body_type == BodyType.KINEMATIC:

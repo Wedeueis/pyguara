@@ -1,8 +1,8 @@
 """`Scene.render` skips sprites wholly outside the camera's view.
 
-A sprite is drawn with its box's top-left at its position, and a turned
-sprite's box is the one bounding the turned image. So anything that could
-reach the view must still be submitted, whatever its turn and scale.
+A sprite is drawn with its anchor at its position, by default its centre,
+and turns about it. Anything that could reach the view must still be
+submitted, whatever its turn and scale.
 """
 
 from __future__ import annotations
@@ -44,7 +44,13 @@ class _RenderSystem:
     def __init__(self) -> None:
         self.submitted: list[Vector2] = []
 
-    def submit(self, item: Any, position: Vector2 | None = None) -> None:
+    def submit(
+        self,
+        item: Any,
+        position: Vector2 | None = None,
+        rotation: float = 0.0,
+        scale: Vector2 | None = None,
+    ) -> None:
         assert position is not None
         self.submitted.append(position)
 
@@ -97,7 +103,7 @@ def test_a_sprite_on_screen_is_drawn_and_one_far_off_is_not() -> None:
 
 @pytest.mark.parametrize(
     ("x", "y"),
-    [(-19, 50), (-15, -9), (199, 99), (100, -9)],
+    [(-9, 50), (-9, -4), (209, 104), (100, -4)],
     ids=["left edge", "top-left corner", "bottom-right corner", "top edge"],
 )
 def test_a_sprite_partly_on_screen_is_drawn(x: float, y: float) -> None:
@@ -107,7 +113,7 @@ def test_a_sprite_partly_on_screen_is_drawn(x: float, y: float) -> None:
     assert _drawn(scene, system) == {(x, y)}
 
 
-@pytest.mark.parametrize(("x", "y"), [(-30, 50), (100, -30), (205, 50), (100, 105)])
+@pytest.mark.parametrize(("x", "y"), [(-20, 50), (100, -20), (220, 50), (100, 120)])
 def test_a_sprite_just_past_an_edge_is_skipped(x: float, y: float) -> None:
     scene, system = _scene()
     _sprite(scene, x, y)
@@ -116,29 +122,46 @@ def test_a_sprite_just_past_an_edge_is_skipped(x: float, y: float) -> None:
 
 
 def test_a_turned_sprite_whose_box_reaches_the_view_is_drawn() -> None:
-    """Turned 45 degrees, a 20x10 image's box is about 21.2 wide.
-
-    At x = -22 its width alone would end short of the view; the turned box
-    reaches into it.
+    """Upright, a 10x20 image at x = -8 ends short of the view; turned a
+    quarter it reaches 10 px to each side.
     """
     scene, system = _scene()
-    _sprite(scene, -22, 50, rotation=45.0)
+    _sprite(scene, -8, 50, texture=_Texture(10, 20), rotation=90.0)
 
-    assert _drawn(scene, system) == {(-22, 50)}
+    assert _drawn(scene, system) == {(-8, 50)}
+
+
+def test_the_reach_is_measured_from_the_anchor() -> None:
+    """Hung from its left edge, a 20 px image reaches 20 px to the right."""
+    scene, system = _scene()
+    _sprite(scene, -18, 50, anchor=Vector2(0, 0.5))
+    _sprite(scene, -30, 50, anchor=Vector2(0, 0.5))
+
+    assert _drawn(scene, system) == {(-18, 50)}
+
+
+def test_a_transforms_scale_counts_towards_the_reach() -> None:
+    scene, system = _scene()
+    _sprite(scene, -25, 50)
+    (entity,) = scene.entity_manager.get_entities_with(Transform)
+    assert _drawn(scene, system) == set()
+
+    entity.get_component(Transform).scale = Vector2(3, 3)
+    assert _drawn(scene, system) == {(-25, 50)}
 
 
 def test_a_scaled_sprite_is_bounded_by_its_drawn_size() -> None:
     scene, system = _scene()
-    _sprite(scene, -50, 50, scale=Vector2(3, 3))  # 60 wide, reaching x = 10
-    _sprite(scene, -50, 20, scale=Vector2(-3, 3))  # flipped: the same box
+    _sprite(scene, -25, 50, scale=Vector2(3, 3))  # 60 wide, reaching x = 5
+    _sprite(scene, -25, 20, scale=Vector2(-3, 3))  # flipped: the same box
 
-    assert _drawn(scene, system) == {(-50, 50), (-50, 20)}
+    assert _drawn(scene, system) == {(-25, 50), (-25, 20)}
 
 
 def test_a_zoomed_out_camera_sees_further() -> None:
     scene, system = _scene(zoom=0.5)  # sees x from -100 to 300
     _sprite(scene, 280, 50)
-    _sprite(scene, 320, 50)
+    _sprite(scene, 330, 50)
 
     assert _drawn(scene, system) == {(280, 50)}
 

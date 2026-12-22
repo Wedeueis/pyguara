@@ -7,6 +7,8 @@ until the next step -- for a static body, until forever.
 
 from __future__ import annotations
 
+import math
+
 import pytest
 
 from pyguara.common.types import Vector2
@@ -91,6 +93,6 @@ def test_a_turned_body_is_found_where_it_now_reaches(engine: RapierEngine) -> No
         CollisionLayer(),
         False,
     )
-    body.rotation = 90.0
+    body.rotation = math.pi / 2
     assert engine.overlap_box(Vector2(0, 40), Vector2(1, 1)) == "bar"
     assert engine.overlap_box(Vector2(40, 0), Vector2(1, 1)) is None

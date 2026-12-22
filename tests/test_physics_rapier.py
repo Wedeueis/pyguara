@@ -8,6 +8,7 @@ rests where, what is hit, what is reported.
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 import pytest
@@ -149,7 +150,7 @@ class TestBodies:
         box = _box(engine, "box", Vector2(0, 0), gravity_scale=0.0)
         box.apply_impulse(Vector2(0, 400), Vector2(9, -9))
         _run(engine, 0.5)
-        assert abs(box.rotation) > 1.0
+        assert abs(box.rotation) > math.radians(1.0)
 
     def test_mass_comes_from_density_as_in_chipmunk(self, engine: Any) -> None:
         """A 20x20 box of density 1 weighs 400, whatever `mass` said."""
@@ -169,9 +170,9 @@ class TestBodies:
     def test_setting_position_and_rotation_reads_back(self, engine: Any) -> None:
         box = _box(engine, "box", Vector2(0, 0), gravity_scale=0.0)
         box.position = Vector2(12.5, -3.25)
-        box.rotation = 30.0
+        box.rotation = 0.5
         assert box.position == Vector2(12.5, -3.25)
-        assert box.rotation == pytest.approx(30.0)
+        assert box.rotation == pytest.approx(0.5)
 
 
 class TestQueries:
@@ -426,13 +427,13 @@ class TestWhatRapierDoesNotDoYet:
         engine.initialize(Vector2(0, 0))
         return engine
 
-    def test_polygons_are_refused(self, rapier: Any) -> None:
+    def test_a_polygon_needs_points(self, rapier: Any) -> None:
         body = rapier.create_body("p", BodyType.STATIC, Vector2(0, 0))
-        with pytest.raises(NotImplementedError, match="POLYGON"):
+        with pytest.raises(ValueError, match="points"):
             rapier.add_shape(
                 body,
                 ShapeType.POLYGON,
-                [1, 2, 3],
+                [],
                 Vector2(0, 0),
                 SOLID,
                 EVERYTHING,

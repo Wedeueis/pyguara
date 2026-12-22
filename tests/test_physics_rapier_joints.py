@@ -7,6 +7,7 @@ mapping's behaviour, to a pixel or a degree.
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 import pytest
@@ -131,8 +132,8 @@ def test_a_gear_turns_the_second_body_with_the_first(engine: Any) -> None:
     _joint(engine, a, b, JointType.GEAR)
     a.apply_impulse(Vector2(0, 2000), Vector2(10, 0))
     _run(engine, 0.5)
-    assert abs(a.rotation) > 5.0
-    assert b.rotation == pytest.approx(a.rotation, abs=1.0)
+    assert abs(a.rotation) > math.radians(5.0)
+    assert b.rotation == pytest.approx(a.rotation, abs=math.radians(1.0))
 
 
 def test_a_motor_at_rest_turns_them_together(engine: Any) -> None:
@@ -142,8 +143,8 @@ def test_a_motor_at_rest_turns_them_together(engine: Any) -> None:
     _joint(engine, a, b, JointType.MOTOR)
     a.apply_impulse(Vector2(0, 2000), Vector2(10, 0))
     _run(engine, 0.5)
-    assert abs(b.rotation) > 1.0
-    assert b.rotation == pytest.approx(a.rotation, abs=2.0)
+    assert abs(b.rotation) > math.radians(1.0)
+    assert b.rotation == pytest.approx(a.rotation, abs=math.radians(2.0))
 
 
 @pytest.mark.parametrize("collide", [False, True])

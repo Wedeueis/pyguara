@@ -16,7 +16,7 @@ from pyguara.common.spatial import SpatialHash
 from pyguara.common.types import Vector2
 from pyguara.ecs.manager import EntityManager
 from pyguara.kits.topdown_movement.body import TopDownBody
-from pyguara.physics.bounds import collider_bounds
+from pyguara.physics.bounds import collider_bounds, local_bounds
 from pyguara.physics.character_mover import SKIN, CharacterMover
 from pyguara.physics.components import Collider
 from pyguara.physics.protocols import IPhysicsEngine
@@ -169,11 +169,11 @@ class TopDownSystem:
                 half_x, half_y = _DEFAULT_HALF_EXTENTS
             else:
                 position = transform.position
-                offset_x, offset_y = collider.offset
+                offset, half = local_bounds(collider)
+                offset_x, offset_y = offset
                 centre_x = position[0] + offset_x
                 centre_y = position[1] + offset_y
-                half_x = collider.dimensions[0] / 2.0
-                half_y = collider.dimensions[1] / 2.0
+                half_x, half_y = half
             velocity = body.velocity
             remainder = body._remainder
             if (

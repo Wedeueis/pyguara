@@ -173,7 +173,7 @@ back; nothing is lost and a newcomer does not wade through it.
 | `project/backlog/archive_202611/github_phase1/` | `BRANCHES.md` and the seven `IMPLEMENTATION_P0-*.md` plans from January, moved out of `.github/` 2026-11-14. They describe a `develop` branch the repository no longer has |
 | `project/backlog/archive_202611/external_audit_issue_305.md` (was `active/Consolide uma versao completa de feedabcks, bugs....md`) | the external audit; reconciled and closed in issue #305 |
 | `project/backlog/archive_202611/future/systems_improvement.md`, `technical_debt_cleanup.md` | moved to the archive folder 2026-11-14. Still owed before the tag: check each line against open issues and open one for anything live |
-| `tools/columnar_probe.py`, `count_vector_ops.py`, `net_phase0.py`, `preflight_pymunk_vector.py`, `wgpu_probe.py` | each answered a question an ADR now records. *Done, except `columnar_probe.py`, which still runs and is how 6g is measured when it resumes (postponed 2026-11-18, after this plan); it stays until 6g is decided. `preflight_pymunk_vector.py` had gone with pymunk* |
+| `tools/columnar_probe.py`, `count_vector_ops.py`, `net_phase0.py`, `preflight_pymunk_vector.py`, `wgpu_probe.py` | each answered a question an ADR now records. *Done; `columnar_probe.py` went with the columnar code on 2026-12-22, once 6g was dropped. `preflight_pymunk_vector.py` had gone with pymunk* |
 
 `tools/slice_spritesheet.py` is referenced by nothing. If it is useful
 it becomes a `pyguara` CLI command beside `atlas`; if not it goes.

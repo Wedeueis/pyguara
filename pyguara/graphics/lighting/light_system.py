@@ -11,7 +11,7 @@ import zlib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from pyguara.common.components import Transform
+from pyguara.common.components import Transform, render_pose
 from pyguara.common.types import Color, Vector2
 from pyguara.ecs.manager import EntityManager
 from pyguara.graphics.lighting.components import AmbientLight, LightSource, LightType
@@ -55,6 +55,9 @@ class LightData:
     # cos(spot_angle / 2), so the shader's cone test is a dot product
     # against this. 1.0 is a degenerate zero-width cone.
     spot_cos_half_angle: float = 1.0
+
+    # Whose light this is, to place it between two ticks when drawing.
+    transform: Transform | None = None
 
 
 class LightingSystem:
@@ -147,7 +150,7 @@ class LightingSystem:
 
             # Store world position - screen transform happens in render pass
             light_data = LightData(
-                position=transform.position,
+                position=transform.world_position,
                 radius=light.radius,
                 color=(
                     light.color[0] / 255.0,
@@ -158,6 +161,7 @@ class LightingSystem:
                 falloff=light.falloff,
                 light_type=float(light.light_type.value),
                 spot_direction=math.radians(light.spot_direction),
+                transform=transform,
                 spot_cos_half_angle=math.cos(math.radians(light.spot_angle) / 2.0),
             )
             self._lights.append(light_data)
@@ -209,6 +213,7 @@ class LightingSystem:
         self,
         camera_zoom: float,
         viewport_offset: Vector2,
+        alpha: float = 1.0,
     ) -> list[LightData]:
         """Get lights with positions transformed to screen space.
 
@@ -220,6 +225,8 @@ class LightingSystem:
             camera_zoom: Camera zoom factor.
             viewport_offset: The camera's `screen_offset(viewport)` -- the
                 translation that already accounts for camera position.
+            alpha: Progress through the current tick, `Scene.render_alpha`,
+                so a light on a moving body stays on it.
 
         Returns:
             List of LightData with screen-space positions.
@@ -227,7 +234,10 @@ class LightingSystem:
         screen_lights: list[LightData] = []
 
         for light in self._lights:
-            screen_pos = light.position * camera_zoom + viewport_offset
+            position, turned = light.position, 0.0
+            if light.transform is not None:
+                position, turned, _ = render_pose(light.transform, alpha)
+            screen_pos = position * camera_zoom + viewport_offset
 
             screen_light = LightData(
                 position=screen_pos,
@@ -236,7 +246,7 @@ class LightingSystem:
                 intensity=light.intensity,
                 falloff=light.falloff,
                 light_type=light.light_type,
-                spot_direction=light.spot_direction,
+                spot_direction=light.spot_direction + turned,
                 spot_cos_half_angle=light.spot_cos_half_angle,
             )
             screen_lights.append(screen_light)

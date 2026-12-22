@@ -178,6 +178,11 @@ class PhysicsConfig:
     # If a frame takes longer than this, we clamp the accumulator
     max_frame_time: float = 0.25
 
+    # Most fixed updates one frame may run. What a slow frame owes beyond this
+    # is dropped, so the game slows down rather than falling further behind.
+    # At 60 Hz, 5 keeps real time down to 12 frames a second.
+    max_steps_per_frame: int = 5
+
     backend: PhysicsBackend = PhysicsBackend.RAPIER
     """Which engine simulates physics."""
 

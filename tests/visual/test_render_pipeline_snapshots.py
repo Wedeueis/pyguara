@@ -79,6 +79,8 @@ class Sprite:
         self.sort_group = sort_group
         self.flip_x = False
         self.flip_y = False
+        self.anchor = Vector2(0.5, 0.5)
+        self.additive = False
 
 
 def _f(value: float) -> str:
@@ -170,6 +172,7 @@ class RecordingRenderer:
         destinations = ", ".join(f"({_f(x)},{_f(y)})" for x, y in batch.destinations)
         line = (
             f"render_batch {batch.texture.path} n={len(batch.destinations)} "
+            f"centered={'on' if batch.centered else 'off'} zoom={_f(batch.zoom)} "
             f"transforms={'on' if batch.transforms_enabled else 'off'} "
             f"dest=[{destinations}]"
         )

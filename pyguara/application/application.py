@@ -193,6 +193,8 @@ class Application:
         self._fixed_dt = 0.0
         self._target_fps = 0
         self._max_frame_time = 0.0
+        self._max_steps_per_frame = 0
+        self._dropped_fixed_steps = 0
 
         # Which scenes memory was last settled for, and whether to settle it
         # at all; see `_settle_memory_if_scenes_changed()`.
@@ -331,6 +333,15 @@ class Application:
         """How many fixed updates have run. Network messages are stamped with it."""
         return self._fixed_tick
 
+    @property
+    def dropped_fixed_steps(self) -> int:
+        """Fixed updates skipped because a frame owed more than its limit.
+
+        See `physics.max_steps_per_frame`. A number that grows means the
+        game is running slower than real time.
+        """
+        return self._dropped_fixed_steps
+
     def add_step_hook(self, hook: StepHook) -> None:
         """Run `hook` around the fixed updates of every later frame.
 
@@ -411,9 +422,10 @@ class Application:
             ValueError: If `physics.fixed_timestep_hz` is not positive.
             Exception: Anything raised inside the loop, after logging it.
         """
-        self.begin(starting_scene)
-
         try:
+            # Inside the `try`: a scene whose `on_enter` raises has already
+            # opened a window, an audio device and a log to release.
+            self.begin(starting_scene)
             while self.step():
                 pass
         except KeyboardInterrupt:
@@ -467,6 +479,7 @@ class Application:
             self.enable_frame_profiler()
         self._fixed_dt = physics_config.fixed_dt  # also lets _render() get alpha
         self._max_frame_time = physics_config.max_frame_time
+        self._max_steps_per_frame = physics_config.max_steps_per_frame
         self._freeze_on_scene_change = (
             self._config_manager.config.performance.freeze_on_scene_change
         )
@@ -579,11 +592,20 @@ class Application:
         for hook in self._step_hooks:
             hook.before_fixed_updates(simulated_time)
 
+        steps = 0
         while self._accumulator >= self._fixed_dt:
+            if steps == self._max_steps_per_frame:
+                # Ticks that cost more than they simulate would owe the next
+                # frame even more. The game slows down instead of stopping.
+                owed = int(self._accumulator / self._fixed_dt)
+                self._dropped_fixed_steps += owed
+                self._accumulator = max(0.0, self._accumulator - owed * self._fixed_dt)
+                break
             # Fixed-rate update (physics, game logic)
             self._fixed_update(self._fixed_dt)
             self._accumulator -= self._fixed_dt
             self._fixed_tick += 1
+            steps += 1
 
         for hook in self._step_hooks:
             hook.after_fixed_updates(simulated_time)

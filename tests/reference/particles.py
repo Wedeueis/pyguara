@@ -211,33 +211,27 @@ class ReferenceParticles:
         offset_vec = camera.screen_offset(viewport)
         offset_x, offset_y = offset_vec.x, offset_vec.y
 
-        batches: dict[Texture, list[tuple[float, float]]] = {}
-        colors: dict[Texture, list[tuple[int, int, int, int]]] = {}
-        has_color: dict[Texture, bool] = {}
-
+        batches: dict[Texture, RenderBatch] = {}
         for p in self.pool:
-            if p.active and p.texture:
-                if p.texture not in batches:
-                    batches[p.texture] = []
-                    colors[p.texture] = []
-                    has_color[p.texture] = False
-
-                screen_x = (p.position.x * zoom) + offset_x
-                screen_y = (p.position.y * zoom) + offset_y
-
-                batches[p.texture].append((screen_x, screen_y))
-
-                rgba = _particle_color(p)
-                colors[p.texture].append(rgba)
-                if rgba != _OPAQUE_WHITE:
-                    has_color[p.texture] = True
-
-        for texture, destinations in batches.items():
-            enabled = has_color[texture]
-            batch = RenderBatch(
-                texture,
-                destinations,
-                colors=colors[texture] if enabled else [],
-                colors_enabled=enabled,
+            if not (p.active and p.texture):
+                continue
+            batch = batches.setdefault(
+                p.texture, RenderBatch(p.texture, [], centered=True, zoom=zoom)
             )
+            batch.destinations.append(
+                ((p.position.x * zoom) + offset_x, (p.position.y * zoom) + offset_y)
+            )
+            batch.colors.append(_particle_color(p))
+            batch.rotations.append(p.rotation)
+            batch.scales.append((max(p.scale.x, 0.0), max(p.scale.y, 0.0)))
+
+        for batch in batches.values():
+            batch.colors_enabled = any(c != _OPAQUE_WHITE for c in batch.colors)
+            if not batch.colors_enabled:
+                batch.colors = []
+            batch.transforms_enabled = any(batch.rotations) or any(
+                scale != (1.0, 1.0) for scale in batch.scales
+            )
+            if not batch.transforms_enabled:
+                batch.rotations, batch.scales = [], []
             backend.render_batch(batch)

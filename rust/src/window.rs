@@ -76,6 +76,27 @@ struct Inbox {
     events: Vec<Event>,
     cursor: Option<(i32, i32)>,
     modifiers: ModifiersState,
+    /// Keys down, with the code each was reported as.
+    keys: HashMap<PhysicalKey, i64>,
+    /// Mouse buttons down.
+    buttons: Vec<u8>,
+}
+
+impl Inbox {
+    /// Report everything held as released.
+    ///
+    /// The window hears nothing once it loses focus, so a key let go
+    /// meanwhile would otherwise stay down for the game.
+    fn release_all(&mut self) {
+        for (_, code) in self.keys.drain() {
+            self.events.push(Event::KeyUp(code, 0));
+        }
+        let (x, y) = self.cursor.unwrap_or((0, 0));
+        for button in self.buttons.drain(..) {
+            self.events.push(Event::MouseButton(button, x, y, false, 0));
+        }
+        self.modifiers = ModifiersState::empty();
+    }
 }
 
 /// The loop's handler: creates the window it is asked for, files events.
@@ -240,7 +261,12 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => inbox.events.push(Event::Quit),
             WindowEvent::Resized(size) => inbox.events.push(Event::Resize(size.width, size.height)),
-            WindowEvent::Focused(focused) => inbox.events.push(Event::Focus(focused)),
+            WindowEvent::Focused(focused) => {
+                if !focused {
+                    inbox.release_all();
+                }
+                inbox.events.push(Event::Focus(focused));
+            }
             WindowEvent::ModifiersChanged(modifiers) => inbox.modifiers = modifiers.state(),
             WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
                 // A key held when the window gains focus is replayed as a
@@ -264,12 +290,14 @@ impl ApplicationHandler for App {
                 if event.repeat {
                     return;
                 }
-                if let Some(code) = keycode(event.physical_key, &event.key_without_modifiers()) {
-                    inbox.events.push(if pressed {
-                        Event::KeyDown(code, mods)
-                    } else {
-                        Event::KeyUp(code, mods)
-                    });
+                if pressed {
+                    if let Some(code) = keycode(event.physical_key, &event.key_without_modifiers()) {
+                        inbox.keys.insert(event.physical_key, code);
+                        inbox.events.push(Event::KeyDown(code, mods));
+                    }
+                } else if let Some(code) = inbox.keys.remove(&event.physical_key) {
+                    // As it was pressed: the layout may have changed since.
+                    inbox.events.push(Event::KeyUp(code, mods));
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -284,9 +312,17 @@ impl ApplicationHandler for App {
             WindowEvent::MouseInput { state, button, .. } => {
                 if let Some(button) = mouse_button(button) {
                     let (x, y) = inbox.cursor.unwrap_or((0, 0));
-                    inbox
-                        .events
-                        .push(Event::MouseButton(button, x, y, state == ElementState::Pressed, mods));
+                    let pressed = state == ElementState::Pressed;
+                    let held = inbox.buttons.iter().position(|down| *down == button);
+                    match (pressed, held) {
+                        (true, None) => inbox.buttons.push(button),
+                        (false, Some(at)) => {
+                            inbox.buttons.swap_remove(at);
+                        }
+                        // Already reported, by `release_all` for a release.
+                        _ => return,
+                    }
+                    inbox.events.push(Event::MouseButton(button, x, y, pressed, mods));
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -571,6 +607,46 @@ impl NativeWindow {
     fn size(&self) -> PyResult<(u32, u32)> {
         let size = self.window()?.inner_size();
         Ok((size.width, size.height))
+    }
+
+    /// Ask for a new inner size in physical pixels.
+    ///
+    /// The window system has the last word, and answers with a resize
+    /// event. Ignored while fullscreen.
+    fn set_size(&self, width: u32, height: u32) -> PyResult<()> {
+        if width == 0 || height == 0 {
+            return Err(PyValueError::new_err(format!("a window cannot be {width}x{height}")));
+        }
+        let _ = self.window()?.request_inner_size(PhysicalSize::new(width, height));
+        Ok(())
+    }
+
+    /// Cover the monitor the window is on, borderless, or stop.
+    fn set_fullscreen(&self, fullscreen: bool) -> PyResult<()> {
+        self.window()?
+            .set_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)));
+        Ok(())
+    }
+
+    /// Whether the window covers its monitor.
+    #[getter]
+    fn is_fullscreen(&self) -> PyResult<bool> {
+        Ok(self.window()?.fullscreen().is_some())
+    }
+
+    /// The size in pixels of the monitor the window is on, if known.
+    #[getter]
+    fn monitor_size(&self) -> PyResult<Option<(u32, u32)>> {
+        Ok(self
+            .window()?
+            .current_monitor()
+            .map(|monitor| (monitor.size().width, monitor.size().height)))
+    }
+
+    /// Show the pointer over the window, or hide it.
+    fn set_cursor_visible(&self, visible: bool) -> PyResult<()> {
+        self.window()?.set_cursor_visible(visible);
+        Ok(())
     }
 
     /// Set the title bar's text.

@@ -3,7 +3,7 @@
 ``Joint`` is a plain data component; on its own it does nothing. ``JointSystem``
 is what reads it, asks the physics engine to create the matching constraint
 once both connected bodies exist, and tears the constraint down again when
-either entity -- or the ``Joint`` component itself -- goes away.
+either entity, its body or the ``Joint`` itself goes away.
 
 Like ``PhysicsSystem``, this is an opt-in system: a game that uses joints
 creates one and ticks it each fixed step, after ``PhysicsSystem.update()`` so
@@ -19,7 +19,8 @@ Usage:
 
 from typing import Any
 
-from pyguara.ecs.events import EntityDestroyed
+from pyguara.ecs.component import Component
+from pyguara.ecs.entity import Entity
 from pyguara.ecs.manager import EntityManager
 from pyguara.events.dispatcher import EventDispatcher
 from pyguara.log import get_logger
@@ -42,7 +43,6 @@ class JointSystem:
     Attributes:
         _engine: The physics engine backend.
         _entity_manager: EntityManager for resolving the target entity.
-        _dispatcher: EventDispatcher, subscribed for ``EntityDestroyed``.
         _handles: Owner entity id -> backend joint handle, for live joints.
     """
 
@@ -52,19 +52,19 @@ class JointSystem:
         entity_manager: EntityManager,
         event_dispatcher: EventDispatcher,
     ) -> None:
-        """Initialise the joint system and subscribe to entity destruction.
+        """Initialise the joint system and watch its manager for removals.
 
         Args:
             engine: The physics engine backend.
             entity_manager: EntityManager to resolve target entities.
-            event_dispatcher: EventDispatcher to observe ``EntityDestroyed``.
+            event_dispatcher: Unused; removals come from `entity_manager`.
         """
         self._engine = engine
         self._entity_manager = entity_manager
-        self._dispatcher = event_dispatcher
         self._handles: dict[str, Any] = {}
 
-        self._dispatcher.subscribe(EntityDestroyed, self._on_entity_destroyed)
+        entity_manager.subscribe_entity_removed(self._on_entity_removed)
+        entity_manager.subscribe_component_removed(RigidBody, self._on_body_removed)
 
     def update(self, delta_time: float) -> None:
         """Create pending constraints and drop ones whose component is gone.
@@ -88,8 +88,7 @@ class JointSystem:
             self._try_create(entity.id, joint)
 
         # Reconcile: a handle we still track whose owner no longer carries a
-        # matching live Joint (component removed, or entity gone without an
-        # EntityDestroyed we saw) must be released.
+        # matching live Joint (the component was removed) must be released.
         for owner_id in list(self._handles):
             if owner_id in live_owners:
                 owner = self._entity_manager.get_entity(owner_id)
@@ -173,40 +172,51 @@ class JointSystem:
         if entity is not None and entity.has_component(Joint):
             entity.get_component(Joint)._joint_handle = None
 
-    def _on_entity_destroyed(self, event: EntityDestroyed) -> None:
-        """Release any constraint that touched the destroyed entity.
-
-        Covers both directions: the destroyed entity owning a joint, and
-        other entities whose joint named the destroyed one as its target.
+    def _on_entity_removed(self, entity: Entity) -> None:
+        """Release every constraint that touched a removed entity.
 
         Args:
-            event: The destruction event; components are still readable here.
+            entity: The removed entity; its components are still readable.
         """
-        dead_id = event.entity.id
-
-        if event.entity.has_component(Joint):
-            joint = event.entity.get_component(Joint)
-            handle = self._handles.pop(dead_id, joint._joint_handle)
+        if entity.has_component(Joint):
+            joint = entity.get_component(Joint)
+            handle = self._handles.pop(entity.id, joint._joint_handle)
             if handle is not None:
                 self._engine.destroy_joint(handle)
             joint._joint_handle = None
+        self._release_targeting(entity.id)
 
-        for owner_id, handle in list(self._handles.items()):
+    def _on_body_removed(self, entity: Entity, _: Component) -> None:
+        """Release every constraint on a body its entity has lost.
+
+        Each is built again if the entity is given another `RigidBody`.
+
+        Args:
+            entity: The entity that lost its body.
+            _: The removed `RigidBody`.
+        """
+        if entity.id in self._handles:
+            self._destroy(entity.id)
+        self._release_targeting(entity.id)
+
+    def _release_targeting(self, target_id: str) -> None:
+        """Release the constraints other entities hold on `target_id`."""
+        for owner_id in list(self._handles):
             owner = self._entity_manager.get_entity(owner_id)
             if owner is None or not owner.has_component(Joint):
                 continue
-            joint = owner.get_component(Joint)
-            if joint.target_entity_id == dead_id:
-                self._engine.destroy_joint(handle)
-                self._handles.pop(owner_id, None)
-                joint._joint_handle = None
+            if owner.get_component(Joint).target_entity_id == target_id:
+                self._destroy(owner_id)
 
     def cleanup(self) -> None:
-        """Destroy every constraint this system created.
+        """Destroy every constraint this system created, and stop watching.
 
-        Mirrors ``PhysicsSystem.cleanup()``; call it when tearing a scene
-        down so no constraint outlives its space.
+        Call it before `PhysicsSystem.cleanup()`, so no constraint outlives
+        its world.
         """
-        for handle in self._handles.values():
-            self._engine.destroy_joint(handle)
-        self._handles.clear()
+        self._entity_manager.unsubscribe_entity_removed(self._on_entity_removed)
+        self._entity_manager.unsubscribe_component_removed(
+            RigidBody, self._on_body_removed
+        )
+        for owner_id in list(self._handles):
+            self._destroy(owner_id)

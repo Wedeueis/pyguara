@@ -1386,7 +1386,7 @@ compares the bytes). Rendering the frame is the same on both and left out.
 Every sprite has a transform, a turn, a scale and a tint. Ten textures means
 the texture changes on every sprite, which is the worst case for batching.
 Best of seven, three fresh processes, WSL2, RTX 3050 through D3D12;
-`tools/columnar_probe.py` reproduces it.
+the code and its probe have since been removed (ADR 0008).
 
 | Sprites | Textures | Objects | Columns | |
 | ---: | ---: | ---: | ---: | ---: |

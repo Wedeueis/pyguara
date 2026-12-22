@@ -346,6 +346,8 @@ struct Run {
     /// Index into the frame's material bindings, or None for the default
     /// fragment.
     material: Option<usize>,
+    /// Add to what the target holds rather than cover it.
+    additive: bool,
     start: u32,
     count: u32,
 }
@@ -412,8 +414,11 @@ struct Material {
     group_layout: wgpu::BindGroupLayout,
     uniform_bytes: usize,
     has_texture: bool,
-    pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
+    pipelines: QuadPipelines,
 }
+
+/// The quad pipeline by target format, and by whether it adds.
+type QuadPipelines = HashMap<(wgpu::TextureFormat, bool), wgpu::RenderPipeline>;
 
 struct Image {
     // Held so the view and bind group stay valid; never read back.
@@ -497,6 +502,26 @@ fn line_quad(start_x: f64, start_y: f64, end_x: f64, end_y: f64, width: i64) -> 
     ]
 }
 
+fn present_mode(vsync: bool) -> wgpu::PresentMode {
+    if vsync {
+        wgpu::PresentMode::AutoVsync
+    } else {
+        wgpu::PresentMode::AutoNoVsync
+    }
+}
+
+/// Nudge a centre whose image's edges fall exactly between two pixels.
+///
+/// `settle` in `pyguara/graphics/backends/wgpu/renderer.py` is the same.
+fn settle(center: f64, drawn: f64) -> f64 {
+    let edge = center - drawn.abs() / 2.0;
+    if (edge - edge.floor() - 0.5).abs() < 1e-3 {
+        center + 1.0 / 64.0
+    } else {
+        center
+    }
+}
+
 fn unit(channel: u8) -> f32 {
     f32::from(channel) / 255.0
 }
@@ -518,8 +543,8 @@ pub struct NativeGpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     adapter: String,
-    /// The instanced quad pipeline, per target format.
-    pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
+    /// The instanced quad pipeline.
+    pipelines: QuadPipelines,
     image_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     /// Bilinear, for a texture whose meta asks for `filter: linear`.
@@ -549,6 +574,8 @@ pub struct NativeGpu {
     material_bindings: Vec<(u32, wgpu::BindGroup)>,
     /// The binding pushes are made with, if any.
     current_material: Option<usize>,
+    /// Whether pushes add to the target rather than cover it.
+    additive: bool,
     instances: Vec<Instance>,
     instance_buffer: wgpu::Buffer,
     instance_capacity: usize,
@@ -593,6 +620,21 @@ fn make_target(device: &wgpu::Device, width: u32, height: u32, format: wgpu::Tex
     }
 }
 
+/// Every quad pipeline over one module: both target formats, both blends.
+fn make_quad_pipelines(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    module: &wgpu::ShaderModule,
+) -> QuadPipelines {
+    let mut pipelines = HashMap::new();
+    for format in [TARGET_FORMAT, HDR_FORMAT] {
+        for additive in [false, true] {
+            pipelines.insert((format, additive), make_quad_pipeline(device, layout, module, format, additive));
+        }
+    }
+    pipelines
+}
+
 /// The instanced quad pipeline over `module`'s `vertex` and `fragment`:
 /// the default one, or a material's, which shares the vertex stage.
 fn make_quad_pipeline(
@@ -600,7 +642,15 @@ fn make_quad_pipeline(
     layout: &wgpu::PipelineLayout,
     module: &wgpu::ShaderModule,
     format: wgpu::TextureFormat,
+    additive: bool,
 ) -> wgpu::RenderPipeline {
+    // Adding scales the source by its alpha too, so a faded glow is faint,
+    // and leaves the target's own alpha as it was.
+    let (over, own_alpha) = if additive {
+        (wgpu::BlendFactor::One, wgpu::BlendFactor::Zero)
+    } else {
+        (wgpu::BlendFactor::OneMinusSrcAlpha, wgpu::BlendFactor::One)
+    };
     let attributes = wgpu::vertex_attr_array![
         0 => Float32x2, 1 => Float32x2, 2 => Float32x2, 3 => Float32x2,
         4 => Float32x2, 5 => Float32x4, 6 => Float32x4
@@ -629,12 +679,12 @@ fn make_quad_pipeline(
                 blend: Some(wgpu::BlendState {
                     color: wgpu::BlendComponent {
                         src_factor: wgpu::BlendFactor::SrcAlpha,
-                        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                        dst_factor: over,
                         operation: wgpu::BlendOperation::Add,
                     },
                     alpha: wgpu::BlendComponent {
-                        src_factor: wgpu::BlendFactor::One,
-                        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                        src_factor: own_alpha,
+                        dst_factor: over,
                         operation: wgpu::BlendOperation::Add,
                     },
                 }),
@@ -793,10 +843,7 @@ impl NativeGpu {
             bind_group_layouts: &[Some(&globals_layout), Some(&image_layout)],
             ..Default::default()
         });
-        let pipelines = HashMap::from([
-            (TARGET_FORMAT, make_quad_pipeline(&device, &layout, &shader, TARGET_FORMAT)),
-            (HDR_FORMAT, make_quad_pipeline(&device, &layout, &shader, HDR_FORMAT)),
-        ]);
+        let pipelines = make_quad_pipelines(&device, &layout, &shader);
         // Nearest, as pygame scales: a pixel-art sprite stays pixel art,
         // and text drawn at its own size samples texel for texel.
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -853,6 +900,7 @@ impl NativeGpu {
             mesh_layout: None,
             material_bindings: Vec::new(),
             current_material: None,
+            additive: false,
             instances: Vec::with_capacity(instance_capacity),
             instance_buffer,
             instance_capacity,
@@ -892,11 +940,7 @@ impl NativeGpu {
         if let Some(plain) = capabilities.formats.iter().find(|format| !format.is_srgb()) {
             config.format = *plain;
         }
-        config.present_mode = if vsync {
-            wgpu::PresentMode::AutoVsync
-        } else {
-            wgpu::PresentMode::AutoNoVsync
-        };
+        config.present_mode = present_mode(vsync);
         surface.configure(&self.device, &config);
 
         let shader = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1074,6 +1118,7 @@ impl NativeGpu {
         viewport: Option<(u32, u32, u32, u32)>,
         clear: Option<(f64, f64, f64, f64)>,
         instances: Option<(wgpu::Buffer, u32)>,
+        images: &[u32],
     ) -> PyResult<()> {
         let Some(format) = self.targets.get(&target).map(|found| found.format) else {
             return Err(PyKeyError::new_err(format!("no target {target}")));
@@ -1082,10 +1127,10 @@ impl NativeGpu {
             Some(found) => (found.inputs, found.uniform_bytes),
             None => return Err(PyKeyError::new_err(format!("no effect {effect}"))),
         };
-        if inputs.len() != wanted_inputs {
+        let given = inputs.len() + images.len();
+        if given != wanted_inputs {
             return Err(PyValueError::new_err(format!(
-                "the effect reads {wanted_inputs} inputs, got {}",
-                inputs.len()
+                "the effect reads {wanted_inputs} inputs, got {given}"
             )));
         }
         if uniforms.len() != wanted_bytes {
@@ -1099,11 +1144,17 @@ impl NativeGpu {
                 "a pass cannot read the target it writes; draw into another and swap",
             ));
         }
-        let mut views = Vec::with_capacity(inputs.len());
+        let mut views = Vec::with_capacity(given);
         for input in inputs {
             match self.targets.get(input) {
                 Some(found) => views.push(found.view.clone()),
                 None => return Err(PyKeyError::new_err(format!("no target {input}"))),
+            }
+        }
+        for image in images {
+            match self.images.get(image) {
+                Some(found) => views.push(found.view.clone()),
+                None => return Err(PyKeyError::new_err(format!("no texture {image}"))),
             }
         }
         let pipeline = self.effect_pipeline(effect, format, blend)?;
@@ -1255,17 +1306,24 @@ impl NativeGpu {
         let index = self.instances.len() as u32;
         let scissor = self.scissor;
         let material = self.current_material;
+        let additive = self.additive;
         // The step before the instance, so a step it opens starts at this
         // instance; and found once, since this runs for every primitive.
         let runs = self.draw_runs();
         match runs.last_mut() {
-            Some(last) if last.texture == texture && last.scissor == scissor && last.material == material => {
+            Some(last)
+                if last.texture == texture
+                    && last.scissor == scissor
+                    && last.material == material
+                    && last.additive == additive =>
+            {
                 last.count += 1
             }
             _ => runs.push(Run {
                 texture,
                 scissor,
                 material,
+                additive,
                 start: index,
                 count: 1,
             }),
@@ -1274,23 +1332,24 @@ impl NativeGpu {
     }
 
     /// An uploaded image's width and height, or `KeyError`.
-    pub(crate) fn image_size(&self, texture: u32) -> PyResult<(u32, u32)> {
+    fn image_size(&self, texture: u32) -> PyResult<(u32, u32)> {
         self.images
             .get(&texture)
             .map(|image| (image.width, image.height))
             .ok_or_else(|| PyKeyError::new_err(format!("no texture {texture}")))
     }
 
-    /// One sprite, placed as the pygame backend places it.
+    /// Push one sprite.
     ///
-    /// `destination` is the top-left corner of the sprite's box, which for
-    /// a turned sprite is the box that bounds it. `region` is texels, or
-    /// None for the whole image of `size`; `turn` is degrees; `scale` is
-    /// None for none. The arithmetic is the Python loop's, in `f64`, in
-    /// the same order, narrowed to `f32` exactly where `quad`'s arguments
-    /// were, so every caller draws the same instance for the same sprite.
+    /// `destination` is the top-left corner of the sprite's box, or the
+    /// centre of its image when `centered`; the box of a turned sprite is
+    /// the one that bounds it. `region` is texels, or None for the whole
+    /// image of `size`; `turn` is degrees; `scale` is None for none, and
+    /// `zoom` multiplies it. The arithmetic is `sprites_one_by_one`'s, in
+    /// `f64`, in the same order, narrowed to `f32` exactly where `quad`'s
+    /// arguments are, so both draw the same instance for the same sprite.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn push_sprite(
+    fn push_sprite(
         &mut self,
         texture: u32,
         size: (u32, u32),
@@ -1299,6 +1358,8 @@ impl NativeGpu {
         turn: f64,
         scale: Option<(f64, f64)>,
         color: (u8, u8, u8, u8),
+        centered: bool,
+        zoom: f64,
     ) {
         let (full_width, full_height) = size;
         let (texture_width, texture_height) = (full_width as f32, full_height as f32);
@@ -1308,23 +1369,36 @@ impl NativeGpu {
             Some((rx, ry, rw, rh)) => (rx.trunc(), ry.trunc(), rw.trunc(), rh.trunc()),
             None => (0.0, 0.0, f64::from(full_width), f64::from(full_height)),
         };
-        let (mut drawn_width, mut drawn_height) = (width, height);
-        if let Some((scale_x, scale_y)) = scale {
-            drawn_width = (width * scale_x).trunc();
-            drawn_height = (height * scale_y).trunc();
-        }
-        // The box is the drawn size whichever way it faces: a negative scale
-        // only flips the image inside it, below, where the UVs swap.
-        let (box_width, box_height) = if turn != 0.0 {
-            let radians = turn.to_radians();
-            let (cos, sin) = (radians.cos().abs(), radians.sin().abs());
-            (
-                (width * cos + height * sin) * (drawn_width.abs() / width),
-                (width * sin + height * cos) * (drawn_height.abs() / height),
-            )
+        let (scale_x, scale_y) = scale.unwrap_or((1.0, 1.0));
+        let mut drawn_width = width * scale_x * zoom;
+        let mut drawn_height = height * scale_y * zoom;
+        let (center_x, center_y);
+        if centered {
+            // An odd-sized image centred on a whole pixel has its edges
+            // half way across pixels, where which texel a pixel shows is
+            // decided by rounding error. A hair to the right settles it.
+            (center_x, center_y) = if turn == 0.0 {
+                (settle(x, drawn_width), settle(y, drawn_height))
+            } else {
+                (x, y)
+            };
         } else {
-            (drawn_width.abs(), drawn_height.abs())
-        };
+            drawn_width = drawn_width.trunc();
+            drawn_height = drawn_height.trunc();
+            // The box is the drawn size whichever way it faces: a negative
+            // scale only flips the image inside it, where the UVs swap.
+            let (box_width, box_height) = if turn != 0.0 {
+                let radians = turn.to_radians();
+                let (cos, sin) = (radians.cos().abs(), radians.sin().abs());
+                (
+                    (width * cos + height * sin) * (drawn_width.abs() / width),
+                    (width * sin + height * cos) * (drawn_height.abs() / height),
+                )
+            } else {
+                (drawn_width.abs(), drawn_height.abs())
+            };
+            (center_x, center_y) = (x + box_width / 2.0, y + box_height / 2.0);
+        }
         let (red, green, blue, alpha) = color;
 
         // From here on, `quad` with the arguments the loop passed it.
@@ -1347,7 +1421,7 @@ impl NativeGpu {
         self.push(
             texture,
             Instance {
-                center: [(x + box_width / 2.0) as f32, (y + box_height / 2.0) as f32],
+                center: [center_x as f32, center_y as f32],
                 half: [half_width.abs(), half_height.abs()],
                 turn: [radians.cos(), radians.sin()],
                 uv_low,
@@ -1617,6 +1691,16 @@ impl NativeGpu {
         self.current = MAIN;
         self.scissor = None;
         Ok(())
+    }
+
+    /// Wait for the display's refresh when presenting, or do not.
+    ///
+    /// Does nothing without a window.
+    fn set_vsync(&mut self, vsync: bool) {
+        if let Some(presenter) = &mut self.presenter {
+            presenter.config.present_mode = present_mode(vsync);
+            presenter.surface.configure(&self.device, &presenter.config);
+        }
     }
 
     /// Upload an RGBA image and return its id.
@@ -2008,10 +2092,7 @@ impl NativeGpu {
             bind_group_layouts: &[Some(&self.globals_layout), Some(&self.image_layout), Some(&group_layout)],
             ..Default::default()
         });
-        let pipelines = HashMap::from([
-            (TARGET_FORMAT, make_quad_pipeline(&self.device, &layout, &module, TARGET_FORMAT)),
-            (HDR_FORMAT, make_quad_pipeline(&self.device, &layout, &module, HDR_FORMAT)),
-        ]);
+        let pipelines = make_quad_pipelines(&self.device, &layout, &module);
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(PyValueError::new_err(format!("the material does not compile: {error}")));
         }
@@ -2231,14 +2312,16 @@ impl NativeGpu {
         if self.effects.get(&effect).is_some_and(|found| found.stride > 0) {
             return Err(PyValueError::new_err("an instanced effect is drawn with instanced()"));
         }
-        self.shader_step(effect, target, &inputs, uniforms, blend, viewport, clear, None)
+        self.shader_step(effect, target, &inputs, uniforms, blend, viewport, clear, None, &[])
     }
 
     /// Queue instanced quads: `effect` draws `count` instances read from
     /// `data`, tightly packed rows of its attributes, into `target`.
     ///
     /// Six vertices an instance; the effect's vertex stage places them.
-    #[pyo3(signature = (effect, target, data, count, uniforms, blend = 0))]
+    /// `images` are uploaded textures its inputs read, in order.
+    #[pyo3(signature = (effect, target, data, count, uniforms, blend = 0, images = Vec::new()))]
+    #[allow(clippy::too_many_arguments)]
     fn instanced(
         &mut self,
         effect: u32,
@@ -2247,6 +2330,7 @@ impl NativeGpu {
         count: u32,
         uniforms: &[u8],
         blend: u8,
+        images: Vec<u32>,
     ) -> PyResult<()> {
         let stride = match self.effects.get(&effect) {
             Some(found) if found.stride > 0 => found.stride,
@@ -2276,7 +2360,7 @@ impl NativeGpu {
             mapped_at_creation: false,
         });
         self.queue.write_buffer(&buffer, 0, data);
-        self.shader_step(effect, target, &[], uniforms, blend, None, None, Some((buffer, count)))
+        self.shader_step(effect, target, &[], uniforms, blend, None, None, Some((buffer, count)), &images)
     }
 
     /// A filled rectangle with its top-left corner at `(x, y)`.
@@ -2570,8 +2654,9 @@ impl NativeGpu {
     /// Many sprites of one texture, placed as the pygame backend places them.
     ///
     /// `WgpuRenderer.render_batch`'s per-sprite loop, moved here so a batch
-    /// is one call: `destinations` is each sprite's top-left corner, and
-    /// the other lists are optional and per sprite, applied to sprite `i`
+    /// is one call: `destinations` is each sprite's top-left corner, or its
+    /// centre when `centered`; `zoom` scales every sprite, `additive` adds
+    /// them to the target. The other lists are optional and per sprite, applied to sprite `i`
     /// only when the list reaches index `i` -- the guard the pygame
     /// backend uses. A region is `(x, y, width, height)` in texels, or
     /// None for the whole texture; `rotations` are degrees, `scales` are
@@ -2583,7 +2668,7 @@ impl NativeGpu {
     /// is, so a batch drawn here and one drawn a sprite at a time through
     /// `quad` produce the same instances; `tests/integration/test_wgpu_pixels.py`
     /// compares the two.
-    #[pyo3(signature = (texture, destinations, regions = None, rotations = None, scales = None, colors = None))]
+    #[pyo3(signature = (texture, destinations, regions = None, rotations = None, scales = None, colors = None, centered = false, zoom = 1.0, additive = false))]
     #[allow(clippy::too_many_arguments)]
     fn sprites(
         &mut self,
@@ -2593,6 +2678,9 @@ impl NativeGpu {
         rotations: Option<Vec<f64>>,
         scales: Option<Vec<(f64, f64)>>,
         colors: Option<Vec<(u8, u8, u8, u8)>>,
+        centered: bool,
+        zoom: f64,
+        additive: bool,
     ) -> PyResult<()> {
         let size = self.image_size(texture)?;
         let regions = regions.unwrap_or_default();
@@ -2600,6 +2688,7 @@ impl NativeGpu {
         let scales = scales.unwrap_or_default();
         let colors = colors.unwrap_or_default();
         self.instances.reserve(destinations.len());
+        self.additive = additive;
 
         for (index, (x, y)) in destinations.into_iter().enumerate() {
             self.push_sprite(
@@ -2610,8 +2699,11 @@ impl NativeGpu {
                 rotations.get(index).copied().unwrap_or(0.0),
                 scales.get(index).copied(),
                 colors.get(index).copied().unwrap_or((255, 255, 255, 255)),
+                centered,
+                zoom,
             );
         }
+        self.additive = false;
         Ok(())
     }
 
@@ -2706,26 +2798,27 @@ impl NativeGpu {
                         continue;
                     }
                     pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
-                    // The pipeline changes only where a run's material does.
-                    let mut drawing: Option<Option<usize>> = None;
+                    // The pipeline changes only where a run's material or
+                    // blending does.
+                    let mut drawing: Option<(Option<usize>, bool)> = None;
                     for run in runs {
                         let Some(image) = self.images.get(&run.texture) else {
                             continue;
                         };
-                        if drawing != Some(run.material) {
+                        if drawing != Some((run.material, run.additive)) {
                             match run.material {
-                                None => pass.set_pipeline(&self.pipelines[&target.format]),
+                                None => pass.set_pipeline(&self.pipelines[&(target.format, run.additive)]),
                                 Some(binding) => {
                                     let (material, group) = &self.material_bindings[binding];
                                     let Some(found) = self.materials.get(material) else {
                                         continue;
                                     };
-                                    pass.set_pipeline(&found.pipelines[&target.format]);
+                                    pass.set_pipeline(&found.pipelines[&(target.format, run.additive)]);
                                     pass.set_bind_group(2, group, &[]);
                                 }
                             }
                             pass.set_bind_group(0, &self.globals_group, &[globals_offset]);
-                            drawing = Some(run.material);
+                            drawing = Some((run.material, run.additive));
                         }
                         match run.scissor {
                             Some([_, _, 0, _] | [_, _, _, 0]) => continue,
@@ -2803,6 +2896,7 @@ impl NativeGpu {
         self.steps.clear();
         self.material_bindings.clear();
         self.current_material = None;
+        self.additive = false;
         self.current = MAIN;
         self.scissor = None;
         self.frames += 1;

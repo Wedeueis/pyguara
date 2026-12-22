@@ -488,7 +488,7 @@ class SceneManager:
         Called at a fixed rate (60 Hz by default) whatever the display
         framerate. For each active scene, in order:
 
-        1. Snapshot `previous_position` for every `Transform` with
+        1. Snapshot the previous pose of every `Transform` with
            `interpolate=True`, before any system moves it.
         2. Tick the scene's own `SystemManager`.
         3. Call the scene's `fixed_update()`.
@@ -523,7 +523,7 @@ class SceneManager:
             scene.entity_manager.flush_pending_removals()
 
     def _snapshot_interpolated(self, scene: Scene) -> None:
-        """Record this tick's starting position for every interpolated entity.
+        """Record this tick's starting pose for every interpolated entity.
 
         Args:
             scene: The scene whose entities to snapshot.
@@ -532,6 +532,7 @@ class SceneManager:
             transform = entity.get_component(Transform)
             if transform.interpolate:
                 transform.previous_position = transform.position
+                transform.previous_rotation = transform.rotation
 
     def update(self, dt: float) -> None:
         """Variable-rate update for UI and smooth animations.
@@ -735,10 +736,11 @@ class SceneManager:
         """
         scene.on_exit()
         scene.run_teardown()
-        # Every subscription the scene registered with `owner=scene`, in one
-        # call. A handler that outlives its scene does not merely linger: it
-        # fires again for the next one, and twice after a reload.
-        scene.event_dispatcher.clear_subscribers(owner=scene)
+        # Every subscription the scene or one of its systems made, by owner.
+        # A handler that outlives its scene does not merely linger: it fires
+        # again for the next one, and keeps the old world in memory.
+        for owner in (scene, *scene.system_manager.get_all_systems()):
+            scene.event_dispatcher.clear_subscribers(owner=owner)
         # Coroutines the scene started, by the same owner-tag mechanism and
         # for the same reason: `CoroutineManager` is an app-global singleton,
         # so a sequence left running would tick in the next scene, against

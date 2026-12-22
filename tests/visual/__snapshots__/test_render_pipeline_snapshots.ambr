@@ -3,7 +3,7 @@
   list([
     'set_viewport x=0 y=60 w=800 h=480',
     'begin_frame',
-    'render_batch hero.png n=1 transforms=off dest=[(400.000,300.000)]',
+    'render_batch hero.png n=1 centered=on zoom=1.000 transforms=off dest=[(400.000,300.000)]',
     'end_frame',
   ])
 # ---
@@ -11,7 +11,7 @@
   list([
     'set_viewport x=0 y=0 w=800 h=600',
     'begin_frame',
-    'render_batch hero.png n=2 transforms=off dest=[(400.000,300.000), (464.000,300.000)] colors=[(255, 255, 255, 255), (255, 0, 0, 128)]',
+    'render_batch hero.png n=2 centered=on zoom=1.000 transforms=off dest=[(400.000,300.000), (464.000,300.000)] colors=[(255, 255, 255, 255), (255, 0, 0, 128)]',
     'end_frame',
   ])
 # ---
@@ -26,10 +26,10 @@
   list([
     'set_viewport x=0 y=0 w=800 h=600',
     'begin_frame',
-    'render_batch hero.png n=1 transforms=off dest=[(400.000,300.000)]',
-    'render_batch tile.png n=1 transforms=off dest=[(432.000,300.000)]',
-    'render_batch hero.png n=1 transforms=off dest=[(464.000,300.000)]',
-    'render_batch tile.png n=1 transforms=off dest=[(496.000,300.000)]',
+    'render_batch hero.png n=1 centered=on zoom=1.000 transforms=off dest=[(400.000,300.000)]',
+    'render_batch tile.png n=1 centered=on zoom=1.000 transforms=off dest=[(432.000,300.000)]',
+    'render_batch hero.png n=1 centered=on zoom=1.000 transforms=off dest=[(464.000,300.000)]',
+    'render_batch tile.png n=1 centered=on zoom=1.000 transforms=off dest=[(496.000,300.000)]',
     'end_frame',
   ])
 # ---
@@ -37,7 +37,7 @@
   list([
     'set_viewport x=0 y=0 w=800 h=600',
     'begin_frame',
-    'render_batch hero.png n=4 transforms=off dest=[(400.000,300.000), (432.000,300.000), (464.000,300.000), (496.000,300.000)]',
+    'render_batch hero.png n=4 centered=on zoom=1.000 transforms=off dest=[(400.000,300.000), (432.000,300.000), (464.000,300.000), (496.000,300.000)]',
     'end_frame',
   ])
 # ---
@@ -45,7 +45,7 @@
   list([
     'set_viewport x=0 y=0 w=800 h=600',
     'begin_frame',
-    'render_batch hero.png n=2 transforms=on dest=[(400.000,300.000), (464.000,300.000)] rot=[45.000, 0.000] scale=[(1.000,1.000), (2.000,0.500)]',
+    'render_batch hero.png n=2 centered=on zoom=1.000 transforms=on dest=[(400.000,300.000), (464.000,300.000)] rot=[45.000, 0.000] scale=[(1.000,1.000), (2.000,0.500)]',
     'end_frame',
   ])
 # ---
@@ -53,8 +53,8 @@
   list([
     'set_viewport x=0 y=0 w=800 h=600',
     'begin_frame',
-    'render_batch tile.png n=2 transforms=off dest=[(400.000,300.000), (400.000,300.000)]',
-    'render_batch hero.png n=2 transforms=off dest=[(400.000,300.000), (400.000,300.000)]',
+    'render_batch tile.png n=2 centered=on zoom=1.000 transforms=off dest=[(400.000,300.000), (400.000,300.000)]',
+    'render_batch hero.png n=2 centered=on zoom=1.000 transforms=off dest=[(400.000,300.000), (400.000,300.000)]',
     'end_frame',
   ])
 # ---
@@ -62,7 +62,7 @@
   list([
     'set_viewport x=0 y=0 w=800 h=600',
     'begin_frame',
-    'render_batch hero.png n=3 transforms=off dest=[(400.000,300.000), (600.000,300.000), (400.000,500.000)]',
+    'render_batch hero.png n=3 centered=on zoom=2.000 transforms=off dest=[(400.000,300.000), (600.000,300.000), (400.000,500.000)]',
     'end_frame',
   ])
 # ---

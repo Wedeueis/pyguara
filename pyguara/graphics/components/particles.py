@@ -14,6 +14,7 @@ from typing import Any
 from pyguara.common.random import RandomStream
 from pyguara.common.types import Vector2
 from pyguara.graphics.components.camera import Camera2D
+from pyguara.graphics.pipeline.batch import turn_with_camera
 from pyguara.graphics.pipeline.viewport import Viewport
 from pyguara.graphics.protocols import IRenderer
 from pyguara.graphics.types import RenderBatch
@@ -28,7 +29,12 @@ class ParticleSystem:
     and batching (Render) of thousands of small entities.
     """
 
-    def __init__(self, capacity: int = 1000, rng: RandomStream | None = None):
+    def __init__(
+        self,
+        capacity: int = 1000,
+        rng: RandomStream | None = None,
+        additive: bool = False,
+    ) -> None:
         """Initialize the particle pool.
 
         Args:
@@ -36,10 +42,13 @@ class ParticleSystem:
                             Higher numbers use more RAM but allow denser effects.
             rng (RandomStream | None): Random stream driving per-particle
                 spread/speed/rotation. Defaults to a fresh, unseeded stream.
+            additive (bool): Add to what is drawn already instead of covering
+                it, for fire, sparks and magic.
 
         Raises:
             RuntimeError: If the native extension cannot be imported.
         """
+        self.additive = additive
         self._capacity = capacity
         self._rng = rng if rng is not None else RandomStream()
         self._native: Any = require_extension("ParticleSystem").NativeParticlePool(
@@ -196,7 +205,10 @@ class ParticleSystem:
     def render(
         self, backend: IRenderer, camera: Camera2D, viewport: Viewport | None = None
     ) -> None:
-        """Draw all active particles, one `RenderBatch` per texture."""
+        """Draw all active particles, one `RenderBatch` per texture.
+
+        Each is centred on its position, at its own rotation and scale.
+        """
         if viewport is None:
             viewport = Viewport(0, 0, backend.width, backend.height)
 
@@ -206,17 +218,26 @@ class ParticleSystem:
 
         # The world-to-screen transform, the colour lerp and the grouping
         # by texture happen in Rust; this wraps each group for the renderer.
-        for slot, destinations, tints, tinted in self._native.pack_for_render(
-            zoom, offset_x, offset_y
-        ):
-            backend.render_batch(
-                RenderBatch(
-                    self._textures[slot],
-                    destinations,
-                    colors=tints if tinted else [],
-                    colors_enabled=tinted,
-                )
+        batches = [
+            RenderBatch(
+                self._textures[slot],
+                destinations,
+                rotations=rotations,
+                scales=scales,
+                transforms_enabled=bool(rotations),
+                colors=tints,
+                colors_enabled=bool(tints),
+                centered=True,
+                zoom=zoom,
+                additive=self.additive,
             )
+            for slot, destinations, tints, rotations, scales in (
+                self._native.pack_for_render(zoom, offset_x, offset_y)
+            )
+        ]
+        turn_with_camera(batches, camera, viewport)
+        for batch in batches:
+            backend.render_batch(batch)
 
 
 # ===== Particle Emitter Presets =====

@@ -143,16 +143,25 @@ class LightPass(BaseRenderPass):
         # Current frame's camera (set before execute)
         self._camera: Camera2D | None = None
         self._viewport: Viewport | None = None
+        self._alpha = 1.0
 
-    def set_camera(self, camera: Camera2D, viewport: Viewport | None = None) -> None:
+    def set_camera(
+        self,
+        camera: Camera2D,
+        viewport: Viewport | None = None,
+        alpha: float = 1.0,
+    ) -> None:
         """Set the camera and viewport for this frame.
 
         Args:
             camera: The active camera.
             viewport: Optional viewport.
+            alpha: Progress through the current tick, the scene's
+                `render_alpha`, so a light stays on the moving body it is on.
         """
         self._camera = camera
         self._viewport = viewport
+        self._alpha = alpha
 
     def execute(self, graph: RenderGraph) -> None:
         """Execute the light pass.
@@ -175,9 +184,14 @@ class LightPass(BaseRenderPass):
             return
         # World-to-screen offset -- the same definition the batcher and the
         # particle system use, so lit geometry lines up with drawn geometry.
+        camera = self._camera
         lights = self._lighting_system.collect_lights_screen_space(
-            self._camera.zoom, self._camera.screen_offset(viewport)
+            camera.zoom, camera.screen_offset(viewport), self._alpha
         )
+        if camera.rotation:
+            for light in lights:
+                light.position = camera.turn_about(light.position, viewport)
+                light.spot_direction -= camera.rotation
         if lights:
             rows = np.array(
                 [

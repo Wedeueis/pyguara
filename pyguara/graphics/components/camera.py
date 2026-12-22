@@ -174,11 +174,15 @@ class Camera2D:
 
     There is one world-to-screen transform: ``screen = world * zoom +
     screen_offset(viewport)``. ``world_to_screen``, ``screen_to_world`` and
-    ``get_view_bounds`` are built on it. Rotation is not supported.
+    ``get_view_bounds`` are built on it. A `rotation` then turns the
+    picture about the viewport's centre.
 
     Attributes:
         position (Vector2): The center of the camera in World Coordinates.
         zoom (float): The scale factor (1.0 = 100%, 2.0 = 200%).
+        rotation (float): How far the camera is turned, in radians, clockwise
+            on screen; the world appears turned the other way. `bounds`
+            keeps the unturned view inside the level.
     """
 
     def __init__(self, width: int, height: int):
@@ -193,6 +197,7 @@ class Camera2D:
         self._position: Vector2 = Vector2.zero()
         self._default_viewport: Rect = Rect(0, 0, width, height)
         self._zoom: float = 1.0
+        self.rotation: float = 0.0
 
         # Set while an editor is driving the view. The game keeps writing
         # `position` and `zoom` -- its follow system does so every tick --
@@ -369,12 +374,28 @@ class Camera2D:
         """
         return viewport.center_vec - (self.view_position * self.zoom)
 
+    def turn_about(self, screen: Vector2, viewport: Rect) -> Vector2:
+        """Turn an unrotated screen point as `rotation` turns the view.
+
+        Args:
+            screen: A point as `world * zoom + screen_offset(viewport)`.
+            viewport: The region being drawn into, whose centre is the pivot.
+
+        Returns:
+            Where that point is on the screen.
+        """
+        if not self.rotation:
+            return screen
+        pivot = viewport.center_vec
+        return pivot + (screen - pivot).rotated(-self.rotation)
+
     def world_to_screen(
         self, world_pos: Vector2, viewport: Rect | None = None
     ) -> Vector2:
         """Transform a point from World Space to Screen Space.
 
-        Formula: ``world_pos * zoom + screen_offset(viewport)``.
+        Formula: ``world_pos * zoom + screen_offset(viewport)``, then
+        turned about the viewport's centre if the camera has a rotation.
 
         Args:
             world_pos (Vector2): The coordinate in the game world.
@@ -389,6 +410,8 @@ class Camera2D:
         vp = viewport if viewport is not None else self._default_viewport
         zoom = self.zoom
         view = self.view_position
+        if self.rotation:
+            return self.turn_about(world_pos * zoom + self.screen_offset(vp), vp)
         if type(world_pos) is Vector2 and type(view) is Vector2:
             # The line below, component by component: the same operations
             # in the same order, so the same floats, without the four
@@ -416,6 +439,9 @@ class Camera2D:
             Vector2: The coordinate in the game world.
         """
         vp = viewport if viewport is not None else self._default_viewport
+        if self.rotation:
+            pivot = vp.center_vec
+            screen_pos = pivot + (screen_pos - pivot).rotated(self.rotation)
         # No zero guard needed: the zoom setter rejects non-positive values.
         return (screen_pos - self.screen_offset(vp)) * (1.0 / self.zoom)
 
@@ -434,6 +460,13 @@ class Camera2D:
         vp = viewport if viewport is not None else self._default_viewport
         view_width = vp.width / self.zoom
         view_height = vp.height / self.zoom
+        if self.rotation:
+            # The box around the turned view: a little more than is seen.
+            cos, sin = abs(math.cos(self.rotation)), abs(math.sin(self.rotation))
+            view_width, view_height = (
+                view_width * cos + view_height * sin,
+                view_width * sin + view_height * cos,
+            )
 
         left = self.view_position.x - (view_width / 2)
         top = self.view_position.y - (view_height / 2)

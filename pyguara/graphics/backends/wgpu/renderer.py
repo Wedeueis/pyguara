@@ -36,6 +36,31 @@ def _smooth(texture: object) -> bool:
     return getattr(texture, "smooth", False) is True
 
 
+def _turns(batch: RenderBatch) -> list[float] | None:
+    """Each sprite's rotation in degrees, the camera's included, or None."""
+    if not batch.turn:
+        return batch.rotations if batch.transforms_enabled else None
+    if not batch.transforms_enabled:
+        return [batch.turn] * len(batch.destinations)
+    return [
+        batch.turn + (batch.rotations[i] if i < len(batch.rotations) else 0.0)
+        for i in range(len(batch.destinations))
+    ]
+
+
+def _settle(center: float, drawn: float) -> float:
+    """Nudge a centre whose image's edges fall exactly between two pixels.
+
+    An odd-sized image centred on a whole pixel is such a one, and which
+    texel its pixels show would be decided by rounding error. `settle` in
+    `rust/src/gpu.rs` is the same.
+    """
+    edge = center - abs(drawn) / 2
+    if abs(edge - math.floor(edge) - 0.5) < 1e-3:
+        return center + 1 / 64
+    return center
+
+
 class WgpuRenderer:
     """Renderer backend that draws through the native wgpu frame."""
 
@@ -217,8 +242,10 @@ class WgpuRenderer:
         """Draw many instances of one texture, in one native call.
 
         Places sprites as the pygame backend does: a destination is the
-        top-left corner of the sprite's box, and a rotated sprite's box is
-        the one that bounds it after turning. The per-sprite arithmetic is
+        centre of the sprite's image when `batch.centered`, and otherwise the
+        top-left corner of its box, which bounds it after turning. A centred
+        sprite is drawn at its exact size and place, not on whole pixels.
+        The per-sprite arithmetic is
         `NativeGpu.sprites`; `sprites_one_by_one` below is the same thing
         a sprite at a time, kept as the reference it is tested against.
         """
@@ -236,9 +263,12 @@ class WgpuRenderer:
             ]
             if batch.source_rects_enabled
             else None,
-            batch.rotations if transforms else None,
+            _turns(batch),
             batch.scales if transforms else None,
             batch.colors if batch.colors_enabled else None,
+            batch.centered,
+            batch.zoom,
+            batch.additive,
         )
         if material:
             self._gpu.clear_material()
@@ -332,22 +362,21 @@ class WgpuRenderer:
 def sprites_one_by_one(frame: GpuFrame, batch: RenderBatch) -> None:
     """`WgpuRenderer.render_batch`, one `quad` call per sprite.
 
-    What `render_batch` did before `NativeGpu.sprites` existed, kept
-    unchanged as the reference the native path is held to. Not used
-    to draw.
+    The reference the native path is held to; nothing in the engine draws
+    with it.
 
     Args:
         frame: The frame to draw into.
-        batch: The sprites.
+        batch: The sprites. `additive` is not supported.
     """
     image = frame.image(batch.texture)
     if image is None:
         return
     texture, full_width, full_height = image
     regions = batch.source_rects if batch.source_rects_enabled else ()
-    transforms = batch.transforms_enabled
-    tinted = batch.colors_enabled
-    quad = frame.gpu.quad
+    turns = _turns(batch) or ()
+    scales = batch.scales if batch.transforms_enabled else ()
+    colors = batch.colors if batch.colors_enabled else ()
 
     for index, (x, y) in enumerate(batch.destinations):
         region = regions[index] if regions else None
@@ -357,34 +386,28 @@ def sprites_one_by_one(frame: GpuFrame, batch: RenderBatch) -> None:
         else:
             source_x, source_y = int(region.x), int(region.y)
             width, height = int(region.width), int(region.height)
-        turn = 0.0
-        box_width, box_height = float(width), float(height)
-        drawn_width, drawn_height = float(width), float(height)
-        if transforms:
-            if index < len(batch.rotations):
-                turn = batch.rotations[index]
-            if index < len(batch.scales):
-                scale_x, scale_y = batch.scales[index]
-                drawn_width = float(int(width * scale_x))
-                drawn_height = float(int(height * scale_y))
+        turn = turns[index] if index < len(turns) else 0.0
+        scale_x, scale_y = scales[index] if index < len(scales) else (1.0, 1.0)
+        drawn_width = width * scale_x * batch.zoom
+        drawn_height = height * scale_y * batch.zoom
+        if not batch.centered:
+            drawn_width = float(int(drawn_width))
+            drawn_height = float(int(drawn_height))
+            box_width, box_height = abs(drawn_width), abs(drawn_height)
             if turn != 0.0:
                 radians = math.radians(turn)
                 cos, sin = abs(math.cos(radians)), abs(math.sin(radians))
-                # pygame turns first and scales the turned box; the
-                # box that bounds the result is what `dest` anchors. Its
-                # size ignores the sign: a negative scale flips the image
-                # inside the box, not the box.
+                # pygame turns first and scales the turned box; the box that
+                # bounds the result is what the destination anchors. Its size
+                # ignores the sign: a negative scale flips the image inside
+                # the box, not the box.
                 box_width = (width * cos + height * sin) * (abs(drawn_width) / width)
                 box_height = (width * sin + height * cos) * (abs(drawn_height) / height)
-            else:
-                box_width, box_height = abs(drawn_width), abs(drawn_height)
-        red, green, blue, alpha = 255, 255, 255, 255
-        if tinted and index < len(batch.colors):
-            red, green, blue, alpha = batch.colors[index]
-        quad(
-            texture,
-            x + box_width / 2, y + box_height / 2,
-            drawn_width / 2, drawn_height / 2,
-            source_x, source_y, width, height, turn,
-            red, green, blue, alpha,
+            x, y = x + box_width / 2, y + box_height / 2
+        elif turn == 0.0:
+            x, y = _settle(x, drawn_width), _settle(y, drawn_height)
+        color = colors[index] if index < len(colors) else (255, 255, 255, 255)
+        frame.gpu.quad(
+            texture, x, y, drawn_width / 2, drawn_height / 2,
+            source_x, source_y, width, height, turn, *color,
         )  # fmt: skip

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
 from pyguara.common.types import Rect
@@ -14,6 +16,31 @@ if TYPE_CHECKING:
 
 _NEUTRAL_SCALE = (1.0, 1.0)
 _OPAQUE_WHITE = (255, 255, 255, 255)
+
+
+def turn_with_camera(
+    batches: Iterable[RenderBatch], camera: Camera2D, viewport: Viewport
+) -> None:
+    """Turn batches placed for an unrotated camera by the camera's rotation.
+
+    Args:
+        batches: Batches whose destinations are `world * zoom + offset`.
+        camera: The camera they were placed for.
+        viewport: The region being drawn into.
+    """
+    if not camera.rotation:
+        return
+    cos, sin = math.cos(-camera.rotation), math.sin(-camera.rotation)
+    pivot_x, pivot_y = viewport.centerx, viewport.centery
+    for batch in batches:
+        batch.turn -= math.degrees(camera.rotation)
+        batch.destinations = [
+            (
+                pivot_x + (x - pivot_x) * cos - (y - pivot_y) * sin,
+                pivot_y + (x - pivot_x) * sin + (y - pivot_y) * cos,
+            )
+            for x, y in batch.destinations
+        ]
 
 
 class Batcher:
@@ -34,10 +61,9 @@ class Batcher:
     ) -> list[RenderBatch]:
         """Group compatible commands into batches to minimize draw calls.
 
-        Commands are grouped by `(texture, material_id)`, and only
-        consecutive ones -- the caller is expected to have sorted, which
-        `RenderQueue.sort` does on `(layer, sort_group, z_index,
-        material_id)`.
+        A command's position is the centre of its image, and the batches say
+        so. Consecutive commands sharing a texture and a `material_id` are
+        grouped; the caller has sorted them.
 
         A batch carries transform, tint and source-rect columns only when
         some command in it needs them, so a backend can keep a fast path
@@ -70,6 +96,7 @@ class Batcher:
         current_tex = first.texture
         current_material: Material | None = first.material
         current_material_id = first.material_id
+        current_additive = first.additive
         current_dests: list[tuple[float, float]] = []
         current_rotations: list[float] = []
         current_scales: list[tuple[float, float]] = []
@@ -87,9 +114,13 @@ class Batcher:
             # differ, the ids still decide, so two materials sharing an id
             # do not split a batch.
             material = cmd.material
-            if cmd.texture is not current_tex or (
-                material is not current_material
-                and cmd.material_id != current_material_id
+            if (
+                cmd.texture is not current_tex
+                or cmd.additive is not current_additive
+                or (
+                    material is not current_material
+                    and cmd.material_id != current_material_id
+                )
             ):
                 if current_dests:
                     batches.append(
@@ -106,12 +137,16 @@ class Batcher:
                             ),
                             source_rects_enabled=has_source_rects,
                             material=current_material,
+                            centered=True,
+                            zoom=zoom,
+                            additive=current_additive,
                         )
                     )
 
                 current_tex = cmd.texture
                 current_material = material
                 current_material_id = cmd.material_id
+                current_additive = cmd.additive
                 current_dests = []
                 current_rotations = []
                 current_scales = []
@@ -185,6 +220,9 @@ class Batcher:
                     source_rects=current_source_rects if has_source_rects else [],
                     source_rects_enabled=has_source_rects,
                     material=current_material,
+                    centered=True,
+                    zoom=zoom,
+                    additive=current_additive,
                 )
             )
 

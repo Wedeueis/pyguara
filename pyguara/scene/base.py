@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-from abc import ABC, abstractmethod
 from collections.abc import Callable, Generator
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -12,7 +11,8 @@ from pyguara.ai.steering_system import SteeringSystem
 from pyguara.animation.tweener import TweenSystem
 from pyguara.audio.audio_source_system import AudioSourceSystem
 from pyguara.audio.audio_system import IAudioSystem
-from pyguara.common.components import Transform, set_parent
+from pyguara.common.components import Transform, render_pose, set_parent
+from pyguara.common.types import Vector2
 from pyguara.di.container import DIContainer, DIScope  # Import Container
 
 if TYPE_CHECKING:
@@ -61,8 +61,8 @@ class SceneNotReadyError(RuntimeError):
     """
 
 
-class Scene(ABC):
-    """Abstract base class for all game scenes.
+class Scene:
+    """Base class for all game scenes. Every lifecycle hook is optional.
 
     Manages the lifecycle of a specific game state (Menu, Gameplay, etc).
 
@@ -256,10 +256,8 @@ class Scene(ABC):
                 set_parent(child, None)
         self.event_dispatcher.dispatch(EntityDestroyed(entity=entity, source=self))
 
-    @abstractmethod
     def on_enter(self) -> None:
         """Lifecycle hook: Called when scene becomes active."""
-        ...
 
     def start_coroutine(self, generator: Generator[Any, None, None]) -> Coroutine:
         """Start a scripted sequence owned by this scene.
@@ -402,10 +400,8 @@ class Scene(ABC):
             )
         return self.container.get(service_type)
 
-    @abstractmethod
     def on_exit(self) -> None:
         """Lifecycle hook: Called when scene is removed/swapped."""
-        ...
 
     def on_pause(self) -> None:
         """Lifecycle hook: Called when scene is covered by another scene.
@@ -444,7 +440,6 @@ class Scene(ABC):
         """
         pass  # Default: no fixed update logic
 
-    @abstractmethod
     def update(self, dt: float) -> None:
         """Variable-rate update for animations and visual effects.
 
@@ -459,17 +454,16 @@ class Scene(ABC):
         Args:
             dt: Variable delta time in seconds (frame time).
         """
-        ...
 
     def render(self, world_renderer: IRenderer, ui_renderer: UIRenderer) -> None:
         """Frame render logic.
 
         The default submits every entity carrying a visible `Sprite` to
-        `self.render_system`, then flushes. With a `Transform`,
-        `Sprite.position` is an offset from it, lerped by `render_alpha`
-        when the `Transform` has `interpolate=True`. A sprite wholly outside
-        the camera's view is skipped unless `cull_sprites` is off; its box
-        is taken as large as any turn of it could be.
+        `self.render_system`, then flushes. A sprite is drawn at its entity's
+        `Transform`, as `render_pose` gives it: parents, rotation and scale
+        included, between two ticks when interpolated. A sprite wholly
+        outside the camera's view is skipped unless `cull_sprites` is off;
+        its reach is taken as large as any turn of it could be.
 
         Override to add manual draws, calling
         `super().render(world_renderer, ui_renderer)` first.
@@ -485,36 +479,48 @@ class Scene(ABC):
         left, top = view.x - 1, view.y - 1
         right, bottom = view.x + view.width + 1, view.y + view.height + 1
 
+        alpha = self.render_alpha
+        submit = self.render_system.submit
+
         for entity in self.entity_manager.get_entities_with(Sprite):
             sprite = entity.get_component(Sprite)
             if not sprite.visible:
                 continue
+            position = sprite.position
+            turn = 0.0
+            scale: Vector2 | None = None
             if entity.has_component(Transform):
-                transform = entity.get_component(Transform)
-                if transform.interpolate:
-                    base_position = transform.previous_position.lerp(
-                        transform.position, self.render_alpha
-                    )
-                else:
-                    base_position = transform.position
-                world_position = base_position + sprite.position
-            else:
-                world_position = sprite.position
+                place, turned, size = render_pose(
+                    entity.get_component(Transform), alpha
+                )
+                if size.x != 1.0 or size.y != 1.0:
+                    scale = size
+                    position = Vector2(position.x * size.x, position.y * size.y)
+                if turned:
+                    turn = math.degrees(turned)
+                    position = position.rotated(turned)
+                position = place + position
             if cull:
-                # The sprite's box starts at its position, so one starting
-                # inside the view is drawn without asking its size. Turned,
-                # the box bounds the turned image and is never wider than
-                # the diagonal, which is the bound for any turn.
-                x, y = world_position.x, world_position.y
-                if x > right or y > bottom:
-                    continue
-                if x < left or y < top:
-                    texture, scale = sprite.texture, sprite.scale
-                    extent = math.hypot(
-                        texture.width * scale.x, texture.height * scale.y
+                # The image reaches no further than its far corner is from
+                # its anchor, whichever way it is turned. Only a sprite whose
+                # anchor is out of view is measured.
+                x, y = position.x, position.y
+                if x < left or x > right or y < top or y > bottom:
+                    texture, own, anchor = sprite.texture, sprite.scale, sprite.anchor
+                    width, height = texture.width * own.x, texture.height * own.y
+                    if scale is not None:
+                        width, height = width * scale.x, height * scale.y
+                    reach = math.hypot(
+                        width * max(abs(anchor.x), abs(1.0 - anchor.x)),
+                        height * max(abs(anchor.y), abs(1.0 - anchor.y)),
                     )
-                    if x + extent < left or y + extent < top:
+                    if (
+                        x + reach < left
+                        or x - reach > right
+                        or y + reach < top
+                        or y - reach > bottom
+                    ):
                         continue
-            self.render_system.submit(sprite, position=world_position)
+            submit(sprite, position, turn, scale)
 
         self.render_system.flush(self.camera)

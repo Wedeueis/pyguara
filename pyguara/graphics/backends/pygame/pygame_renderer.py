@@ -1,5 +1,7 @@
 """Pygame implementation of the Rendering Protocol."""
 
+import math
+
 import pygame
 
 from pyguara.common.types import Color, Rect, Vector2
@@ -42,6 +44,11 @@ def _to_area(region: Rect | None, whole: pygame.Rect) -> pygame.Rect:
     return pygame.Rect(
         int(region.x), int(region.y), int(region.width), int(region.height)
     )
+
+
+def _round(value: float) -> int:
+    """Round half up, as the GPU decides which pixels an edge covers."""
+    return math.floor(value + 0.5)
 
 
 class PygameBackend:
@@ -134,7 +141,13 @@ class PygameBackend:
           C-level performance
         - Per-instance path: Rotation/scale and/or tint enabled, each
           sprite is transformed/tinted individually
+
+        A batch that is centred, or that the camera scales or turns, is
+        placed by `_render_centered`.
         """
+        if batch.centered or batch.additive or batch.zoom != 1.0 or batch.turn:
+            self._render_centered(batch)
+            return
         texture = batch.texture.native_handle
         regions = batch.source_rects if batch.source_rects_enabled else ()
 
@@ -206,6 +219,52 @@ class PygameBackend:
             # Draw the transformed/tinted sprite. `area` is already
             # resolved into `surf` above, so this is a plain blit.
             self._screen.blit(surf, dest)
+
+    def _render_centered(self, batch: RenderBatch) -> None:
+        """Draw a batch by the centre of each sprite, on whole pixels."""
+        texture = batch.texture.native_handle
+        regions = batch.source_rects if batch.source_rects_enabled else ()
+        scales = batch.scales if batch.transforms_enabled else ()
+        turns = batch.rotations if batch.transforms_enabled else ()
+        colors = batch.colors if batch.colors_enabled else ()
+        flags = pygame.BLEND_RGB_ADD if batch.additive else 0
+
+        for i, (x, y) in enumerate(batch.destinations):
+            region = regions[i] if regions else None
+            surf = texture
+            if region is not None:
+                surf = surf.subsurface(_to_area(region, surf.get_rect()))
+            scale_x, scale_y = scales[i] if i < len(scales) else (1.0, 1.0)
+            turn = batch.turn + (turns[i] if i < len(turns) else 0.0)
+            width = surf.get_width() * abs(scale_x) * batch.zoom
+            height = surf.get_height() * abs(scale_y) * batch.zoom
+            if not batch.centered:
+                width, height = float(int(width)), float(int(height))
+                cos = abs(math.cos(math.radians(turn)))
+                sin = abs(math.sin(math.radians(turn)))
+                x += (width * cos + height * sin) / 2
+                y += (width * sin + height * cos) / 2
+            # Both edges rounded, so sprites that touch in the world touch
+            # on the screen at any zoom.
+            left, top = _round(x - width / 2), _round(y - height / 2)
+            size = (_round(x + width / 2) - left, _round(y + height / 2) - top)
+            if size[0] <= 0 or size[1] <= 0:
+                continue
+            if scale_x < 0 or scale_y < 0:
+                surf = pygame.transform.flip(surf, scale_x < 0, scale_y < 0)
+            if size != surf.get_size():
+                surf = pygame.transform.scale(surf, size)
+            if turn:
+                surf = pygame.transform.rotate(surf, -turn)
+                left = _round(x - surf.get_width() / 2)
+                top = _round(y - surf.get_height() / 2)
+            rgba = colors[i] if i < len(colors) else (255, 255, 255, 255)
+            if rgba != (255, 255, 255, 255):
+                surf = surf.copy()
+                surf.fill(rgba, special_flags=pygame.BLEND_RGBA_MULT)
+            if batch.additive:
+                surf = surf.convert_alpha().premul_alpha()
+            self._screen.blit(surf, (left, top), special_flags=flags)
 
     def draw_rect(self, rect: Rect, color: Color, width: int = 0) -> None:
         """Draw a rectangle primitive, blending a translucent colour.

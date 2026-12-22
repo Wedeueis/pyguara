@@ -50,8 +50,7 @@ class Renderable(Protocol):
         """The World Space position of the object.
 
         Returns:
-            Vector2: The (x, y) coordinates where the center of the texture
-            should be aligned (assuming centered origin).
+            Vector2: Where the image's `anchor` goes.
         """
         ...
 
@@ -157,6 +156,24 @@ class Renderable(Protocol):
 
         Returns:
             bool: True to mirror.
+        """
+        ...
+
+    @property
+    def anchor(self) -> Vector2:
+        """The point of the image placed at `position`, and turned about.
+
+        Returns:
+            Vector2: Fractions of the image's size; `(0.5, 0.5)` its centre.
+        """
+        ...
+
+    @property
+    def additive(self) -> bool:
+        """Add to what is drawn already instead of covering it.
+
+        Returns:
+            bool: True to add.
         """
         ...
 

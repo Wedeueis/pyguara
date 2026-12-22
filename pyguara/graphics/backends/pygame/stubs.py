@@ -62,12 +62,14 @@ class PygameLightingSystem:
         self,
         camera_zoom: float,
         viewport_offset: Vector2,
+        alpha: float = 1.0,
     ) -> list[Any]:
         """Return no lights: this backend renders everything fully lit.
 
         Args:
             camera_zoom: Camera zoom factor (unused).
             viewport_offset: Viewport offset in screen space (unused).
+            alpha: Progress through the current tick (unused).
 
         Returns:
             An empty list.

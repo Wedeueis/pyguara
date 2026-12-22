@@ -14,7 +14,10 @@ class Collider(BaseComponent):
 
     Attributes:
         shape_type: Geometric shape.
-        dimensions: Dimensions [radius] for circle, or [width, height] for box.
+        dimensions: `[radius]` for a circle, `[width, height]` for a box or a
+            capsule. In world pixels: `Transform.scale` does not resize it.
+        points: The outline of a `POLYGON` or the line of a `SEGMENT`, around
+            the entity's position. Unused by the other shapes.
         offset: Local offset from the RigidBody center.
         one_way: Solid from one side only. A character jumping from below
             passes through and then lands on top -- the drop-through platform
@@ -33,6 +36,25 @@ class Collider(BaseComponent):
     is_sensor: bool = False
     one_way: bool = False
     one_way_normal: Vector2 = field(default_factory=lambda: Vector2(0, -1))
+    points: list[Vector2] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        """Initialize base component state."""
+        super().__init__()
+
+
+@dataclass
+class ExtraColliders(BaseComponent):
+    """More shapes for an entity's body, beside its `Collider`.
+
+    For a body no single shape fits: an L-shaped wall, a tank with a round
+    turret. Each keeps its own material, layer and sensor flag.
+
+    Attributes:
+        colliders: The additional shapes.
+    """
+
+    colliders: list[Collider] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         """Initialize base component state."""
@@ -42,6 +64,9 @@ class Collider(BaseComponent):
 @dataclass
 class RigidBody(BaseComponent):
     """Component representing a physical object.
+
+    After changing a field of this or of a `Collider` on a live entity, call
+    `entity_manager.notify_component_changed()`, and the simulation follows.
 
     Attributes:
         mass: The mass of the body (default 1.0).

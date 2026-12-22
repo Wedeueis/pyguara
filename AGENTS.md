@@ -99,7 +99,6 @@ Reasons and the full procedure: `docs/agents/branching.md`.
 | `pyguara/physics/`, `audio/`, `input/`, `ui/`, `ai/`, `animation/`, `tilemap/`, `resources/`, `persistence/`, `replay/`, `prefabs/` | Subsystems, each behind a protocol |
 | `pyguara/common/`, `config/`, `log/`, `scripting/`, `random/`, `spatial/` | Shared types, configuration, logging, coroutines, seeded randomness, non-physics spatial queries |
 | `pyguara/cli/`, `tools/`, `dev/` | The `pyguara` command, the in-game diagnostic overlay, asset hot reload |
-| `pyguara/columnar/` | A spike, not the ECS. See ADR 0008 |
 | `pyguara/net/` | Opt-in multiplayer: transport, replication, prediction |
 | `pyguara/kits/` | Gameplay building blocks: combat, movement, loot, procgen |
 | `pyguara/studio/` | The editor and the agent operation surface |

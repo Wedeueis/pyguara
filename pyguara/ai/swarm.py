@@ -96,9 +96,8 @@ class SwarmKind:
 class SwarmLook:
     """How every agent of one kind is drawn.
 
-    An agent's box is placed as a `Sprite`'s is: its top-left corner at the
-    agent's position plus `offset`, and a turned frame's box is the one
-    bounding it after turning.
+    An agent's image is placed as a `Sprite`'s is: centred on the agent's
+    position plus `offset`.
 
     Attributes:
         frames: The textures of a looping clip; one for a still image.
@@ -106,7 +105,7 @@ class SwarmLook:
             spawned. 0 holds the first frame.
         layer: The render layer, sorted with sprites on the same layers.
         z_index: Depth within the layer.
-        offset: From an agent's position to its box's top-left corner.
+        offset: From an agent's position to its image's centre.
         scale: Drawn scale.
         face_heading: Turn each agent to point along its velocity, as a
             `Sprite.rotation` of its heading in degrees.
@@ -339,6 +338,8 @@ class Swarm:
                     else [],
                     scales=[scale] * len(destinations) if transformed else [],
                     transforms_enabled=transformed,
+                    centered=True,
+                    zoom=camera.zoom,
                 )
             )
         return batches
