@@ -14,7 +14,7 @@ build-backend = "maturin"
 
 [project]
 name = "pyguara"
-version = "0.8.0"
+version = "0.9.0"
 description = "A code-first 2D game engine: Python games on a Rust core, with GPU rendering, physics, audio, UI and multiplayer."
 readme = "README.md"
 requires-python = ">=3.12"
