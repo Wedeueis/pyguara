@@ -12,11 +12,15 @@ Usage:
 from __future__ import annotations
 
 import json
+import math
 import sys
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
 import click
+
+from pyguara.resources.meta import SpritesheetMeta, TextureMeta
 
 try:
     from PIL import Image
@@ -24,6 +28,35 @@ except ImportError:
     print("Error: Pillow is required for atlas generation.")
     print("Install it with: pip install Pillow")
     sys.exit(1)
+
+
+@dataclass(frozen=True, slots=True)
+class SpriteDetails:
+    """What a sprite's `.meta` sidecar adds to its region.
+
+    Attributes:
+        pivot: Pixels from the source image's top-left, or None.
+        nine_slice: `(left, top, right, bottom)` insets, or None.
+    """
+
+    pivot: tuple[float, float] | None = None
+    nine_slice: tuple[int, int, int, int] | None = None
+
+
+@dataclass
+class SpriteSet:
+    """The sprites read from a folder, ready to pack.
+
+    Attributes:
+        images: (name, image) for each sprite, and each spritesheet frame.
+        details: Pivots and nine-slices, by sprite name, where a sidecar
+            gave them.
+        sequences: Each spritesheet's frame names, in order, by its name.
+    """
+
+    images: list[tuple[str, Image.Image]] = field(default_factory=list)
+    details: dict[str, SpriteDetails] = field(default_factory=dict)
+    sequences: dict[str, list[str]] = field(default_factory=dict)
 
 
 class PackedSprite:
@@ -163,11 +196,25 @@ class AtlasGenerator:
         input_path: Path,
         exclude: set[Path] | None = None,
     ) -> list[tuple[str, Image.Image]]:
+        """Load the images `load_sprites` reads, without their details.
+
+        Raises:
+            ValueError: As `load_sprites` raises it.
+        """
+        return self.load_sprites(input_path, exclude).images
+
+    def load_sprites(
+        self,
+        input_path: Path,
+        exclude: set[Path] | None = None,
+    ) -> SpriteSet:
         """Load all images from a directory, and its subfolders if `recursive`.
 
         A sprite is named by its path below `input_path`, without the
         extension and with `/` between folders: `enemies/goblin`. Files and
-        folders whose names start with a dot are skipped.
+        folders whose names start with a dot are skipped. A `.meta` sidecar
+        (`goblin.png.meta`) can give a pivot and nine-slice insets, or cut
+        a spritesheet into frames named `goblin/0`, `goblin/1` and so on.
 
         Args:
             input_path (Path): Directory containing sprite images.
@@ -175,12 +222,13 @@ class AtlasGenerator:
                 atlas the caller is about to write into this same directory).
 
         Returns:
-            List[Tuple[str, Image.Image]]: List of (name, image) tuples.
+            The images, their details and the spritesheets' frame sequences.
 
         Raises:
-            ValueError: If no images found, the path is invalid, or two files
+            ValueError: If no images found, the path is invalid, two files
                 share a name (``hero.png`` and ``hero.jpg`` would both claim the
-                region name ``hero`` and silently overwrite each other).
+                region name ``hero`` and silently overwrite each other), or a
+                sidecar is malformed.
         """
         if not input_path.exists():
             raise ValueError(f"Input path does not exist: {input_path}")
@@ -189,7 +237,8 @@ class AtlasGenerator:
             raise ValueError(f"Input path is not a directory: {input_path}")
 
         excluded = exclude or set()
-        images: list[tuple[str, Image.Image]] = []
+        loaded = SpriteSet()
+        images = loaded.images
         stems: dict[str, list[str]] = {}
         supported_formats = {".png", ".jpg", ".jpeg", ".bmp", ".tga"}
 
@@ -211,12 +260,28 @@ class AtlasGenerator:
                 # when the mode already matches.
                 with Image.open(file_path) as opened:
                     img: Image.Image = opened.convert("RGBA")
-                name = relative.with_suffix("").as_posix()
-                stems.setdefault(name, []).append(relative.as_posix())
-                images.append((name, img))
             except Exception as e:
                 print(f"Warning: Failed to load {file_path}: {e}")
                 continue
+            name = relative.with_suffix("").as_posix()
+            stems.setdefault(name, []).append(relative.as_posix())
+            meta = _read_sidecar(file_path)
+            if isinstance(meta, SpritesheetMeta):
+                frames = _frames(img, meta, file_path)
+                details = _details(
+                    meta, (meta.frame_width, meta.frame_height), file_path
+                )
+                names = [f"{name}/{index}" for index in range(len(frames))]
+                loaded.sequences[name] = names
+                images.extend(zip(names, frames, strict=True))
+                if details != SpriteDetails():
+                    loaded.details.update(dict.fromkeys(names, details))
+            else:
+                images.append((name, img))
+                if meta is not None:
+                    details = _details(meta, img.size, file_path)
+                    if details != SpriteDetails():
+                        loaded.details[name] = details
 
         collisions = {stem: files for stem, files in stems.items() if len(files) > 1}
         if collisions:
@@ -232,7 +297,7 @@ class AtlasGenerator:
         if not images:
             raise ValueError(f"No valid images found in {input_path}")
 
-        return images
+        return loaded
 
     def pack(
         self, images: list[tuple[str, Image.Image]]
@@ -259,12 +324,20 @@ class AtlasGenerator:
         return pages[0], metadata
 
     def pack_pages(
-        self, images: list[tuple[str, Image.Image]]
+        self,
+        images: list[tuple[str, Image.Image]],
+        details: dict[str, SpriteDetails] | None = None,
+        sequences: dict[str, list[str]] | None = None,
     ) -> tuple[list[Image.Image], dict[str, Any]]:
         """Pack images into as many pages as they need.
 
+        A sprite with nine-slice insets is never trimmed, since its insets
+        are measured from its edges.
+
         Args:
             images: List of (name, image) tuples.
+            details: Pivots and nine-slices by sprite name, for the metadata.
+            sequences: Frame names by spritesheet name, for the metadata.
 
         Returns:
             The page images, and the metadata. Each region names its page;
@@ -282,8 +355,18 @@ class AtlasGenerator:
                 f"Region names must be unique."
             )
 
+        details = details or {}
         sources = [
-            (*(_trimmed(img) if self.trim else (img, (0, 0))), name, img.size)
+            (
+                *(
+                    _trimmed(img)
+                    if self.trim
+                    and details.get(name, SpriteDetails()).nine_slice is None
+                    else (img, (0, 0))
+                ),
+                name,
+                img.size,
+            )
             for name, img in images
         ]
         # Sort images by height (descending) for better packing; the name
@@ -352,10 +435,15 @@ class AtlasGenerator:
                     "original_size": list(sprite.original_size),
                     "offset": list(sprite.offset),
                     "page": sprite.page,
+                    **_detail_fields(details.get(sprite.name)),
                 }
                 for sprite in sorted(packed_sprites, key=lambda s: s.name)
             },
         }
+        if sequences:
+            metadata["sequences"] = {
+                name: sequences[name] for name in sorted(sequences)
+            }
 
         return pages, metadata
 
@@ -401,7 +489,8 @@ class AtlasGenerator:
             exclude.add(metadata_path.resolve())
 
         print(f"Loading images from: {input_path}")
-        images = self.load_images(input_path, exclude=exclude)
+        sprites = self.load_sprites(input_path, exclude=exclude)
+        images = sprites.images
         print(f"Loaded {len(images)} images")
 
         print("Packing atlas...")
@@ -409,7 +498,9 @@ class AtlasGenerator:
             atlas_image, metadata = self.pack(images)
             page_images = [atlas_image]
         else:
-            page_images, metadata = self.pack_pages(images)
+            page_images, metadata = self.pack_pages(
+                images, sprites.details, sprites.sequences
+            )
 
         page_paths = [output_path] + [
             output_path.with_name(f"{output_path.stem}_{index}.png")
@@ -440,6 +531,145 @@ class AtlasGenerator:
             f"Atlas generation complete: {metadata['sprite_count']} sprites "
             f"packed on {len(page_images)} page(s)"
         )
+
+
+SIDECAR_TYPES: dict[str, type[TextureMeta]] = {
+    "texture": TextureMeta,
+    "spritesheet": SpritesheetMeta,
+}
+
+
+def _read_sidecar(image_path: Path) -> TextureMeta | None:
+    """Read `image_path`'s `.meta` sidecar, or None if it has none.
+
+    Raises:
+        ValueError: If the sidecar is not JSON, names a type other than
+            texture or spritesheet, or has a field the type does not.
+    """
+    sidecar = image_path.with_name(image_path.name + ".meta")
+    if not sidecar.is_file():
+        return None
+    try:
+        data = json.loads(sidecar.read_text(encoding="utf-8"))
+    except ValueError as e:
+        raise ValueError(f"{sidecar}: not valid JSON: {e}") from e
+    if not isinstance(data, dict):
+        raise ValueError(f"{sidecar}: expected a JSON object")
+    kind = data.pop("type", "texture")
+    meta_type = SIDECAR_TYPES.get(kind)
+    if meta_type is None:
+        raise ValueError(
+            f"{sidecar}: type must be one of {', '.join(SIDECAR_TYPES)}, not {kind!r}"
+        )
+    unknown = sorted(set(data) - {f.name for f in fields(meta_type)})
+    if unknown:
+        raise ValueError(f"{sidecar}: unknown field(s) for {kind}: {unknown}")
+    return meta_type(**data)
+
+
+def _details(
+    meta: TextureMeta, size: tuple[int, int], source: Path | None = None
+) -> SpriteDetails:
+    """Check a sidecar's pivot and nine-slice against the sprite's size.
+
+    Raises:
+        ValueError: If the pivot is not two finite numbers, or the insets
+            are not four non-negative integers that fit the sprite.
+    """
+    where = f"{source}.meta: " if source is not None else ""
+    pivot = None
+    raw_pivot: object = meta.pivot
+    if raw_pivot is not None:
+        if (
+            not isinstance(raw_pivot, list)
+            or len(raw_pivot) != 2
+            or not all(
+                isinstance(v, int | float)
+                and not isinstance(v, bool)
+                and math.isfinite(v)
+                for v in raw_pivot
+            )
+        ):
+            raise ValueError(
+                f"{where}pivot must be [x, y] in pixels, got {raw_pivot!r}"
+            )
+        pivot = (float(raw_pivot[0]), float(raw_pivot[1]))
+    insets = None
+    raw_insets: object = meta.nine_slice
+    if raw_insets is not None:
+        if (
+            not isinstance(raw_insets, list)
+            or len(raw_insets) != 4
+            or not all(
+                isinstance(v, int) and not isinstance(v, bool) for v in raw_insets
+            )
+            or min(raw_insets) < 0
+        ):
+            raise ValueError(
+                f"{where}nine_slice must be [left, top, right, bottom] in "
+                f"pixels, got {raw_insets!r}"
+            )
+        left, top, right, bottom = (int(v) for v in raw_insets)
+        if left + right > size[0] or top + bottom > size[1]:
+            raise ValueError(
+                f"{where}nine_slice {raw_insets} does not fit a "
+                f"{size[0]}x{size[1]} sprite"
+            )
+        insets = (left, top, right, bottom)
+    return SpriteDetails(pivot=pivot, nine_slice=insets)
+
+
+def _frames(
+    sheet: Image.Image, meta: SpritesheetMeta, source: Path
+) -> list[Image.Image]:
+    """Cut a sheet into its frames, row by row, as `SpriteSheet` does.
+
+    Raises:
+        ValueError: If the grid's numbers are out of range, no frame fits
+            the sheet, or `frame_count` is more than the grid holds.
+    """
+    if meta.frame_width <= 0 or meta.frame_height <= 0:
+        raise ValueError(f"{source}.meta: frame_width and frame_height must be above 0")
+    if meta.margin < 0 or meta.spacing < 0 or meta.frame_count < 0:
+        raise ValueError(
+            f"{source}.meta: margin, spacing and frame_count cannot be negative"
+        )
+    stride_x = meta.frame_width + meta.spacing
+    stride_y = meta.frame_height + meta.spacing
+    cols = max(0, (sheet.width - 2 * meta.margin + meta.spacing) // stride_x)
+    rows = max(0, (sheet.height - 2 * meta.margin + meta.spacing) // stride_y)
+    cells = cols * rows
+    if cells == 0:
+        raise ValueError(
+            f"{source}: no {meta.frame_width}x{meta.frame_height} frame fits a "
+            f"{sheet.width}x{sheet.height} sheet"
+        )
+    if meta.frame_count > cells:
+        raise ValueError(
+            f"{source}.meta: frame_count {meta.frame_count} is more than the "
+            f"{cells} frames the grid holds"
+        )
+    count = meta.frame_count or cells
+    frames = []
+    for index in range(count):
+        left = meta.margin + (index % cols) * stride_x
+        top = meta.margin + (index // cols) * stride_y
+        frames.append(
+            sheet.crop((left, top, left + meta.frame_width, top + meta.frame_height))
+        )
+    return frames
+
+
+def _detail_fields(details: SpriteDetails | None) -> dict[str, Any]:
+    """The metadata fields a sprite's details add, none when it has none."""
+    if details is None:
+        return {}
+    extra: dict[str, Any] = {}
+    if details.pivot is not None:
+        extra["pivot"] = list(details.pivot)
+    if details.nine_slice is not None:
+        extra["nine_slice"] = list(details.nine_slice)
+    return extra
 
 
 def _trimmed(image: Image.Image) -> tuple[Image.Image, tuple[int, int]]:

@@ -176,9 +176,9 @@ and `save_meta()` writes one back.
 
 | Meta type | Fields | What currently consumes it |
 | --- | --- | --- |
-| `TextureMeta` | `filter`, `premultiply_alpha`, `srgb`, `mipmaps`, `wrap_s`, `wrap_t` | Both image loaders apply `premultiply_alpha`, and both carry `filter` on the texture, which the wgpu renderer honours (nearest ↔ linear) and the pygame renderer cannot. `mipmaps`/`wrap_*` are not applied yet. |
+| `TextureMeta` | `filter`, `premultiply_alpha`, `srgb`, `mipmaps`, `wrap_s`, `wrap_t`, `pivot`, `nine_slice` | Both image loaders apply `premultiply_alpha`, and both carry `filter` on the texture, which the wgpu renderer honours (nearest ↔ linear) and the pygame renderer cannot. `mipmaps`/`wrap_*` are not applied yet. `pyguara atlas` copies `pivot` and `nine_slice` into the sprite's region. |
 | `AudioMeta` | `volume_db`, `load_mode`, `loop_start`, `loop_end`, `normalize` | The audio system applies `volume_db` as a per-asset gain per play. `load_mode: stream` warns (clips are always fully decoded — use `play_music`). `loop_*`/`normalize` are not applied yet. |
-| `SpritesheetMeta` | `frame_width`, `frame_height`, `margin`, `spacing`, `filter` | `SpriteSheet.slice_from_meta(meta)` reads the grid geometry (`margin`/`spacing` included). `filter` is not applied. |
+| `SpritesheetMeta` | everything `TextureMeta` has, and `frame_width`, `frame_height`, `margin`, `spacing`, `frame_count` | It is a `TextureMeta`, so the image loaders apply its texture settings to the sheet. `SpriteSheet.slice_from_meta(meta)` reads the grid; `pyguara atlas` packs each frame as its own region. |
 
 ## Atlases
 
@@ -189,6 +189,13 @@ they stay loaded while it is cached, and reloading a page rebuilds it.
 
 Each call pins the atlas; drop each with `unload(json_path)`. A malformed
 region map raises `InvalidMetadataError` with line/column info.
+
+What a sprite's sidecar gave `pyguara atlas` comes back on its region:
+`AtlasRegion.pivot` (pixels from the source image's top-left),
+`AtlasRegion.nine_slice` and its `nine_patch` as `NinePatchMetrics`, ready
+for a `NinePatchSprite` whose `source_rect` is the region's `rect`. A
+spritesheet's frames are regions of their own, and `atlas.frames(name)`
+returns them in order.
 
 ## Files the engine does not interpret
 

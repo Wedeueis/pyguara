@@ -84,13 +84,14 @@ class SpriteSheet:
     def slice_from_meta(self, meta: SpritesheetMeta, count: int = 0) -> list[Texture]:
         """Slice the sheet using a SpritesheetMeta sidecar's grid settings.
 
-        Reads ``frame_width``, ``frame_height``, ``margin`` and ``spacing``
-        from the meta. ``filter`` is a texture-import setting and is not
-        applied here.
+        Reads ``frame_width``, ``frame_height``, ``margin``, ``spacing`` and
+        ``frame_count`` from the meta. ``filter`` is a texture-import setting
+        and is not applied here.
 
         Args:
             meta: The spritesheet import settings.
-            count: Maximum number of frames to extract (0 = all that fit).
+            count: Maximum number of frames to extract; 0 takes the meta's
+                ``frame_count``, and that 0 takes all that fit.
 
         Returns:
             List of Texture objects, one per extracted frame.
@@ -98,7 +99,7 @@ class SpriteSheet:
         return self.slice_grid(
             meta.frame_width,
             meta.frame_height,
-            count=count,
+            count=count or meta.frame_count,
             margin=meta.margin,
             spacing=meta.spacing,
         )
