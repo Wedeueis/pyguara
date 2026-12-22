@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import math
 from collections import OrderedDict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from functools import partial
 from typing import Any
 from weakref import WeakKeyDictionary
@@ -165,14 +165,22 @@ class TilemapRenderer:
     itself calls `submit` before it flushes its render system.
     """
 
-    def __init__(self, resources: ResourceManager, textures: TextureFactory) -> None:
+    def __init__(
+        self,
+        resources: ResourceManager,
+        textures: TextureFactory,
+        hold: Callable[[str], object] | None = None,
+    ) -> None:
         """Draw maps with images from `resources`.
 
         Args:
             resources: Loads the tilesets' images.
             textures: Makes the chunks' textures.
+            hold: Called with each image's path, to keep it in memory;
+                `Scene.load`.
         """
         self._resources = resources
+        self._hold = hold
         self._factory = textures
         self._art: WeakKeyDictionary[Tilemap, _Art] = WeakKeyDictionary()
         self._chunks: WeakKeyDictionary[TileLayer, OrderedDict[Cell, _Chunk]] = (
@@ -195,6 +203,9 @@ class TilemapRenderer:
         art = self._art.get(view.tilemap)
         if art is None or not art.is_current(self._resources):
             art = self._art[view.tilemap] = _Art(view.tilemap, self._resources)
+            if self._hold is not None:
+                for path in art.textures:
+                    self._hold(path)
             for layer in view.tilemap.layers.values():
                 self._chunks.pop(layer, None)
         for name, layer in view.tilemap.layers.items():

@@ -10,6 +10,7 @@ from pyguara.di.container import DIContainer
 from pyguara.di.exceptions import ServiceNotFoundException
 from pyguara.graphics.protocols import IRenderer, UIRenderer
 from pyguara.log import get_logger
+from pyguara.resources.manager import ResourceManager
 from pyguara.scene.base import Scene
 from pyguara.scene.transitions import Transition, TransitionManager
 from pyguara.scripting.coroutines import CoroutineManager
@@ -52,6 +53,8 @@ class SceneManager:
         """Initialize Scene Manager."""
         self._scenes: dict[str, Scene] = {}
         self._screen_size: tuple[int, int] | None = None
+        # What exited scenes had loaded, kept until the next one is in.
+        self._leaving_assets: list[dict[str, ResourceManager]] = []
         self._current_scene: Scene | None = None
         self._container: DIContainer | None = None  # Store container ref
         self._transition_manager = TransitionManager()
@@ -555,6 +558,8 @@ class SceneManager:
         """
         # Update transition
         self._transition_manager.update(dt)
+        if self._leaving_assets and not self.is_transitioning():
+            self._release_leaving_assets()
 
         for scene in self._active_layer_scenes():
             self._update_scene(scene, dt, alpha)
@@ -692,6 +697,7 @@ class SceneManager:
                 self._exit_scene(entry.scene)
 
         self._stack.clear()
+        self._release_leaving_assets()
 
     def _transition_target(self) -> Scene | None:
         """Return the scene an in-flight transition is moving to, if any.
@@ -776,6 +782,17 @@ class SceneManager:
         if scene.scope is not None:
             scene.scope.dispose()
         self._exited.add(scene)
+        self._leaving_assets.append(scene.take_held_assets())
+
+    def _release_leaving_assets(self) -> None:
+        """Free what exited scenes had loaded and no live scene holds."""
+        leaving, self._leaving_assets = self._leaving_assets, []
+        for held in leaving:
+            by_manager: dict[ResourceManager, list[str]] = {}
+            for path, resources in held.items():
+                by_manager.setdefault(resources, []).append(path)
+            for resources, paths in by_manager.items():
+                resources.unload_with_dependencies(paths)
 
     def _pause_scene(self, scene: Scene) -> None:
         """Run a scene's pause hook and guarantee its SystemManager is disabled.

@@ -1,14 +1,11 @@
 """`IRenderer` on wgpu: the world renderer.
 
-Every call here pushes one primitive into the native frame. Nothing is
-drawn until the window presents.
-
-It matches the pygame renderer pixel for pixel where that is possible:
-a rectangle on the same pixels, a line through the same pixel centres,
-text at the same integer position. pygame names a pixel by its
-top-left corner and the GPU rasterises through pixel centres, so a
-circle or line at pygame's `(x, y)` is drawn here about
-`(x + 0.5, y + 0.5)`.
+Every call pushes one primitive into the native frame; nothing is drawn until
+the window presents. It matches the pygame renderer pixel for pixel where that
+is possible. pygame names a pixel by its top-left corner and the GPU rasterises
+through pixel centres, so a circle at pygame's `(x, y)` is drawn about
+`(x + 0.5, y + 0.5)`. With `display.smooth_shapes`, circles and lines are drawn
+exactly where asked, with soft edges, and do not match.
 """
 
 from __future__ import annotations
@@ -17,7 +14,7 @@ import math
 from typing import Any
 
 from pyguara.common.types import Color, Rect, Vector2
-from pyguara.graphics.backends.wgpu.frame import CIRCLE_SHRINK, GpuFrame, line_quad
+from pyguara.graphics.backends.wgpu.frame import GpuFrame
 from pyguara.graphics.types import RenderBatch, ShapeBatch
 from pyguara.log import get_logger
 from pyguara.resources.font import Font
@@ -132,31 +129,13 @@ class WgpuRenderer:
         self, center: Vector2, radius: float, color: Color, width: int = 0
     ) -> None:
         """Draw a circle primitive, filled or as a ring."""
-        if color.a == 0:
-            return
-        whole = int(radius)
-        if whole <= 0:
-            return
-        self._gpu.circle(
-            int(center.x), int(center.y),
-            whole - CIRCLE_SHRINK,
-            whole - width - CIRCLE_SHRINK if 0 < width < whole else 0,
-            color.r, color.g, color.b, color.a,
-        )  # fmt: skip
+        self._frame.circle(center.x, center.y, radius, width, color)
 
     def draw_line(
         self, start: Vector2, end: Vector2, color: Color, width: int = 1
     ) -> None:
         """Draw a line primitive."""
-        if color.a == 0 or width <= 0:
-            return
-        from_x, from_y, to_x, to_y, thickness = line_quad(
-            start.x, start.y, end.x, end.y, width
-        )
-        self._gpu.line(
-            from_x, from_y, to_x, to_y, thickness,
-            color.r, color.g, color.b, color.a,
-        )  # fmt: skip
+        self._frame.line((start.x, start.y), (end.x, end.y), width, color)
 
     def draw_rects(self, rows: Any) -> None:
         """Draw one rectangle per row, as `draw_rect` would, in one call.
@@ -331,7 +310,12 @@ class WgpuRenderer:
             self._gpu.current_target,
             rows.tobytes(),
             len(rows),
-            SHAPES.pack({"u_projection": projection(width, height)}),
+            SHAPES.pack(
+                {
+                    "u_projection": projection(width, height),
+                    "u_smooth": 1.0 if self._gpu.smooth_shapes else 0.0,
+                }
+            ),
             2,  # alpha, as every shape is blended
         )
 

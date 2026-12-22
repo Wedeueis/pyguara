@@ -31,8 +31,6 @@ from pyguara.physics.components import Collider
 from pyguara.physics.events import OnVolumeEnter
 from pyguara.physics.trigger_volume import EntityTags, TriggerVolume
 from pyguara.physics.types import ShapeType
-from pyguara.resources.manager import ResourceManager
-from pyguara.resources.types import Texture
 from pyguara.scene.base import Scene
 from pyguara.tilemap import TileCollision, Tilemap, TilemapView
 from pyguara.ui import Label
@@ -67,14 +65,12 @@ class CryptScene(Scene):
 
     def on_enter(self) -> None:
         """Build the crypt from its map."""
-        assert self.container is not None
         self.use_physics(gravity=Vector2(0, 0))
         self.use_lighting(MOONLIGHT)
         self._mover = CharacterMover(self.physics_engine)
-        self._resources = self.container.get(ResourceManager)
         self._bind_keys()
 
-        tilemap = self._resources.load(str(ASSETS / "crypt.tmx"), Tilemap)
+        tilemap = self.load(str(ASSETS / "crypt.tmx"), Tilemap)
         crypt = self.entity_manager.create_entity("crypt")
         crypt.add_component(TilemapView(tilemap))
         crypt.add_component(TileCollision())
@@ -109,10 +105,7 @@ class CryptScene(Scene):
         self, name: str, picture: str, position: Vector2, z_index: int
     ) -> Entity:
         """Create an entity that shows a picture."""
-        texture = self._resources.load(
-            str(ASSETS / f"{picture}.png"),
-            Texture,  # type: ignore[type-abstract]
-        )
+        texture = self.load(str(ASSETS / f"{picture}.png"))
         entity = self.entity_manager.create_entity(name)
         entity.add_component(Transform(position=position))
         entity.add_component(Sprite(texture=texture, z_index=z_index))

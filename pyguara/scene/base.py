@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Generator
-from typing import TYPE_CHECKING, Any, ClassVar, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, TypeVar, overload
 
 from pyguara.ai.ai_system import AISystem
 from pyguara.ai.steering_system import SteeringSystem
@@ -45,6 +45,7 @@ from pyguara.prefabs.factory import PrefabFactory
 from pyguara.prefabs.loader import PrefabCache
 from pyguara.prefabs.registry import ComponentRegistry
 from pyguara.resources.manager import ResourceManager
+from pyguara.resources.types import Resource, Texture
 from pyguara.systems.manager import SystemManager
 from pyguara.tilemap.components import TilemapView
 from pyguara.tilemap.renderer import TilemapRenderer
@@ -72,6 +73,7 @@ LIGHTING_SYSTEM_PRIORITY = 950
 logger = get_logger(__name__)
 
 _T = TypeVar("_T")
+_R = TypeVar("_R", bound=Resource)
 
 
 class SceneNotReadyError(RuntimeError):
@@ -163,6 +165,8 @@ class Scene:
         # Callbacks registered through `on_teardown()`, run by
         # `SceneManager._exit_scene()`.
         self._teardown_callbacks: list[Callable[[], None]] = []
+        # What `load()` holds until the scene exits.
+        self._held_assets: dict[str, ResourceManager] = {}
         self._physics_engine: IPhysicsEngine | None = None
         self._tilemaps: TilemapRenderer | None = None
         self._republishing_removals = False
@@ -357,6 +361,42 @@ class Scene:
             self._physics_engine.cleanup()
             self._physics_engine = None
         self._tilemaps = None
+
+    @overload
+    def load(self, path: str) -> Texture: ...
+
+    @overload
+    def load(self, path: str, kind: type[_R]) -> _R: ...
+
+    def load(self, path: str, kind: Any = Texture) -> Any:
+        """Load an asset for as long as this scene is running.
+
+        It stays in memory until the scene exits, and is then freed unless
+        something else holds it. An asset the next scene loads too is not
+        read from disk again.
+
+        Args:
+            path: The file, or the name it is indexed under.
+            kind: What it is: `Texture`, `AudioClip`, `Tilemap`.
+
+        Returns:
+            The asset.
+
+        Raises:
+            SceneNotReadyError: Before `resolve_dependencies()` has run.
+            FileNotFoundError: If there is no such file.
+        """
+        resources = self._service(ResourceManager, "load an asset")
+        asset = resources.load(path, kind)
+        if path not in self._held_assets:
+            resources.acquire(path)
+            self._held_assets[path] = resources
+        return asset
+
+    def take_held_assets(self) -> dict[str, ResourceManager]:
+        """Hand over what `load()` holds, for `SceneManager` to release."""
+        held, self._held_assets = self._held_assets, {}
+        return held
 
     def on_teardown(self, callback: Callable[[], None]) -> None:
         """Register a callback to run when this scene exits.
@@ -707,6 +747,7 @@ class Scene:
                 self._tilemaps = TilemapRenderer(
                     self._service(ResourceManager, "draw a map"),
                     self._service(TextureFactory, "draw a map"),  # type: ignore[type-abstract]
+                    hold=self.load,
                 )
             self._tilemaps.submit(view, position, render_system)
 

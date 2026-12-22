@@ -11,7 +11,7 @@ from typing import Any
 
 from pyguara.common.types import Color, Rect, Vector2
 from pyguara.graphics.backends.clipping import ClipStack
-from pyguara.graphics.backends.wgpu.frame import CIRCLE_SHRINK, GpuFrame, line_quad
+from pyguara.graphics.backends.wgpu.frame import GpuFrame
 from pyguara.graphics.backends.wgpu.polygon import polygon_mesh
 from pyguara.log import get_logger
 from pyguara.resources.font import Font
@@ -111,15 +111,7 @@ class WgpuUIRenderer:
         if (view := self._view) is not None:
             center = Vector2(*view.point(center.x, center.y))
             radius, width = view.length(radius), view.length(width)
-        whole = int(radius)
-        if color.a == 0 or whole <= 0:
-            return
-        self._gpu.circle(
-            int(center.x), int(center.y),
-            whole - CIRCLE_SHRINK,
-            whole - width - CIRCLE_SHRINK if 0 < width < whole else 0,
-            color.r, color.g, color.b, color.a,
-        )  # fmt: skip
+        self._frame.circle(center.x, center.y, radius, width, color)
 
     def draw_line(
         self, start: Vector2, end: Vector2, color: Color, width: int = 1
@@ -131,13 +123,7 @@ class WgpuUIRenderer:
             start = Vector2(*view.point(start.x, start.y))
             end = Vector2(*view.point(end.x, end.y))
             width = view.length(width)
-        from_x, from_y, to_x, to_y, thickness = line_quad(
-            start.x, start.y, end.x, end.y, width
-        )
-        self._gpu.line(
-            from_x, from_y, to_x, to_y, thickness,
-            color.r, color.g, color.b, color.a,
-        )  # fmt: skip
+        self._frame.line((start.x, start.y), (end.x, end.y), width, color)
 
     def draw_polygon(
         self, points: list[tuple[int, int]], color: Color, width: int = 0

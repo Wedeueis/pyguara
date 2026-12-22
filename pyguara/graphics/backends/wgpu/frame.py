@@ -25,6 +25,7 @@ from pyguara.graphics.backends.wgpu.textures import ImageTexture
 from pyguara.log import get_logger
 
 if TYPE_CHECKING:
+    from pyguara.common.types import Color
     from pyguara.resources.font import Font
 
 logger = get_logger(__name__)
@@ -157,6 +158,7 @@ class GpuFrame:
         height: int,
         window: tuple[str, int, int] | None = None,
         vsync: bool = True,
+        smooth_shapes: bool = False,
     ) -> None:
         """Open a device with an offscreen target, and a window's if given.
 
@@ -169,6 +171,8 @@ class GpuFrame:
                 logs why and carries on offscreen, so `gpu.has_surface`
                 is what says which happened.
             vsync: Wait for the display's refresh when presenting.
+            smooth_shapes: Draw circles, lines and rounded corners with
+                smooth edges, at the exact place asked for.
 
         Raises:
             RuntimeError: If the extension cannot be imported or no
@@ -188,6 +192,7 @@ class GpuFrame:
                 )
         if self.gpu is None:
             self.gpu = extension.NativeGpu(width, height)
+        self.gpu.smooth_shapes = smooth_shapes
         how = "to the window" if self.gpu.has_surface else "offscreen"
         logger.info(f"wgpu renderer on {self.gpu.adapter}, drawing {how}")
         self._fonts: dict[FontKey, Any] = {}
@@ -196,6 +201,42 @@ class GpuFrame:
         self._doomed: list[int] = []
         self._font_generation = fonts.fallback_generation()
         self._white: int | None = None
+
+    # -- primitives ---------------------------------------------------------
+
+    def circle(
+        self, x: float, y: float, radius: float, width: float, color: Color
+    ) -> None:
+        """Draw a circle, or a ring `width` pixels wide when it is above zero.
+
+        On whole pixels, as pygame draws it, unless shapes are smooth.
+        """
+        shrink = 0.0
+        if not self.gpu.smooth_shapes:
+            x, y, radius, shrink = int(x), int(y), int(radius), CIRCLE_SHRINK
+        if color.a == 0 or radius <= 0:
+            return
+        self.gpu.circle(
+            x, y,
+            radius - shrink,
+            radius - width - shrink if 0 < width < radius else 0,
+            color.r, color.g, color.b, color.a,
+        )  # fmt: skip
+
+    def line(
+        self,
+        start: tuple[float, float],
+        end: tuple[float, float],
+        width: int,
+        color: Color,
+    ) -> None:
+        """Draw a line, through the pixels pygame would unless shapes are smooth."""
+        if color.a == 0 or width <= 0:
+            return
+        quad = (*start, *end, float(width))
+        if not self.gpu.smooth_shapes:
+            quad = line_quad(*start, *end, width)
+        self.gpu.line(*quad, color.r, color.g, color.b, color.a)
 
     # -- fonts and text ----------------------------------------------------
 

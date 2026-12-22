@@ -25,8 +25,6 @@ from pyguara.graphics.components.sprite import Sprite
 from pyguara.graphics.protocols import IRenderer, UIRenderer
 from pyguara.physics.components import Collider, RigidBody
 from pyguara.physics.types import BodyType, PhysicsMaterial, ShapeType
-from pyguara.resources.manager import ResourceManager
-from pyguara.resources.types import Texture
 from pyguara.scene.base import Scene
 
 ASSETS = Path(__file__).parent / "assets"
@@ -81,11 +79,7 @@ class PhysicsScene(Scene):
         Returns:
             The entity.
         """
-        assert self.container is not None
-        texture = self.container.get(ResourceManager).load(
-            str(ASSETS / f"{picture}.png"),
-            Texture,  # type: ignore[type-abstract]
-        )
+        texture = self.load(str(ASSETS / f"{picture}.png"))
         entity = self.entity_manager.create_entity()
         entity.add_component(Transform(position=position, rotation=rotation))
         entity.add_component(RigidBody(body_type=body_type))

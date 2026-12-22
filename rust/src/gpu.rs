@@ -44,6 +44,7 @@ const WHITE: u32 = 0;
 const KIND_QUAD: f32 = 0.0;
 const KIND_CIRCLE: f32 = 1.0;
 const KIND_ROUNDED: f32 = 2.0;
+const KIND_SMOOTH: f32 = 3.0;
 
 const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// A target that holds values above 1.0, for the render graph's chain.
@@ -129,6 +130,18 @@ fn fragment(in: Varying) -> @location(0) vec4<f32> {
     // Sampled before any branch: a texture sample may not sit inside
     // control flow that varies per fragment.
     let texel = textureSample(image, image_sampler, in.uv);
+    if (in.params.x > 2.5) {
+        // The same box with its edge spread over a pixel. The quad is a
+        // pixel larger on each side, for the outer half of that edge.
+        let reach = abs(in.local) - in.half + vec2<f32>(in.params.y + 1.0);
+        let distance = length(max(reach, vec2<f32>(0.0, 0.0)))
+            + min(max(reach.x, reach.y), 0.0) - in.params.y;
+        var cover = clamp(0.5 - distance, 0.0, 1.0);
+        if (in.params.z > 0.0) {
+            cover *= clamp(0.5 + distance + in.params.z, 0.0, 1.0);
+        }
+        return vec4<f32>(in.color.rgb, in.color.a * cover);
+    }
     if (in.params.x > 1.5) {
         // A rounded box, as a signed distance: negative inside. `y` is
         // the corner radius, `z` an outline's thickness or zero to fill.
@@ -573,6 +586,8 @@ pub struct NativeGpu {
     /// uniforms and texture. A run names one by index.
     material_bindings: Vec<(u32, wgpu::BindGroup)>,
     /// The binding pushes are made with, if any.
+    /// Whether circles, lines and rounded corners have smooth edges.
+    smooth: bool,
     current_material: Option<usize>,
     /// Whether pushes add to the target rather than cover it.
     additive: bool,
@@ -899,6 +914,7 @@ impl NativeGpu {
             next_material: 1,
             mesh_layout: None,
             material_bindings: Vec::new(),
+            smooth: false,
             current_material: None,
             additive: false,
             instances: Vec::with_capacity(instance_capacity),
@@ -1329,6 +1345,31 @@ impl NativeGpu {
             }),
         }
         self.instances.push(instance);
+    }
+
+    /// Push a box with smooth edges: `corner` rounds it, `thickness` above
+    /// zero outlines it, `turn` is its cosine and sine.
+    fn push_smooth(
+        &mut self,
+        center: [f32; 2],
+        half: [f32; 2],
+        turn: [f32; 2],
+        corner: f32,
+        thickness: f32,
+        color: [f32; 4],
+    ) {
+        self.push(
+            WHITE,
+            Instance {
+                center,
+                half: [half[0] + 1.0, half[1] + 1.0],
+                turn,
+                uv_low: [0.0, 0.0],
+                uv_high: [1.0, 1.0],
+                color,
+                params: [KIND_SMOOTH, corner, thickness, 0.0],
+            },
+        );
     }
 
     /// An uploaded image's width and height, or `KeyError`.
@@ -1928,6 +1969,18 @@ impl NativeGpu {
         ]);
     }
 
+    /// Give circles, lines and rounded corners edges spread over a pixel, at
+    /// the exact place asked for, instead of whole pixels.
+    #[setter]
+    fn set_smooth_shapes(&mut self, smooth: bool) {
+        self.smooth = smooth;
+    }
+
+    #[getter]
+    fn smooth_shapes(&self) -> bool {
+        self.smooth
+    }
+
     /// Draw to the whole target again.
     fn clear_scissor(&mut self) {
         self.scissor = None;
@@ -2412,6 +2465,13 @@ impl NativeGpu {
             if alpha == 0 {
                 continue;
             }
+            if self.smooth {
+                let (radius, width) = (row[2], row[3]);
+                let inner = if 0.0 < width && width < radius { radius - width } else { 0.0 };
+                self.circle(row[0], row[1], radius, inner, red, green, blue, alpha);
+                drawn += usize::from(radius > 0.0);
+                continue;
+            }
             let whole = row[2].trunc();
             if whole <= 0.0 {
                 continue;
@@ -2448,6 +2508,11 @@ impl NativeGpu {
         for row in values.chunks_exact(LINE_COLUMNS) {
             let (red, green, blue, alpha) =
                 (channel(row[5]), channel(row[6]), channel(row[7]), channel(row[8]));
+            if self.smooth && alpha > 0 {
+                self.line(row[0], row[1], row[2], row[3], row[4], red, green, blue, alpha);
+                drawn += usize::from(row[4] > 0.0);
+                continue;
+            }
             let width = row[4].trunc() as i64;
             if alpha == 0 || width <= 0 {
                 continue;
@@ -2521,6 +2586,17 @@ impl NativeGpu {
             return;
         }
         let half = [width * 0.5, height * 0.5];
+        if self.smooth {
+            self.push_smooth(
+                [x + half[0], y + half[1]],
+                half,
+                [1.0, 0.0],
+                radius.clamp(0.0, half[0].min(half[1])),
+                thickness.max(0.0),
+                [unit(red), unit(green), unit(blue), unit(alpha)],
+            );
+            return;
+        }
         self.push(
             WHITE,
             Instance {
@@ -2544,6 +2620,18 @@ impl NativeGpu {
     #[allow(clippy::too_many_arguments)]
     fn circle(&mut self, x: f32, y: f32, radius: f32, inner: f32, red: u8, green: u8, blue: u8, alpha: u8) {
         if radius <= 0.0 {
+            return;
+        }
+        if self.smooth {
+            let thickness = if inner > 0.0 { radius - inner } else { 0.0 };
+            self.push_smooth(
+                [x, y],
+                [radius, radius],
+                [1.0, 0.0],
+                radius,
+                thickness,
+                [unit(red), unit(green), unit(blue), unit(alpha)],
+            );
             return;
         }
         self.push(
@@ -2585,6 +2673,17 @@ impl NativeGpu {
         } else {
             (1.0, 0.0)
         };
+        if self.smooth {
+            self.push_smooth(
+                [(from_x + to_x) * 0.5, (from_y + to_y) * 0.5],
+                [length * 0.5, thickness * 0.5],
+                [cos, sin],
+                0.0,
+                0.0,
+                [unit(red), unit(green), unit(blue), unit(alpha)],
+            );
+            return;
+        }
         self.push(
             WHITE,
             Instance {

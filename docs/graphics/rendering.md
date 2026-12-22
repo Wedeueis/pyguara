@@ -429,6 +429,19 @@ moved since the last frame. It is smoothed
 with the follow's own `smooth_time`, because a raw per-frame delta is noisy
 enough to visibly jitter the view.
 
+### Smooth shapes
+
+`draw_circle`, `draw_line` and rounded corners fall on whole pixels, as pixel
+art wants. For clean edges at the exact place asked for:
+
+```python
+def configure(config):
+    config.display.smooth_shapes = True
+```
+
+It covers the world, the UI and shape batches, on the wgpu renderer.
+Rectangles and polygons are drawn as before.
+
 ### Viewport
 Defines the drawable region on the screen. Used for:
 - Split-screen multiplayer.

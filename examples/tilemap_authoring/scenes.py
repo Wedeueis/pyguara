@@ -35,8 +35,6 @@ from pyguara.graphics.components.sprite import Sprite
 from pyguara.graphics.protocols import IRenderer, UIRenderer
 from pyguara.physics.components import Collider, RigidBody
 from pyguara.physics.types import BodyType
-from pyguara.resources.manager import ResourceManager
-from pyguara.resources.types import Texture
 from pyguara.scene.base import Scene
 from pyguara.tilemap import EMPTY_GID, TileCollision, Tilemap, TilemapView
 
@@ -74,10 +72,9 @@ class TilemapScene(Scene):
 
     def on_enter(self) -> None:
         """Load the map and build the world from it."""
-        assert self.container is not None
         self.use_physics()
 
-        tilemap = self.container.get(ResourceManager).load(str(MAP_PATH), Tilemap)
+        tilemap = self.load(str(MAP_PATH), Tilemap)
         self.tilemap = tilemap
         self._hazard_cells = self._cells_with(tilemap, "damage", TERRAIN_LAYER)
         self._spawn_player(self._spawn_position(tilemap))
@@ -97,11 +94,7 @@ class TilemapScene(Scene):
         Args:
             position: Where to put it.
         """
-        assert self.container is not None
-        texture = self.container.get(ResourceManager).load(
-            str(ASSETS / "explorer.png"),
-            Texture,  # type: ignore[type-abstract]
-        )
+        texture = self.load(str(ASSETS / "explorer.png"))
         player = self.entity_manager.create_entity("player")
         player.add_component(Transform(position=position))
         player.add_component(RigidBody(body_type=BodyType.DYNAMIC, mass=1.0))

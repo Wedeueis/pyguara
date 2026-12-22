@@ -100,6 +100,10 @@ class WindowConfig:
     # wgpu finds no usable GPU starts on `pygame` instead, which must be
     # installed (`pyguara[pygame]`).
     software_fallback: bool = False
+    # Draws circles, lines, rounded corners and shape batches with smooth
+    # edges, at the exact place asked for, on the wgpu renderer. Off, they
+    # fall on whole pixels, as pixel art wants and as `pygame` draws them.
+    smooth_shapes: bool = False
 
 
 class AudioBackend(Enum):

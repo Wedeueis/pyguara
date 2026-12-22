@@ -216,7 +216,13 @@ class WgpuWindow:
                 width, height = self._window.size
                 handles = self._window.native_handles()
         self._size = (width, height)
-        self.frame = GpuFrame(width, height, handles, config.vsync)
+        self.frame = GpuFrame(
+            width,
+            height,
+            handles,
+            config.vsync,
+            getattr(config, "smooth_shapes", False),
+        )
         self._is_open = True
         return True
 

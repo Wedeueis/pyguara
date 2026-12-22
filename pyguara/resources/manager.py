@@ -13,7 +13,7 @@ import math
 import os
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Any, TypeVar
@@ -933,6 +933,31 @@ class ResourceManager:
         else:
             self._evict_entry(actual_path)
             logger.debug("Unloaded resource: %s", actual_path)
+
+    def unload_with_dependencies(self, names: Iterable[str]) -> None:
+        """Drop one reference to each resource, and what only they needed.
+
+        A resource loaded by one of them goes too, once nothing holds it and
+        no cached resource depends on it.
+
+        Args:
+            names: The identifiers used to load the resources. One that is no
+                longer loaded is skipped.
+        """
+        below: list[str] = []
+        for name in names:
+            key = self._path_index.get(name, name)
+            below.extend(self._dependencies.get(key, ()))
+            self.unload(key)
+        while below:
+            key = below.pop()
+            if (
+                key in self._cache
+                and self._reference_counts.get(key, 0) == 0
+                and not self._has_cached_dependent(key)
+            ):
+                below.extend(self._dependencies.get(key, ()))
+                self._evict_entry(key)
 
     def unload_unused(self) -> int:
         """Evict every resource with no references and no cached dependent.
