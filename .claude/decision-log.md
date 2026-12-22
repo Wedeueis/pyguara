@@ -1349,3 +1349,180 @@ edit this file; see `docs/agents/branching.md`.
 - **Alternatives:** close it as not planned; enforce on all three; enforce on examples and tools only.
 - **Chose:** examples and tools, which people read to learn the engine: 70 findings under the Google convention. Docstrings on every test would mostly repeat its sentence-shaped name. `tools/check_docstrings.py`'s content rules still do not cover examples and tools.
 - **Tags:** docstrings, lint
+
+## Phase 9 builds its own trigger (#532)
+- **Context:** phase 8 left six issues waiting for a game that needs them.
+- **Alternatives:** keep waiting for Reclaimer; build the production layers now, with a horde demo as the measurement.
+- **Chose:** build them now. The production layers are what a professional engine has anyway, and the performance items need a measurement, not a consumer. Changes to `EntityManager` and `events/` go to the user first.
+- **Tags:** roadmap, process
+
+## Sprites are drawn over the frame, not after a clear (#533)
+- **Context:** drawing a scene's sprites cleared the frame to black first.
+- **Alternatives:** make the clear's colour configurable; remove it.
+- **Chose:** remove it. A clear per flush is wrong for layers, whatever its colour.
+- **Tags:** graphics, scene
+
+## Culling lives in `Scene.render`, on by default (#535)
+- **Context:** a scrolling horde builds sprites for enemies far off screen (#161).
+- **Alternatives:** cull in `RenderSystem`; off by default.
+- **Chose:** `Scene.render`, which owns the camera; giving `submit` one would change its API. The bound is the sprite's diagonal, so no turn hides something visible. On by default with `Scene.cull_sprites` to opt out, since an opt-in leaves the gain to those who know to ask.
+- **Tags:** graphics, performance
+
+## Animators advance in one exact pass (#536)
+- **Context:** `AnimationSystem`'s per-animator cost at 10,000.
+- **Alternatives:** a due-time scheduler; a batch pass that keeps the per-tick logic.
+- **Chose:** the batch pass, so frame timing and frame events stay where they were.
+- **Tags:** animation, performance
+
+## Correição is the horde benchmark (#537, #546)
+- **Context:** phase 9's trigger, a demo that measures a horde.
+- **Chose:** every sprite through `Scene.render`, the path culling and the swarm change. A fixed seed and an autopilot, so every run is the same raid. The camera, decals and pulse ring sit on whole pixels, since pixel art shimmers otherwise and the backends round differently. The probe reports systems per fixed tick, since a slow frame runs several. As a `Swarm`, the raid has eight kinds rather than a speed per ant, and its detail band is the screen's half-diagonal plus 100 px, so anything visible steers every tick.
+- **Tags:** examples, performance, swarm
+
+## Hordes are a native swarm, not columns in the ECS (#538, #540, ADR 0013)
+- **Context:** Correição's profile showed per-entity work is the cost (6g).
+- **Alternatives:** opt-in column storage inside `EntityManager` (#538, proposed then dropped); a flock that owns its agents outside the ECS.
+- **Chose:** a swarm outside the ECS. It sweeps Jacobi-style, every agent steering from the tick's starting state, so the sweep can use threads; it takes the *k* nearest neighbours, not the first *k* found, which would depend on scan order. `rayon` joined as a dependency.
+- **Tags:** swarm, ecs, adr
+
+## The swarm's sum order is the grid's (#541)
+- **Context:** neighbour sums must be reproducible against a reference.
+- **Alternatives:** sort neighbours by slot.
+- **Chose:** the grid's order, reproduced by the reference. Sorting put the 10,000 tick at 18.5 ms, missing criterion 2. The cost is that the goldens depend on `grid.rs`'s hash constants, documented there. Freed slots are reused last-freed first; an id is the generation shifted 32 bits joined to the slot; batch calls validate everything before changing anything.
+- **Tags:** swarm, determinism, native
+
+## Swarm level of detail coasts from the tick's start (#542)
+- **Chose:** off-tick agents coast from the starting state and bands are measured from it, so update order still cannot matter. The phase is `(slot + tick) % period`, not random per agent, which would need stored state. A neighbour cap was measured slower and dropped.
+- **Tags:** swarm, performance
+
+## A swarm draws as a batch source in the render queue (#543)
+- **Alternatives:** draw straight to the backend, as `ParticleSystem` does.
+- **Chose:** a batch source, so a swarm stacks among sprites by layer. The frame rate is per kind, not per agent, and looks have no frame events; an agent that needs them is promoted.
+- **Tags:** swarm, graphics
+
+## Swarm threads collect steps, then write back (#544)
+- **Alternatives:** per-thread copies of the grid.
+- **Chose:** a step per agent, collected and written back. The shared pool is used only from 512 slots, so small swarms skip the hand-out cost. Visited buckets go in a list up to 32 cells and a hash set beyond.
+- **Tags:** swarm, native, performance
+
+## Promotion keeps the visible frame; adoption restarts the clip (#547)
+- **Chose:** a promoted `Animator` is advanced by the agent's age within its cycle, so the frame doesn't jump. Adoption restarts the clip, since carrying a phase into the swarm would need a spawn-with-age call nothing needs yet. `SwarmLook.z_index` became an `int` to match `Sprite`.
+- **Tags:** swarm, animation
+
+## Spawn tables resolve everything before creating anything (#549)
+- **Context:** weighted prefab picks (#51).
+- **Alternatives:** `PrefabPool`, which reads as object pooling; `SpawnEntry`, which `kits.spawn` already uses.
+- **Chose:** `SpawnTable` and `SpawnChoice`. Every pick resolves before any entity exists, so a failure leaves no half-spawned wave.
+- **Tags:** prefabs
+
+## Prefab migrations reuse persistence's, on raw data (#550)
+- **Alternatives:** a prefab-only migration registry; migrate the parsed `PrefabData`.
+- **Chose:** persistence's `MigrationManager`, one shape for every versioned file, run on the raw data so a step can rename a component before anything looks it up.
+- **Tags:** prefabs, persistence
+
+## Variants wrap the resolver (#551)
+- **Alternatives:** `factory.create_variant`, which would also need a `variant` field on spawn choices and children.
+- **Chose:** a resolver, so every entry point takes a variant name with no new plumbing. A field both multiplied and overridden is refused at construction; multiplied `int` fields round to the nearest.
+- **Tags:** prefabs
+
+## Prefab data that does not fit its field raises (#552, #560)
+- **Context:** bad data passed through, and the `hints = {}` fallback skipped every conversion.
+- **Alternatives:** refuse a component with an unresolvable annotation at registration; keep guessing that a dict with `x` and `y` is a vector.
+- **Chose:** handle unresolvable annotations per field, since refusing would break `AIComponent`; unwrap `X | None` instead of the shape guess, which cannot tell a vector from data with those keys. Number checks keep `isinstance` rather than exact types, which would reject NumPy scalars.
+- **Tags:** prefabs, validation
+
+## Prefab children are validated, built, then rolled back on failure (#556)
+- **Alternatives:** warn and skip a missing child, as before.
+- **Chose:** raise, since a parent without its children is a plausible wrong value. Validation catches resolution, cycles and ids; rollback covers the rest and keeps "nothing created".
+- **Tags:** prefabs, ecs
+
+## Asset fields load when a component is built (#557, #559)
+- **Alternatives:** load assets in `PrefabLoader`, which has neither the registry nor a resource manager.
+- **Chose:** the registry, where the field's type is known. Build errors are wrapped as `ValueError`, keeping the original as `__cause__`. Correição's animator stays in code, since its frames are live textures prefab data can only name one at a time, and the scene checks every prefab before its 4,000-entity scatter.
+- **Tags:** prefabs, resources
+
+## A duplicate entity id raises, even for the same object (#558)
+- **Context:** #554, an id reused silently left the old entity in every query. An `ecs/` change.
+- **Chose:** raise for any id a live entity has, including re-adding the same object, which is more likely a mistake than an intent.
+- **Tags:** ecs
+
+## Scenes share the container's prefab loader (#561)
+- **Alternatives:** move `PrefabCache` onto `ResourceManager`.
+- **Chose:** share the loader and keep the cache. The move belongs with dependency work, if anywhere.
+- **Tags:** prefabs, resources
+
+## Loaders are chosen by the longest registered suffix (#562)
+- **Alternatives:** split the file name on its first dot.
+- **Chose:** longest match, so `my.level.json` still goes to the JSON loader while `.prefab.json` goes to prefabs.
+- **Tags:** resources
+
+## Resource dependencies come from nested loads (#563)
+- **Context:** #272.
+- **Alternatives:** loaders declare their dependencies; a dependency raises its reference count; a separate cascading reload.
+- **Chose:** edges recorded from nested loads, so every loader takes part with no protocol change. A dependency is held by a "has a cached dependent" check, so callers' `acquire()`/`release()` balance means what it did. `reload()` cascades, since stale dependents would be a plausible wrong result. `load_atlas` pins the atlas per call, so `unload_unused()` cannot free it under a caller.
+- **Tags:** resources
+
+## A destroyed entity leaves the spatial hierarchy in the scene's subscriber (#564)
+- **Alternatives:** fix it in `EntityManager`, an `ecs/` change.
+- **Chose:** the scene's removal subscriber. A surviving child keeps its world position, so it doesn't jump when its parent dies.
+- **Tags:** scene, transform
+
+## Every test starts with the case language in English (#545, #565)
+- **Alternatives:** find the one leaking fixture.
+- **Chose:** reset to a fixed default per test, since any future wider-scoped fixture that boots an application would leak it again.
+- **Tags:** tests, localisation
+
+## Tile size is a pair; square-only code keeps `tile_size` (#566)
+- **Context:** #346.
+- **Chose:** `tile_size` stays as a property that raises on a rectangular map rather than guessing. Only orthogonal maps; isometric and hexagonal need another transform and are refused by name.
+- **Tags:** tilemap
+
+## Fonts are bytes; a theme names four faces (#567, #568)
+- **Alternatives:** a `FontFactory` holding backend objects; one theme font.
+- **Chose:** `Font` holds the file's bytes, which every renderer already builds a face from. `bold=` or `italic=` with a `Font` raises, since only pygame can fake a style and the two renderers would disagree. `.ttc` is not claimed. Four faces, since `RichLabel` draws `[b]` and `[i]`; a missing face raises rather than falling back. `text_style` returns only non-default arguments, and `fonts.family` stays as a label.
+- **Tags:** text, ui, resources
+
+## Sound variations are named on the manager, on their own stream (#569)
+- **Alternatives:** `play_sfx(paths=[...])`.
+- **Chose:** named, like `set_sfx_limit`, since avoiding repeats needs a name to remember the last take under. Picks use their own `RandomService` stream, so audio never moves gameplay randomness. Pitch support is checked when set; limits stay per take.
+- **Tags:** audio
+
+## Crossfades, layers and ducking live in the mixer (#572)
+- **Alternatives:** do them in Python on the music bus.
+- **Chose:** the mixer, the only place a sample-exact shared start and per-sample ramps are possible. A crossfade starts when the new track has decoded, so a slow decode leaves no gap and a failed one leaves the old track. Shorter layers are padded with silence. One capability flag covers crossfades and layers. Only music ducks, the deepest duck wins, and the envelope follows the triggering voice.
+- **Tags:** audio, native
+
+## Input time is a clock the application advances (#573)
+- **Alternatives:** an injected wall clock; event timestamps.
+- **Chose:** the sum of `advance()` calls, the live frame time or the recorded delta in a replay, since wall time would not replay. Gestures are built from actions, so rebinding applies; they dispatch under their own name, are buffered like presses and never watch other gestures. The plain action still fires alongside a gesture, since delaying presses adds latency. Sequences ignore presses of actions they do not name. A release lets go of what its key pressed, whatever the context is now.
+- **Tags:** input, replay
+
+## A malformed binding is skipped on import (#574)
+- **Alternatives:** coerce `"32"` to `32`; raise.
+- **Chose:** skip with a warning, as for other malformed entries, so a hand-edited file loads what it can.
+- **Tags:** input
+
+## A co-op player leaves through `release()`, with no default leave button (#575)
+- **Alternatives:** return None for an unassigned device; Back as the default leave button.
+- **Chose:** `KeyError` for an unassigned device, a caller bug. No default, since Back is often a menu button; the same button for join and leave is refused. A player who leaves reads as released.
+- **Tags:** input, coop
+
+## Binding capture lives in `InputManager`, per device (#576)
+- **Alternatives:** a listener on raw events; change `rebind()`'s default.
+- **Chose:** `InputManager`, which can stop the captured press from also firing its old action. A keyword-only `device_only` flag keeps existing callers' behaviour. The capture refuses `ERROR`, defaults to `SWAP`, and reports its outcome in an event rather than raising inside input handling.
+- **Tags:** input, ui
+
+## Atlas input is recursive, named with `/` (#577)
+- **Alternatives:** opt-in `--recursive`; `.` or `:` as the separator.
+- **Chose:** recursive by default, since the old scan silently ignored subfolders. `/` everywhere, so a name doesn't depend on the OS that built the atlas.
+- **Tags:** atlas, cli
+
+## Atlas metadata comes from the `.meta` sidecars, strictly (#579)
+- **Alternatives:** an atlas manifest; CLI flags.
+- **Chose:** the sidecar the loaders already read, so one file describes a sprite loose or atlased. The build refuses a bad sidecar, which would otherwise ship silently; the runtime loader still warns. Frames are plain regions named `name/i`; pivots are in source pixels, so trimming doesn't move them; nine-slice sprites are never trimmed.
+- **Tags:** atlas, assets
+
+## Skyline packing; the watch polls a snapshot; the skip hashes content (#581)
+- **Alternatives:** MaxRects; `PollingFileWatcher`; file times.
+- **Chose:** skyline by default, with shelf as an option. MaxRects saved a page or two on 256 px pages but filled a cropped last page worst and took up to 1.4 s for 400 sprites. No rotation, which needs both renderers to sample rotated regions (#583). The watch compares every file's path, time and size, since `PollingFileWatcher` misses new files and treats deleted ones as unchanged. The skip hashes bytes, settings and engine version, so a fresh checkout skips too. #578 and #580 were replaced by #581 when they conflicted with #577 and #579.
+- **Tags:** atlas, cli, performance
