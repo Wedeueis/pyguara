@@ -145,6 +145,10 @@ class Texture(Resource):
         """
         return self.width * self.height * 4
 
+    def read_rgba(self) -> bytes | None:
+        """Return the image as RGBA bytes, top row first, or None if it has none."""
+        return None
+
 
 class AudioClip(Resource):
     """Abstract contract for sound effects or music tracks."""

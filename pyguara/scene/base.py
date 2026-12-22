@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Generator
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, TypeVar
 
 from pyguara.ai.ai_system import AISystem
 from pyguara.ai.steering_system import SteeringSystem
@@ -19,32 +19,54 @@ if TYPE_CHECKING:
     from pyguara.application.application import Application
     from pyguara.i18n import Translator
     from pyguara.input.manager import InputManager
+    from pyguara.physics.physics_system import PhysicsSystem
+    from pyguara.physics.protocols import IPhysicsEngine
     from pyguara.scene.manager import SceneManager
     from pyguara.scripting.coroutines import Coroutine
     from pyguara.ui.manager import UIManager
+from pyguara.di.exceptions import ServiceNotFoundException
 from pyguara.ecs.entity import Entity
 from pyguara.ecs.events import EntityDestroyed
 from pyguara.ecs.manager import EntityManager
 from pyguara.events.dispatcher import EventDispatcher
+from pyguara.events.resources import ResourceReloaded
 from pyguara.graphics.animation_system import AnimationSystem
 from pyguara.graphics.components.camera import Camera2D
 from pyguara.graphics.components.sprite import Sprite
+from pyguara.graphics.lighting.components import AmbientLight
+from pyguara.graphics.lighting.light_system import LightingSystem
+from pyguara.graphics.lighting.passes import ensure_light_passes
+from pyguara.graphics.pipeline.graph import RenderGraph
+from pyguara.graphics.pipeline.passes.light_pass import LightPass
 from pyguara.graphics.pipeline.render_system import RenderSystem
-from pyguara.graphics.protocols import IRenderer, UIRenderer
+from pyguara.graphics.protocols import IRenderer, TextureFactory, UIRenderer
 from pyguara.log import get_logger
 from pyguara.prefabs.factory import PrefabFactory
 from pyguara.prefabs.loader import PrefabCache
 from pyguara.prefabs.registry import ComponentRegistry
 from pyguara.resources.manager import ResourceManager
 from pyguara.systems.manager import SystemManager
+from pyguara.tilemap.components import TilemapView
+from pyguara.tilemap.renderer import TilemapRenderer
+from pyguara.tilemap.system import TilemapSystem
+from pyguara.tilemap.tilemap import Tilemap
 
 # Priority band reserved for engine-registered systems on a scene's
-# SystemManager (TweenSystem=120, SteeringSystem=150, AISystem=200,
-# AudioSourceSystem=250, AnimationSystem=300). Game/scene systems should
-# register at >=500.
+# SystemManager (TilemapSystem=110, TweenSystem=120, SteeringSystem=150,
+# AISystem=200, AudioSourceSystem=250, AnimationSystem=300). Game/scene
+# systems should register at >=500.
 ENGINE_SYSTEM_PRIORITY_MIN = 100
 ENGINE_SYSTEM_PRIORITY_MAX = 399
 GAME_SYSTEM_PRIORITY_MIN = 500
+
+# What `use_physics()` and `use_lighting()` register, after the game's own
+# systems so that this tick's decisions are in this tick's simulation, and a
+# light is where its carrier ends up. A system that reads the result of the
+# physics step goes between the last two.
+TRIGGER_SYSTEM_PRIORITY = 890
+JOINT_SYSTEM_PRIORITY = 895
+PHYSICS_SYSTEM_PRIORITY = 900
+LIGHTING_SYSTEM_PRIORITY = 950
 
 
 logger = get_logger(__name__)
@@ -69,10 +91,22 @@ class Scene:
     Owns its own world: `entity_manager` and `system_manager` are private to
     this scene, so a scene pushed over another (e.g. a pause menu) never sees
     or affects the entities/systems underneath it. `resolve_dependencies()`
-    populates `system_manager` with the five engine systems (Tween, Steering,
-    AI, AudioSource, Animation -- priority band 100-399) plus `camera` and
+    populates `system_manager` with `default_systems` plus `camera` and
     `render_system`, all live before `on_enter()` ever runs.
+
+    Attributes:
+        default_systems: The engine systems a scene starts with. A subclass
+            that does without some names the rest.
     """
+
+    default_systems: ClassVar[tuple[type[Any], ...]] = (
+        TilemapSystem,
+        TweenSystem,
+        SteeringSystem,
+        AISystem,
+        AudioSourceSystem,
+        AnimationSystem,
+    )
 
     def __init__(
         self,
@@ -129,6 +163,8 @@ class Scene:
         # Callbacks registered through `on_teardown()`, run by
         # `SceneManager._exit_scene()`.
         self._teardown_callbacks: list[Callable[[], None]] = []
+        self._physics_engine: IPhysicsEngine | None = None
+        self._tilemaps: TilemapRenderer | None = None
         self._republishing_removals = False
 
     def resolve_dependencies(self, container: DIContainer) -> None:
@@ -157,41 +193,40 @@ class Scene:
             )
             self._republishing_removals = True
 
-        # First in the band: a tween driving `transform.position` must be
-        # applied before steering, AI or the scene's own update reads a
-        # position this tick, or every reader is one frame behind the
-        # animation they can see on screen.
-        self.system_manager.register(
-            TweenSystem(self.entity_manager),
-            priority=120,
-            system_type=TweenSystem,
-        )
-        self.system_manager.register(
-            SteeringSystem(self.entity_manager),
-            priority=150,
-            system_type=SteeringSystem,
-        )
-        self.system_manager.register(
-            AISystem(self.entity_manager), priority=200, system_type=AISystem
-        )
-        self.system_manager.register(
-            AudioSourceSystem(
-                self.entity_manager,
-                container.get(IAudioSystem),  # type: ignore[type-abstract]
-                container.get(ResourceManager),
+        for system_type, priority, build in (
+            (TilemapSystem, 110, lambda: TilemapSystem(self.entity_manager)),
+            # A tween driving `transform.position` must be applied before
+            # steering, AI or the scene's own update reads a position this
+            # tick, or every reader is one frame behind the animation they
+            # can see on screen.
+            (TweenSystem, 120, lambda: TweenSystem(self.entity_manager)),
+            (SteeringSystem, 150, lambda: SteeringSystem(self.entity_manager)),
+            (AISystem, 200, lambda: AISystem(self.entity_manager)),
+            (
+                AudioSourceSystem,
+                250,
+                lambda: AudioSourceSystem(
+                    self.entity_manager,
+                    container.get(IAudioSystem),  # type: ignore[type-abstract]
+                    container.get(ResourceManager),
+                ),
             ),
-            priority=250,
-            system_type=AudioSourceSystem,
-        )
-        self.system_manager.register(
-            AnimationSystem(self.entity_manager, self.event_dispatcher),
-            priority=300,
-            system_type=AnimationSystem,
-        )
+            (
+                AnimationSystem,
+                300,
+                lambda: AnimationSystem(self.entity_manager, self.event_dispatcher),
+            ),
+        ):
+            if system_type in self.default_systems:
+                self.system_manager.register(
+                    build(), priority=priority, system_type=system_type
+                )
         self.system_manager.initialize()
 
         backend = container.get(IRenderer)  # type: ignore[type-abstract]
+        # Until the game moves it, a world position is a screen position.
         self.camera = Camera2D(backend.width, backend.height)
+        self.camera.position = Vector2(backend.width / 2, backend.height / 2)
         self.render_system = RenderSystem(backend)
 
         self.prefab_factory = PrefabFactory(
@@ -199,6 +234,128 @@ class Scene:
             container.get(ComponentRegistry),
             prefab_resolver=container.get(PrefabCache).load,
         )
+        self.event_dispatcher.subscribe(ResourceReloaded, self._follow_map_reload)
+
+    def _follow_map_reload(self, event: ResourceReloaded) -> None:
+        """Show the new version of a map whose file changed."""
+        assert self.container is not None
+        for entity in self.entity_manager.get_entities_with(TilemapView):
+            view = entity.get_component(TilemapView)
+            if view.tilemap.path == event.key:
+                view.tilemap = self.container.get(ResourceManager).load(
+                    event.key, Tilemap
+                )
+
+    # -- What a scene switches on ------------------------------------------
+
+    @property
+    def physics_engine(self) -> IPhysicsEngine:
+        """This scene's own physics world, tuned as the configuration says.
+
+        Bodies in it meet only each other, and it goes when the scene exits.
+
+        Raises:
+            SceneNotReadyError: Before `resolve_dependencies()` has run.
+        """
+        if self._physics_engine is None:
+            from pyguara.physics.collision_system import CollisionSystem
+            from pyguara.physics.protocols import IPhysicsEngine
+
+            shared = self._service(IPhysicsEngine, "simulate physics")  # type: ignore[type-abstract]
+            self._physics_engine = shared.new_world()
+            self._physics_engine.set_collision_system(
+                CollisionSystem(self.event_dispatcher)
+            )
+        return self._physics_engine
+
+    @property
+    def has_physics(self) -> bool:
+        """Whether this scene has a physics world; `physics_engine` makes one."""
+        return self._physics_engine is not None
+
+    def use_physics(self, gravity: Vector2 | None = None) -> PhysicsSystem:
+        """Simulate this scene's `RigidBody` entities, their joints and triggers.
+
+        Call it in `on_enter()`. The systems run after the game's own, and
+        stop with the scene.
+
+        Args:
+            gravity: Pixels per second squared, y down. Defaults to the
+                configuration's `physics.gravity_x` and `gravity_y`.
+
+        Returns:
+            The physics system.
+
+        Raises:
+            SceneNotReadyError: Before `resolve_dependencies()` has run.
+        """
+        from pyguara.config.manager import ConfigManager
+        from pyguara.physics.joint_system import JointSystem
+        from pyguara.physics.physics_system import PhysicsSystem
+        from pyguara.physics.trigger_system import TriggerSystem
+
+        existing = self.system_manager.get_system(PhysicsSystem)
+        if existing is not None:
+            return existing
+        if gravity is None:
+            config = self._service(ConfigManager, "simulate physics").config.physics
+            gravity = Vector2(config.gravity_x, config.gravity_y)
+        entities, dispatcher = self.entity_manager, self.event_dispatcher
+        physics = PhysicsSystem(self.physics_engine, entities, dispatcher, gravity)
+        self.system_manager.register(
+            TriggerSystem(entities, dispatcher), priority=TRIGGER_SYSTEM_PRIORITY
+        )
+        self.system_manager.register(
+            JointSystem(self.physics_engine, entities, dispatcher),
+            priority=JOINT_SYSTEM_PRIORITY,
+        )
+        self.system_manager.register(physics, priority=PHYSICS_SYSTEM_PRIORITY)
+        return physics
+
+    def use_lighting(self, ambient: AmbientLight | None = None) -> LightingSystem:
+        """Light this scene by its `LightSource` entities.
+
+        Call it in `on_enter()`. The software renderer has no lights and
+        goes on drawing the scene fully lit.
+
+        Args:
+            ambient: The light where no source reaches. Defaults to an
+                `AmbientLight` in the scene, or a dim one.
+
+        Returns:
+            The lighting system.
+
+        Raises:
+            SceneNotReadyError: Before `resolve_dependencies()` has run.
+        """
+        lighting = self.system_manager.get_system(LightingSystem)
+        if lighting is None:
+            lighting = LightingSystem(self.entity_manager)
+            self.system_manager.register(lighting, priority=LIGHTING_SYSTEM_PRIORITY)
+        if ambient is not None:
+            self.entity_manager.create_entity().add_component(ambient)
+        # The first frame may be drawn before the first tick.
+        lighting.update(0.0)
+        graph = self._render_graph()
+        if graph is not None:
+            ensure_light_passes(graph)
+        return lighting
+
+    def _render_graph(self) -> RenderGraph | None:
+        """Return the application's render graph, or None if it draws without."""
+        if self.container is None:
+            return None
+        try:
+            return self.container.get(RenderGraph)
+        except ServiceNotFoundException:
+            return None
+
+    def release_world(self) -> None:
+        """Drop the physics world. Called by `SceneManager` when the scene exits."""
+        if self._physics_engine is not None:
+            self._physics_engine.cleanup()
+            self._physics_engine = None
+        self._tilemaps = None
 
     def on_teardown(self, callback: Callable[[], None]) -> None:
         """Register a callback to run when this scene exits.
@@ -458,12 +615,10 @@ class Scene:
     def render(self, world_renderer: IRenderer, ui_renderer: UIRenderer) -> None:
         """Frame render logic.
 
-        The default submits every entity carrying a visible `Sprite` to
-        `self.render_system`, then flushes. A sprite is drawn at its entity's
-        `Transform`, as `render_pose` gives it: parents, rotation and scale
-        included, between two ticks when interpolated. A sprite wholly
-        outside the camera's view is skipped unless `cull_sprites` is off;
-        its reach is taken as large as any turn of it could be.
+        The default submits every `TilemapView` and every visible `Sprite`,
+        flushes, and then calls `light()`. A sprite is drawn at its entity's
+        `Transform`, as `render_pose` gives it, and skipped when wholly
+        outside the camera's view, unless `cull_sprites` is off.
 
         Override to add manual draws, calling
         `super().render(world_renderer, ui_renderer)` first.
@@ -480,6 +635,7 @@ class Scene:
         right, bottom = view.x + view.width + 1, view.y + view.height + 1
 
         alpha = self.render_alpha
+        self._submit_maps(self.render_system, alpha)
         submit = self.render_system.submit
 
         for entity in self.entity_manager.get_entities_with(Sprite):
@@ -524,3 +680,43 @@ class Scene:
             submit(sprite, position, turn, scale)
 
         self.render_system.flush(self.camera)
+        self.light(self.camera)
+
+    def _submit_maps(self, render_system: RenderSystem, alpha: float) -> None:
+        """Queue the scene's visible maps.
+
+        Raises:
+            ValueError: If the entity of one is turned or scaled.
+        """
+        for entity in self.entity_manager.get_entities_with(TilemapView):
+            view = entity.get_component(TilemapView)
+            if not view.visible:
+                continue
+            position = Vector2(0, 0)
+            if entity.has_component(Transform):
+                position, turned, scale = render_pose(
+                    entity.get_component(Transform), alpha
+                )
+                if turned or scale.x != 1.0 or scale.y != 1.0:
+                    raise ValueError(
+                        f"the map on entity '{entity.id}' is turned or scaled; "
+                        f"a tilemap is only ever moved"
+                    )
+            if self._tilemaps is None:
+                self._tilemaps = TilemapRenderer(
+                    self._service(ResourceManager, "draw a map"),
+                    self._service(TextureFactory, "draw a map"),  # type: ignore[type-abstract]
+                )
+            self._tilemaps.submit(view, position, render_system)
+
+    def light(self, camera: Camera2D) -> None:
+        """Light what this frame drew with `camera`, if the scene uses lighting.
+
+        `render()` ends with it. A scene that draws without calling
+        `super().render()` calls it itself.
+        """
+        lighting = self.system_manager.get_system(LightingSystem)
+        graph = self._render_graph() if lighting is not None else None
+        light_pass = graph.get_pass("light") if graph is not None else None
+        if isinstance(light_pass, LightPass):
+            light_pass.set_camera(camera, alpha=self.render_alpha, lighting=lighting)

@@ -26,7 +26,7 @@ from pyguara.scene.manager import SceneManager
 from pyguara.scene.transitions import FadeTransition, TransitionConfig
 from tests.integration._scenes import ClearScene
 
-ENGINE_SYSTEMS = 5
+ENGINE_SYSTEMS = len(ClearScene.default_systems)
 
 
 @pytest.fixture(autouse=True)

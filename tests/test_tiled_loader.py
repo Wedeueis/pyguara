@@ -257,12 +257,35 @@ def test_a_layer_whose_data_does_not_match_its_size_is_refused(
         load_tmx(_write(tmp_path, short))
 
 
-def test_an_infinite_map_is_refused_by_name(tmp_path: Path) -> None:
-    """Rather than returning whatever the first chunk happened to hold."""
-    infinite = _SIMPLE_MAP.replace('infinite="0"', 'infinite="1"')
+_INFINITE_MAP = """<?xml version="1.0" encoding="UTF-8"?>
+<map version="1.10" orientation="orthogonal" width="32" height="32"
+     tilewidth="16" tileheight="16" infinite="1">
+ <tileset firstgid="1" name="ground" tilewidth="16" tileheight="16" tilecount="4" columns="4"/>
+ <layer id="1" name="ground" width="32" height="32">
+  <data encoding="csv">
+   <chunk x="-2" y="-2" width="2" height="2">1,2,3,4</chunk>
+   <chunk x="2" y="0" width="2" height="2">0,2147483649,1,1</chunk>
+  </data>
+ </layer>
+</map>
+"""
 
-    with pytest.raises(ValueError, match="infinite"):
-        load_tmx(_write(tmp_path, infinite))
+
+def test_an_infinite_maps_chunks_become_one_layer(tmp_path: Path) -> None:
+    layer = load_tmx(_write(tmp_path, _INFINITE_MAP)).layers["ground"]
+
+    assert (layer.origin, layer.width, layer.height) == ((-2, -2), 6, 4)
+    assert [layer.get_tile((x, y)) for y in (-2, -1) for x in (-2, -1)] == [1, 2, 3, 4]
+    assert layer.get_tile((3, 0)) == 1
+    assert layer.orientation((3, 0)) == 4
+    assert layer.get_tile((0, 0)) == 0
+
+
+def test_an_infinite_maps_collision_is_where_its_tiles_are(tmp_path: Path) -> None:
+    tilemap = load_tmx(_write(tmp_path, _INFINITE_MAP))
+    rects = tilemap.layers["ground"].merged_rects(lambda gid: gid == 1, (16, 16))
+
+    assert rects == [Rect(-32, -32, 16, 16), Rect(48, 0, 16, 32), Rect(32, 16, 16, 16)]
 
 
 class TestTileFlipFlags:

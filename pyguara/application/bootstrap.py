@@ -610,13 +610,9 @@ def _setup_container(
     res_manager.register_loader(FontLoader())
     res_manager.register_loader(sound_loader)
 
-    # Register appropriate texture loader based on backend. Headless registers
-    # none: nothing exercises image loading under it today, and the real
-    # PygameImageLoader documents needing pygame.display initialized for some
-    # formats -- exactly the SDL video coupling headless mode exists to avoid.
-    if headless:
-        pass
-    elif disp_cfg.backend == RenderingBackend.WGPU:
+    # The texture loader for the backend. Headless takes the native one, which
+    # decodes without a window or SDL.
+    if headless or disp_cfg.backend == RenderingBackend.WGPU:
         from pyguara.graphics.backends.wgpu.textures import NativeImageLoader
 
         res_manager.register_loader(NativeImageLoader())
@@ -625,6 +621,10 @@ def _setup_container(
 
         res_manager.register_loader(PygameImageLoader())
 
+    from pyguara.tilemap.loader import TilemapLoader
+    from pyguara.tilemap.tilemap import Tilemap
+
+    res_manager.register_loader(TilemapLoader())
     container.register_instance(ResourceManager, res_manager)
 
     # A prefab names a texture or a sound by its path. Loading it as the
@@ -632,7 +632,7 @@ def _setup_container(
     # rather than as a string that fails when first drawn. The registry is
     # process-wide, so the most recently built application's resources
     # serve it.
-    for resource_type in (Texture, AudioClip):
+    for resource_type in (Texture, AudioClip, Tilemap):
         component_registry.register_type_converter(
             resource_type, _resource_converter(res_manager, resource_type)
         )
@@ -672,26 +672,22 @@ def _setup_container(
     # component holding one would be skipped on load, and a reloaded scene
     # would be sprite-less -- which, since the default `Scene.render()` draws
     # only sprites, means it would render nothing.
-    def _resolve_texture(path: str) -> Texture | None:
-        """Load a texture by the path a scene file recorded.
+    def _resolve_resource(path: str) -> Resource | None:
+        """Load a resource by the path a scene file recorded.
 
         Args:
             path: The stored resource path.
 
         Returns:
-            The texture, or None when it cannot be loaded -- a missing
-            file, no loader for the extension, or a path that names
-            something that is not an image. The serializer warns and skips
+            The resource, or None when it cannot be loaded -- a missing
+            file, or no loader for the extension. The serializer warns and skips
             the component; raising here would take the whole scene down
             over one stale reference.
         """
         try:
-            # Abstract by design: the concrete texture class is the
-            # backend's, and the resolver is handed the protocol. Same
-            # ignore `ResourceManager.load_atlas` carries for the same call.
-            return res_manager.load(path, Texture)  # type: ignore[type-abstract]
+            return res_manager.load(path, Resource)  # type: ignore[type-abstract]
         except (ValueError, TypeError, FileNotFoundError) as exc:
-            logger.warning(f"Scene references texture '{path}', which failed: {exc}")
+            logger.warning(f"Scene references '{path}', which failed: {exc}")
             return None
 
     container.register_instance(
@@ -699,7 +695,7 @@ def _setup_container(
         SceneSerializer(
             persistence,
             component_registry=component_registry,
-            texture_resolver=_resolve_texture,
+            texture_resolver=_resolve_resource,
         ),
     )
 
@@ -770,15 +766,22 @@ def _register_core_components(registry: ComponentRegistry) -> None:
     # in prefabs registers it itself:
     #
     #     container.get(ComponentRegistry).register(PlatformerController)
-    from pyguara.physics.components import Collider, RigidBody
+    from pyguara.physics.components import Collider, ExtraColliders, RigidBody
     from pyguara.physics.joints import Joint
     from pyguara.physics.trigger_volume import EntityTags, TriggerVolume
 
     registry.register(RigidBody)
     registry.register(Collider)
+    registry.register(ExtraColliders)
     registry.register(Joint)
     registry.register(TriggerVolume)
     registry.register(EntityTags)
+
+    # Maps
+    from pyguara.tilemap.components import TileCollision, TilemapView
+
+    registry.register(TilemapView)
+    registry.register(TileCollision)
 
     # AI components
     from pyguara.ai.components import AIComponent, Navigator, SteeringAgent

@@ -53,10 +53,12 @@ TEXT_BUDGET = {
 # the image and the GPU samples it, so a sprite at an angle that is not a
 # quarter turn never matches exactly (`test_wgpu_pixels` holds the two
 # within a bound, and to the same direction). Measured 2026-11-23, plus a
-# quarter: correicao 80, its calango. Kept apart from `TEXT_BUDGET` so
+# quarter: correicao 80, its calango; physics_integration 766, its ramp and
+# tumbling crates (2026-12-22). Kept apart from `TEXT_BUDGET` so
 # neither budget hides the other's kind of difference.
 ROTATED_SPRITE_BUDGET = {
     "correicao": 100,
+    "physics_integration": 960,
 }
 
 

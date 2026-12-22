@@ -753,6 +753,7 @@ class SceneManager:
             with contextlib.suppress(ServiceNotFoundException):
                 self._container.get(CoroutineManager).stop_by(scene)
         scene.system_manager.cleanup()
+        scene.release_world()
         if scene.scope is not None:
             scene.scope.dispose()
         self._exited.add(scene)

@@ -639,6 +639,14 @@ class StudioAttachment:
             container has none.
         """
         try:
+            from pyguara.scene.manager import SceneManager
+
+            scene = self._container.get(SceneManager).current_scene
+        except Exception:
+            return None
+        if scene is not None and scene.has_physics:
+            return scene.physics_engine
+        try:
             from pyguara.physics.protocols import IPhysicsEngine
 
             # Abstract by design: the container holds a backend

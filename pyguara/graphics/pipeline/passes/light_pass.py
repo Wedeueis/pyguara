@@ -128,14 +128,15 @@ class LightPass(BaseRenderPass):
 
     def __init__(
         self,
-        lighting_system: LightingSystem,
+        lighting_system: LightingSystem | None = None,
         *,
         enabled: bool = True,
     ) -> None:
         """Initialize the light pass.
 
         Args:
-            lighting_system: The system that provides light data.
+            lighting_system: Where the lights come from when `set_camera`
+                names no other. Without either the frame is fully lit.
             enabled: Whether this pass should execute.
         """
         super().__init__("light", enabled=enabled)
@@ -144,12 +145,14 @@ class LightPass(BaseRenderPass):
         self._camera: Camera2D | None = None
         self._viewport: Viewport | None = None
         self._alpha = 1.0
+        self._frame_lighting: LightingSystem | None = None
 
     def set_camera(
         self,
         camera: Camera2D,
         viewport: Viewport | None = None,
         alpha: float = 1.0,
+        lighting: LightingSystem | None = None,
     ) -> None:
         """Set the camera and viewport for this frame.
 
@@ -158,7 +161,9 @@ class LightPass(BaseRenderPass):
             viewport: Optional viewport.
             alpha: Progress through the current tick, the scene's
                 `render_alpha`, so a light stays on the moving body it is on.
+            lighting: The scene's lights, for a pass that scenes share.
         """
+        self._frame_lighting = lighting
         self._camera = camera
         self._viewport = viewport
         self._alpha = alpha
@@ -175,8 +180,13 @@ class LightPass(BaseRenderPass):
         light_fbo = graph.fbo_manager.get_or_create(LIGHT_FBO_NAME)
         viewport = self._viewport or Viewport(0, 0, light_fbo.width, light_fbo.height)
 
+        lighting = self._frame_lighting or self._lighting_system
+        self._frame_lighting = None
+        if lighting is None:
+            device.clear(light_fbo, (1.0, 1.0, 1.0, 1.0))
+            return
         # Ambient in floats: the light map is HDR, and ambient may exceed 1.
-        ambient = self._lighting_system.get_ambient_normalized()
+        ambient = lighting.get_ambient_normalized()
         device.clear(light_fbo, (ambient[0], ambient[1], ambient[2], 1.0))
         light_fbo.bind()
 
@@ -185,7 +195,7 @@ class LightPass(BaseRenderPass):
         # World-to-screen offset -- the same definition the batcher and the
         # particle system use, so lit geometry lines up with drawn geometry.
         camera = self._camera
-        lights = self._lighting_system.collect_lights_screen_space(
+        lights = lighting.collect_lights_screen_space(
             camera.zoom, camera.screen_offset(viewport), self._alpha
         )
         if camera.rotation:

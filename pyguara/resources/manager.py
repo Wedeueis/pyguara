@@ -92,12 +92,18 @@ class ResourceManager:
         # None means unbounded, which is the behaviour every existing
         # caller already has. A budget is opted into.
         self._cache_budget_bytes: int | None = None
+        self._revision = 0
         self._warned_over_budget = False
 
         # Asynchronous loading. The pool is lazy: a game that never calls
         # load_async() starts no threads.
         self._decode_pool = DecodePool()
         self._queue: list[LoadRequest] = []
+
+    @property
+    def revision(self) -> int:
+        """How many reloads there have been, for noticing one cheaply."""
+        return self._revision
 
     def register_loader(self, loader: IResourceLoader) -> None:
         """Register a new loader strategy into the manager.
@@ -629,15 +635,17 @@ class ResourceManager:
         """Return the loader for the longest registered suffix of a file name.
 
         `goblin.prefab.json` goes to a `.prefab.json` loader before a
-        `.json` one, whichever was registered first.
+        `.json` one, whichever was registered first. In `world.ldtk#Level_0`
+        the file is what comes before the `#`.
         """
-        name = os.path.basename(path).lower()
-        start = name.find(".", 1)
-        while start != -1:
-            loader = self._extension_map.get(name[start:])
-            if loader is not None:
-                return loader
-            start = name.find(".", start + 1)
+        for candidate in dict.fromkeys((path, path.partition("#")[0])):
+            name = os.path.basename(candidate).lower()
+            start = name.find(".", 1)
+            while start != -1:
+                loader = self._extension_map.get(name[start:])
+                if loader is not None:
+                    return loader
+                start = name.find(".", start + 1)
         return None
 
     def _meta_for(self, actual_path: str, loader: IResourceLoader) -> AssetMeta | None:
@@ -789,6 +797,7 @@ class ResourceManager:
         self._evict_entry(key, drop_refcount=False)
 
         self._cache[key] = resource
+        self._revision += 1
         logger.debug("Reloaded resource: %s", key)
         return resource
 

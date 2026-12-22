@@ -55,7 +55,6 @@ from pyguara.input.types import ActionType, InputDevice
 from pyguara.kits.action_combat import Health, HealthSystem
 from pyguara.kits.pack import PackCommand, PackMember, issue_command
 from pyguara.physics.physics_system import PhysicsSystem
-from pyguara.physics.protocols import IPhysicsEngine
 from pyguara.physics.trigger_system import TriggerSystem
 from pyguara.scene.base import Scene
 from pyguara.spatial import SpatialIndexSystem
@@ -230,7 +229,6 @@ class GameScene(Scene):
         self._setup_input()
 
         self._level = build_stage(self.entity_manager, self._stage)
-        physics_engine = self.container.get(IPhysicsEngine)  # type: ignore[type-abstract]
 
         self._vanguard_control = VanguardControlSystem(
             self.entity_manager, self._level.graph, self._level.vanguard_id
@@ -274,7 +272,7 @@ class GameScene(Scene):
         register(PackMotionSystem(self.entity_manager), priority=_PRIORITY_PACK_MOTION)
         register(
             PhysicsSystem(
-                engine=physics_engine,
+                engine=self.physics_engine,
                 entity_manager=self.entity_manager,
                 event_dispatcher=self.event_dispatcher,
                 gravity=Vector2(0, 0),

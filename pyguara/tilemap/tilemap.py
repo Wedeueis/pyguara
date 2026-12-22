@@ -5,25 +5,33 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from pyguara.common.types import Rect
+from pyguara.common.types import Color, Rect
+from pyguara.resources.types import Resource
 from pyguara.tilemap.layer import TileLayer
 from pyguara.tilemap.objects import MapObject, ObjectLayer
 from pyguara.tilemap.tileset import Tileset
 
 
-class Tilemap:
+class Tilemap(Resource):
     """A map's layers and tilesets, and the glue between them.
 
     A `TileLayer` stores only global tile ids; resolving a gid to the
     custom properties a game gave it (walkable, damage, whatever) means
     knowing which `Tileset` owns that gid's range, which is what this
     class is for.
+
+    `layers` is in drawing order, the furthest back first. Loaded with
+    `ResourceManager.load(path, Tilemap)`, a map is shared by all who load
+    it and hot-reloads. A scene that changes its tiles takes a `copy()`.
     """
 
     def __init__(
         self,
         tile_size: int | tuple[int, int],
         tilesets: list[Tileset] | None = None,
+        *,
+        path: str = "",
+        background: Color | None = None,
     ) -> None:
         """Create an empty map.
 
@@ -33,14 +41,44 @@ class Tilemap:
             tilesets: The tilesets this map draws tile ids from. Their
                 `first_gid` ranges should not overlap; on an overlap, the
                 last matching tileset in this list wins.
+            path: The file it was read from, or empty for one built in code.
+            background: The colour behind the map, if its file names one.
 
         Raises:
             ValueError: If the size is not one or two positive whole numbers.
         """
+        super().__init__(path)
+        self.background = background
         self.tile_width, self.tile_height = _tile_size(tile_size)
         self.tilesets = list(tilesets) if tilesets is not None else []
         self.layers: dict[str, TileLayer] = {}
         self.object_layers: dict[str, ObjectLayer] = {}
+
+    @property
+    def native_handle(self) -> Any:
+        """The map itself: there is no backend object behind it."""
+        return self
+
+    @property
+    def bounds(self) -> Rect:
+        """The rectangle every tile layer fits in, in pixels from the map's origin.
+
+        What to give `Camera2D.set_bounds` for a map at the world's origin.
+        Empty when there is no tile layer.
+        """
+        layers = self.layers.values()
+        if not layers:
+            return Rect(0, 0, 0, 0)
+        left = min(layer.origin[0] for layer in layers)
+        top = min(layer.origin[1] for layer in layers)
+        right = max(layer.origin[0] + layer.width for layer in layers)
+        bottom = max(layer.origin[1] + layer.height for layer in layers)
+        return Rect(
+            left * self.tile_width,
+            top * self.tile_height,
+            (right - left) * self.tile_width,
+            (bottom - top) * self.tile_height,
+        )
 
     @property
     def tile_size(self) -> int:
@@ -56,6 +94,21 @@ class Tilemap:
                 f"not square; read tile_width and tile_height"
             )
         return self.tile_width
+
+    def copy(self) -> Tilemap:
+        """Return this map with tile layers of its own, to change freely.
+
+        Tilesets and objects are shared: nothing at play time changes them.
+        """
+        twin = Tilemap(
+            (self.tile_width, self.tile_height),
+            self.tilesets,
+            path=self.path,
+            background=self.background,
+        )
+        twin.layers = {name: layer.copy() for name, layer in self.layers.items()}
+        twin.object_layers = dict(self.object_layers)
+        return twin
 
     def add_layer(self, name: str, layer: TileLayer) -> None:
         """Add a layer under `name`, replacing any existing layer there."""
@@ -101,10 +154,15 @@ class Tilemap:
 
         Returns `{}` for `EMPTY_GID` (0) or a gid no tileset's range covers.
         """
+        tileset = self.tileset_for(gid)
+        return tileset.properties_for(gid) if tileset is not None else {}
+
+    def tileset_for(self, gid: int) -> Tileset | None:
+        """Return the tileset whose range covers `gid`, or None."""
         for tileset in reversed(self.tilesets):
             if tileset.contains(gid):
-                return tileset.properties_for(gid)
-        return {}
+                return tileset
+        return None
 
     def collision_rects(self, layer_name: str) -> list[Rect]:
         """Return merged collision rectangles for the named layer's solid tiles.

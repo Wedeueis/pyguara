@@ -79,7 +79,6 @@ from pyguara.kits.platformer_movement.system import PlatformerSystem
 from pyguara.physics.components import CharacterBody
 from pyguara.physics.debug_draw import ColliderDebugRenderer
 from pyguara.physics.physics_system import PhysicsSystem
-from pyguara.physics.protocols import IPhysicsEngine
 from pyguara.physics.solid_mover import SolidMover
 from pyguara.physics.solid_system import SolidSystem
 from pyguara.resources.manager import ResourceManager
@@ -391,9 +390,10 @@ class GameScene(Scene):
         self._setup_input()
 
         # Initialize physics with gravity for side-scroller
-        physics_engine = self.container.get(IPhysicsEngine)
         physics_config = self.container.get(ConfigManager).config.physics
-
+        physics_engine = self.physics_engine
+        # Not `use_physics()`: this scene steps it itself, between its solids
+        # and its character.
         self._physics_system = PhysicsSystem(
             engine=physics_engine,
             entity_manager=self.entity_manager,

@@ -27,7 +27,7 @@ from pyguara.log import get_logger
 from pyguara.persistence.manager import PersistenceManager
 from pyguara.physics.types import BodyType, ShapeType
 from pyguara.prefabs.registry import ComponentRegistry
-from pyguara.resources.types import Resource, Texture
+from pyguara.resources.types import Resource
 from pyguara.scene.base import Scene
 
 logger = get_logger(__name__)
@@ -40,8 +40,8 @@ under their own names, and a component with a genuine `path: str` field
 would otherwise be indistinguishable from a resource handle.
 """
 
-TextureResolver = Callable[[str], Texture | None]
-"""Turns a stored resource path back into a live texture, or None."""
+TextureResolver = Callable[[str], Resource | None]
+"""Turns a stored resource path back into a live resource, or None."""
 
 
 @cache
@@ -339,10 +339,10 @@ class SceneSerializer:
                 continue
 
             path = value[RESOURCE_KEY]
-            texture = (
+            resource = (
                 None if self._texture_resolver is None else self._texture_resolver(path)
             )
-            if texture is None:
+            if resource is None:
                 logger.warning(
                     f"Component '{comp_name}' references the resource "
                     f"'{path}', which could not be resolved, so the "
@@ -350,7 +350,7 @@ class SceneSerializer:
                     f"resource would fail later, in the renderer."
                 )
                 return None
-            resolved[key] = texture
+            resolved[key] = resource
 
         return resolved
 

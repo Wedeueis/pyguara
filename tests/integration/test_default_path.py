@@ -29,10 +29,12 @@ from pyguara.graphics.components.sprite import Sprite
 from pyguara.graphics.lighting.components import LightSource
 from pyguara.graphics.lighting.light_system import LightingSystem
 from pyguara.graphics.pipeline.render_system import RenderSystem
+from pyguara.graphics.protocols import TextureFactory
 from pyguara.physics.components import Collider, RigidBody
 from pyguara.physics.physics_system import PhysicsSystem
 from pyguara.physics.protocols import IPhysicsEngine
 from pyguara.physics.types import BodyType, ShapeType
+from pyguara.resources.manager import ResourceManager
 from pyguara.scene.base import Scene
 from pyguara.scene.manager import SceneManager
 
@@ -85,6 +87,11 @@ def world(request: pytest.FixtureRequest) -> Iterator[_World]:
         pygame.display.init()
         if pygame.display.get_surface() is None:
             pygame.display.set_mode((8, 8))
+        from pyguara.graphics.backends.pygame.loaders import PygameImageLoader
+        from pyguara.graphics.backends.pygame.types import PygameTextureFactory
+
+        app.container.register_instance(TextureFactory, PygameTextureFactory())  # type: ignore[type-abstract]
+        app.container.get(ResourceManager).register_loader(PygameImageLoader())
         surface = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
         backend: Any = PygameBackend(surface)
 
@@ -97,6 +104,9 @@ def world(request: pytest.FixtureRequest) -> Iterator[_World]:
     else:
         make = request.getfixturevalue("wgpu_frame")
         from pyguara.graphics.backends.wgpu import WgpuRenderer
+        from pyguara.graphics.backends.wgpu.textures import ImageTextureFactory
+
+        app.container.register_instance(TextureFactory, ImageTextureFactory())  # type: ignore[type-abstract]
 
         frame = make(WIDTH, HEIGHT)
         backend = WgpuRenderer(frame)
