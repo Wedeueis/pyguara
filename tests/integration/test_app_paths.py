@@ -69,7 +69,7 @@ def folders(tmp_path: Path) -> tuple[Path, Path]:
 
 
 def _files(root: Path) -> set[str]:
-    return {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()}
+    return {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
 
 
 linux_only = pytest.mark.skipif(sys.platform != "linux", reason="reads XDG_DATA_HOME")

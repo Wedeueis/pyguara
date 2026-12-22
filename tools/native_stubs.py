@@ -23,12 +23,22 @@ STUB = ROOT / "pyguara" / "pyguara_core_rs.pyi"
 HEADER = '''\
 """The native extension's types. Written by `tools/native_stubs.py`."""
 
-from collections.abc import Iterator, Sequence
-from typing import Any, Self
+from collections.abc import {abc}
+from typing import {typing}
 
 from pyguara.common.types import Vector2 as Vector2
 
 '''
+
+
+def header(body: str) -> str:
+    """Return the top of the stub, importing only the names `body` uses."""
+
+    def used(*names: str) -> str:
+        return ", ".join(name for name in names if re.search(rf"\b{name}\b", body))
+
+    return HEADER.format(abc=used("Iterator", "Sequence"), typing=used("Any", "Self"))
+
 
 _PLAIN = {
     "()": "None",
@@ -265,7 +275,7 @@ class Source:
             bodies[match[1]].extend(
                 self.functions_in(open_at + 1, closing(self.text, open_at), match[1])
             )
-        lines = [HEADER]
+        lines: list[str] = []
         for match in re.finditer(r"#\[pyfunction\]", self.text):
             declared = re.compile(
                 r"((?:\s*#\[[^\n]*\]\s*)*)\s*(?:pub )?(fn \w+)"
@@ -286,7 +296,8 @@ class Source:
                 lines += function.lines("    ")
             if not functions:
                 lines.append("    ...")
-        return "\n".join(lines) + "\n"
+        body = "\n".join(lines) + "\n"
+        return header(body) + body
 
     def _constants(self, rust: str) -> list[tuple[str, str]]:
         """Return the class attributes declared among its methods."""

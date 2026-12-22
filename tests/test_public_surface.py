@@ -83,6 +83,16 @@ def test_make_run_names_modules_that_exist() -> None:
         pytest.fail("no target runs a demo")
 
 
+def test_the_stub_is_what_the_rust_source_says() -> None:
+    shown = subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "native_stubs.py"), "--check"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert shown.returncode == 0, shown.stdout + shown.stderr
+
+
 def test_the_stub_names_everything_the_extension_has() -> None:
     module = native_module()
     if module is None:
