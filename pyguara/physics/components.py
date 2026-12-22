@@ -73,6 +73,12 @@ class RigidBody(BaseComponent):
         body_type: Static, Dynamic, or Kinematic.
         fixed_rotation: If True, physics won't rotate the object.
         gravity_scale: Scale factor for gravity applied to this body.
+        linear_damping: How fast it slows down by itself, as drag would. 0
+            never does; at 1 it loses about 63% of its speed in a second.
+        angular_damping: The same for its spin.
+        continuous: Never let it pass through a moving body, however fast it
+            goes. For bullets: it costs more. Nothing passes through a static
+            body, whatever this says.
     """
 
     # Dataclass fields
@@ -80,13 +86,47 @@ class RigidBody(BaseComponent):
     body_type: BodyType = BodyType.DYNAMIC
     fixed_rotation: bool = False
     gravity_scale: float = 1.0
+    linear_damping: float = 0.0
+    angular_damping: float = 0.0
+    continuous: bool = False
 
     # Internal handle (injected by system)
     _body_handle: IPhysicsBody | None = field(default=None, repr=False)
+    # What the body starts with, set before the system has made it.
+    _start_velocity: Vector2 | None = field(default=None, init=False, repr=False)
+    _start_spin: float = field(default=0.0, init=False, repr=False)
 
     def __post_init__(self) -> None:
         """Initialize base component state."""
         super().__init__()
+
+    @property
+    def velocity(self) -> Vector2:
+        """How it is moving, in pixels a second. Set it to move the body."""
+        if self._body_handle is not None:
+            return self._body_handle.velocity
+        return self._start_velocity or Vector2(0, 0)
+
+    @velocity.setter
+    def velocity(self, value: Vector2) -> None:
+        if self._body_handle is not None:
+            self._body_handle.velocity = value
+        else:
+            self._start_velocity = value
+
+    @property
+    def angular_velocity(self) -> float:
+        """How fast it is turning, in radians a second, clockwise."""
+        if self._body_handle is not None:
+            return self._body_handle.angular_velocity
+        return self._start_spin
+
+    @angular_velocity.setter
+    def angular_velocity(self, value: float) -> None:
+        if self._body_handle is not None:
+            self._body_handle.angular_velocity = value
+        else:
+            self._start_spin = value
 
     @property
     def handle(self) -> IPhysicsBody | None:

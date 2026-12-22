@@ -26,6 +26,7 @@ from pyguara.log import get_logger
 
 if TYPE_CHECKING:
     from pyguara.common.types import Color
+    from pyguara.pyguara_core_rs import NativeGpu
     from pyguara.resources.font import Font
 
 logger = get_logger(__name__)
@@ -180,18 +181,20 @@ class GpuFrame:
         """
         extension = native.require_extension("The wgpu rendering backend")
         self._extension = extension
-        self.gpu: Any = None
+        gpu: NativeGpu | None = None
         if window is not None:
             try:
-                self.gpu = extension.NativeGpu.for_window(*window, width, height, vsync)
+                gpu = extension.NativeGpu.for_window(*window, width, height, vsync)
             except (RuntimeError, ValueError) as error:
                 logger.warning(
                     f"wgpu could not draw to the {window[0]} window directly "
                     f"({error}); rendering offscreen and copying each frame "
                     f"to it instead, which is much slower."
                 )
-        if self.gpu is None:
-            self.gpu = extension.NativeGpu(width, height)
+        if gpu is None:
+            gpu = extension.NativeGpu(width, height)
+        assert gpu is not None
+        self.gpu: NativeGpu = gpu
         self.gpu.smooth_shapes = smooth_shapes
         how = "to the window" if self.gpu.has_surface else "offscreen"
         logger.info(f"wgpu renderer on {self.gpu.adapter}, drawing {how}")

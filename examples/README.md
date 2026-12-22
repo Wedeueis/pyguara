@@ -4,7 +4,7 @@ This directory contains the tutorial series, seven capstone demos, a networking 
 `lantern`, the smallest whole game here.
 
 Run them from the repository root, in the environment `uv sync --all-extras`
-makes. That install puts `pyguara` and `games` on the import path, so no
+makes. That install puts `pyguara` and `examples` on the import path, so no
 demo edits `sys.path`, and each also runs as a module:
 `uv run python -m examples.boot_process.main`.
 

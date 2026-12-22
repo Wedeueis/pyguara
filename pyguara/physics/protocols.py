@@ -112,6 +112,9 @@ class IPhysicsEngine(Protocol):
         mass: float = 1.0,
         fixed_rotation: bool = False,
         gravity_scale: float = 1.0,
+        linear_damping: float = 0.0,
+        angular_damping: float = 0.0,
+        continuous: bool = False,
     ) -> IPhysicsBody:
         """Create and register a new physics body."""
         ...
@@ -126,6 +129,9 @@ class IPhysicsEngine(Protocol):
         body_type: BodyType,
         fixed_rotation: bool,
         gravity_scale: float,
+        linear_damping: float = 0.0,
+        angular_damping: float = 0.0,
+        continuous: bool = False,
     ) -> None:
         """Change what a body is, keeping its position, velocity and joints."""
         ...

@@ -15,7 +15,7 @@ build-backend = "maturin"
 [project]
 name = "pyguara"
 version = "0.8.0"
-description = "Python game engine featuring a event and data driven archictecture."
+description = "A code-first 2D game engine: Python games on a Rust core, with GPU rendering, physics, audio, UI and multiplayer."
 readme = "README.md"
 requires-python = ">=3.12"
 authors = [
@@ -30,7 +30,7 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Python Modules",
     "License :: OSI Approved :: MIT License"
 ]
-keywords = ["game-engine", "action-rpg", "2d", "event-driven", "data-driven"]
+keywords = ["game-engine", "gamedev", "2d", "ecs", "multiplayer", "wgpu"]
 dependencies = [
     "dataclasses-json>=0.6.0",
     "click>=8.1.7",
@@ -42,6 +42,13 @@ dependencies = [
     # dependency-free, and already in this tree transitively.
     "platformdirs>=4.0.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/Wedeueis/pyguara"
+Documentation = "https://wedeueis.github.io/pyguara/"
+Repository = "https://github.com/Wedeueis/pyguara"
+Issues = "https://github.com/Wedeueis/pyguara/issues"
+Changelog = "https://github.com/Wedeueis/pyguara/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 # The software renderer (`display.backend = "pygame"`) and the pygame audio

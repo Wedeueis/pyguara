@@ -8,8 +8,8 @@ that ships inside the package.
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![License](https://img.shields.io/github/license/Wedeueis/pyguara)](LICENSE)
 
-> **Status: alpha, 0.8.0.** It runs a real game in development, and its
-> APIs still change between versions. It is not on PyPI yet.
+> **Status: alpha, 0.9.0.** It runs a real game in development, and its
+> APIs still change between versions.
 
 ## What it is
 
@@ -27,15 +27,15 @@ web, mobile or console target.
 | | |
 | --- | --- |
 | **Core** | ECS with indexed, deterministically ordered queries; components are data-only and the engine enforces it. Scenes with their own world. A fixed-step loop with interpolated rendering. An event bus and a service container |
-| **Rendering** | A GPU renderer on [wgpu](https://wgpu.rs) (DX12, Metal, Vulkan, GL): sprite batching, a render graph, 2D lighting, post-processing, sprite materials in WGSL. A software renderer on pygame-ce is kept as the reference the GPU one is tested against |
+| **Rendering** | A GPU renderer on [wgpu](https://wgpu.rs) (DX12, Metal, Vulkan, GL): sprite batching, a render graph, 2D lights that cast soft shadows, post-processing, sprite materials in WGSL. A software renderer on pygame-ce is kept as the reference the GPU one is tested against |
 | **Platform** | Window and input on winit, gamepads on gilrs, image decoding and hinted text in Rust. The wgpu path runs without pygame |
 | **Audio** | A native mixer: buses, pitch, sample-exact loop regions, streamed music with fades |
-| **Physics** | Rigid bodies, joints, triggers and queries on Rapier, in the native extension, plus a swept character mover |
-| **Gameplay** | State machines, behaviour trees, steering, flocking, A*, flow fields and navmesh. Tweens, animation state machines, coroutines. Tilemaps from Tiled and LDtk. Prefabs, save files, replays |
-| **UI** | A layout engine, a widget set, a declarative builder, themes, rich text |
+| **Physics** | Rigid bodies with box, circle, capsule and polygon shapes, joints, triggers and queries on Rapier, a world per scene, plus a swept character mover that walks slopes |
+| **Gameplay** | State machines, behaviour trees, steering, flocking, A*, flow fields and navmesh. Tweens, animation state machines, coroutines. Tilemaps from Tiled and LDtk, drawn, solid and reloaded as you edit them. Prefabs, save files, replays, localisation |
+| **UI** | Mouse, keyboard and gamepad navigation, sharp at any window size. A layout engine, a widget set, a declarative builder, themes, rich text |
 | **Kits** | Building blocks to copy and change: action combat, top-down and platformer movement, projectiles, loot, progression, procedural generation |
 | **Multiplayer** | Opt-in. An encrypted transport on a Rust thread, replication, client prediction, and hosting through Steam's relay |
-| **Tooling** | PyGuara Studio, an editor over a running game, with the same operations exposed to coding agents. `pyguara build` for a standalone executable, `pyguara dist` for Steam and itch layouts |
+| **Tooling** | PyGuara Studio, an editor over a running game, with the same operations exposed to coding agents. `pyguara build` for a standalone executable with packed assets, `pyguara dist` for Steam and itch layouts, crash reports, an Aseprite importer |
 
 **Measured, not claimed.** Every performance number, including the cases
 where native code is slower, is in
@@ -59,8 +59,9 @@ cd my-game
 python -m my_game
 ```
 
-`pyguara new` writes a package with one scene, an entry point, a
-`pyproject.toml`, an assets folder and an `AGENTS.md` for coding agents.
+`pyguara new` writes a package with one scene to walk around in, an entry
+point, a `pyproject.toml`, an assets folder and an `AGENTS.md` for coding
+agents.
 
 ### From source
 
@@ -89,64 +90,61 @@ chooses the window system on any Linux.
 ## A first scene
 
 ```python
-from dataclasses import dataclass
-
-import pyguara
-from pyguara.common.components import Transform
-from pyguara.common.types import Color, Rect, Vector2
-from pyguara.ecs.component import BaseComponent
-from pyguara.graphics.protocols import IRenderer, UIRenderer
-from pyguara.scene.base import Scene
-
-
-@dataclass(slots=True)
-class Velocity(BaseComponent):
-    """Components are data. Behaviour lives in the scene or a system."""
-
-    value: Vector2 = Vector2(0, 0)
+from pyguara import (
+    BodyType,
+    Collider,
+    Color,
+    RigidBody,
+    Scene,
+    ShapeType,
+    Transform,
+    Vector2,
+    run,
+)
 
 
 class Game(Scene):
     def on_enter(self) -> None:
-        box = self.entity_manager.create_entity()
-        box.add_component(Transform(position=Vector2(100, 300)))
-        box.add_component(Velocity(Vector2(120, 0)))
+        self.use_physics(gravity=Vector2(0, 900))
+        floor = self.entity_manager.create_entity("floor")
+        floor.add_component(Transform(position=Vector2(400, 560), rotation=0.05))
+        floor.add_component(RigidBody(body_type=BodyType.STATIC))
+        floor.add_component(Collider(dimensions=[760, 40]))
 
-    def fixed_update(self, fixed_dt: float) -> None:
-        for entity in self.entity_manager.get_entities_with(Transform, Velocity):
-            transform = entity.get_component(Transform)
-            transform.position += entity.get_component(Velocity).value * fixed_dt
+        ball = self.entity_manager.create_entity("ball")
+        ball.add_component(Transform(position=Vector2(120, 80)))
+        ball.add_component(RigidBody())
+        ball.add_component(Collider(shape_type=ShapeType.CIRCLE, dimensions=[24]))
 
-    def update(self, dt: float) -> None:
-        pass
-
-    def render(self, world_renderer: IRenderer, ui_renderer: UIRenderer) -> None:
+    def render(self, world_renderer, ui_renderer) -> None:
         world_renderer.clear(Color(20, 24, 32))
-        for entity in self.entity_manager.get_entities_with(Transform):
-            position = entity.get_component(Transform).position
-            world_renderer.draw_rect(
-                Rect(int(position.x), int(position.y), 32, 32), Color(240, 180, 60)
-            )
-
-    def on_exit(self) -> None:
-        pass
+        super().render(world_renderer, ui_renderer)  # sprites, maps and lights
+        ball = self.entity_manager.get_entity("ball").get_component(Transform)
+        world_renderer.draw_circle(ball.position, 24, Color(240, 180, 60))
+        world_renderer.draw_line(
+            Vector2(20, 520), Vector2(780, 558), Color(120, 130, 150), 4
+        )
 
 
-pyguara.run(Game)
+run(Game)
 ```
 
-Save it as a file and run it with `uv run python your_file.py`.
+Save it as a file and run it with `python your_file.py`. Give an entity a
+`Sprite` instead and nothing needs drawing by hand: it is drawn where its body
+is, turned with it, lit, and smooth at any refresh rate.
+[examples/lantern](examples/lantern/scenes.py) is a small whole game that way.
 
 ## See it run
 
-`examples/` holds seven tutorial modules, seven larger demos and a
-networking demo.
+`examples/` holds a small game, seven tutorial modules, seven larger demos and
+a networking demo.
 [examples/README.md](examples/README.md) lists them.
 
 ```bash
-uv run python examples/guara_falcao/main.py      # a platformer
-uv run python examples/vinagre_matilha/main.py   # squad tactics
-uv run python tools/studio_demo.py            # a demo with Studio attached
+make run DEMO=lantern            # a crypt, a lantern and its shadows
+make run DEMO=guara_falcao       # a platformer
+make run DEMO=correicao          # 10,000 ants
+uv run python tools/studio_demo.py   # a demo with Studio attached
 ```
 
 ## Good to know before you start
@@ -162,8 +160,8 @@ uv run python tools/studio_demo.py            # a demo with Studio attached
   hand on Windows; two players over Steam have not yet
   ([#402](https://github.com/Wedeueis/pyguara/issues/402)). macOS wheels
   build but have not been run.
-- **Not there yet:** packed asset archives, localisation, crash
-  reporting, a project scaffold, and an Aseprite importer.
+- **Not here:** skeletal animation, 3D, visual scripting, and a tile editor.
+  Maps come from Tiled or LDtk.
 
 [The roadmap](project/backlog/active/engine_completion_roadmap.md) says
 what is left and in what order.

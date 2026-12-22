@@ -19,13 +19,16 @@ Example:
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import TYPE_CHECKING
 
 from pyguara.common.random import RandomStream
 from pyguara.common.types import Color, Vector2
 from pyguara.graphics.protocols import IRenderer, ShapeBatchRenderer
 from pyguara.graphics.types import ShapeBatch, ShapeKind
 from pyguara.native import require_extension
+
+if TYPE_CHECKING:
+    from pyguara.pyguara_core_rs import NativeSparkPool
 
 
 class Sparks:
@@ -45,7 +48,9 @@ class Sparks:
         """
         self._capacity = capacity
         self._rng = rng if rng is not None else RandomStream()
-        self._native: Any = require_extension("Sparks").NativeSparkPool(capacity)
+        self._native: NativeSparkPool = require_extension("Sparks").NativeSparkPool(
+            capacity
+        )
 
     @property
     def live_count(self) -> int:

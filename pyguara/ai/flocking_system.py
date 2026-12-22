@@ -15,13 +15,16 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING
 
 from pyguara.common.components import Transform
 from pyguara.common.types import Vector2
 from pyguara.ecs.component import StrictComponent
 from pyguara.ecs.manager import EntityManager
 from pyguara.native import require_extension
+
+if TYPE_CHECKING:
+    from pyguara.pyguara_core_rs import NativeFlockingSolver
 
 # Floats per agent in the row `_pack` writes; mirrors `STRIDE` in
 # `rust/src/flocking.rs`, which rejects a length that is not a multiple.
@@ -244,7 +247,9 @@ class FlockingSystem:
         self._groups = max(1, groups)
         self._tick = 0
 
-        self._native: Any = require_extension("FlockingSystem").NativeFlockingSolver()
+        self._native: NativeFlockingSolver = require_extension(
+            "FlockingSystem"
+        ).NativeFlockingSolver()
 
     def _pack(
         self, agents: list[FlockingAgent], transforms: list[Transform]

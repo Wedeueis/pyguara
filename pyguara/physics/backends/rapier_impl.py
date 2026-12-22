@@ -9,7 +9,7 @@ A `max_force` on a joint other than a motor raises `NotImplementedError`.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pyguara.common.types import Rect, Vector2
 from pyguara.log import get_logger
@@ -23,6 +23,9 @@ from pyguara.physics.types import (
     RaycastHit,
     ShapeType,
 )
+
+if TYPE_CHECKING:
+    from pyguara.pyguara_core_rs import NativePhysicsWorld
 
 logger = get_logger(__name__)
 
@@ -147,7 +150,7 @@ class RapierEngine:
         if substeps < 1:
             raise ValueError(f"substeps must be at least 1, got {substeps}")
         self._substeps = substeps
-        self._native: Any = None
+        self._native: NativePhysicsWorld | None = None
         self._collision_system: Any | None = None
         self._bodies: dict[int | str, RapierBody] = {}
         # Native owner slot <-> entity id. A slot, not the id itself,
@@ -285,6 +288,9 @@ class RapierEngine:
         mass: float = 1.0,
         fixed_rotation: bool = False,
         gravity_scale: float = 1.0,
+        linear_damping: float = 0.0,
+        angular_damping: float = 0.0,
+        continuous: bool = False,
     ) -> IPhysicsBody:
         """Create and register a new physics body.
 
@@ -310,6 +316,16 @@ class RapierEngine:
         self._bodies[entity_id] = body
         self._owners[slot] = entity_id
         self._slots[entity_id] = slot
+        if linear_damping or angular_damping or continuous:
+            self.configure_body(
+                body,
+                body_type,
+                fixed_rotation,
+                gravity_scale,
+                linear_damping,
+                angular_damping,
+                continuous,
+            )
         return body
 
     def destroy_body(self, body: IPhysicsBody) -> None:
@@ -355,10 +371,19 @@ class RapierEngine:
         body_type: BodyType,
         fixed_rotation: bool,
         gravity_scale: float,
+        linear_damping: float = 0.0,
+        angular_damping: float = 0.0,
+        continuous: bool = False,
     ) -> None:
         """Change what a body is, keeping its position, velocity and joints."""
         self._world().configure_body(
-            self._own(body)._handle, _KINDS[body_type], fixed_rotation, gravity_scale
+            self._own(body)._handle,
+            _KINDS[body_type],
+            fixed_rotation,
+            gravity_scale,
+            linear_damping,
+            angular_damping,
+            continuous,
         )
 
     def clear_shapes(self, body: IPhysicsBody, mass: float) -> None:

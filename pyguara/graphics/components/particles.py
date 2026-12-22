@@ -9,7 +9,7 @@ on the engine's seeded stream.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING
 
 from pyguara.common.random import RandomStream
 from pyguara.common.types import Vector2
@@ -20,6 +20,9 @@ from pyguara.graphics.protocols import IRenderer
 from pyguara.graphics.types import RenderBatch
 from pyguara.native import require_extension
 from pyguara.resources.types import Texture
+
+if TYPE_CHECKING:
+    from pyguara.pyguara_core_rs import NativeParticlePool
 
 
 class ParticleSystem:
@@ -51,9 +54,9 @@ class ParticleSystem:
         self.additive = additive
         self._capacity = capacity
         self._rng = rng if rng is not None else RandomStream()
-        self._native: Any = require_extension("ParticleSystem").NativeParticlePool(
-            capacity
-        )
+        self._native: NativeParticlePool = require_extension(
+            "ParticleSystem"
+        ).NativeParticlePool(capacity)
         # Textures cannot live in a float column, so the native pool holds
         # an index into this list and the mapping stays here.
         self._textures: list[Texture] = []

@@ -1,6 +1,6 @@
 """`pyguara new`: a project that runs.
 
-Writes a package with one scene, an entry point built on `pyguara.run()`,
+Writes a package with one scene to move around in, an entry point built on `pyguara.run()`,
 a `pyproject.toml`, an assets folder and the agent instruction files.
 """
 
@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 import click
+from PIL import Image, ImageDraw
 
 import pyguara
 from pyguara.cli.studio import instructions_command
@@ -43,12 +44,11 @@ _MAIN = '''\
 """The entry point: `python -m {package}`."""
 
 import pyguara
-from pyguara.config.types import GameConfig
 
 from {package}.scenes import MainScene
 
 
-def configure(config: GameConfig) -> None:
+def configure(config: pyguara.GameConfig) -> None:
     """Name the window and size it, before it is created."""
     config.display.title = "{title}"
     config.display.screen_width = 1280
@@ -69,61 +69,60 @@ if __name__ == "__main__":
 _SCENES = '''\
 """The game's scenes."""
 
-from dataclasses import dataclass
+from pathlib import Path
 
-from pyguara.common.components import Transform
-from pyguara.common.types import Color, Rect, Vector2
-from pyguara.ecs.component import BaseComponent
-from pyguara.graphics.protocols import IRenderer, UIRenderer
-from pyguara.scene.base import Scene
+from pyguara import (
+    ActionType,
+    Collider,
+    InputDevice,
+    RigidBody,
+    Scene,
+    Sprite,
+    Transform,
+    Vector2,
+    keys,
+)
 
-BACKGROUND = Color(20, 24, 32)
-BOX = Color(240, 180, 60)
-BOX_SIZE = 32
-BOX_SPEED = 240.0
-TRACK_LENGTH = 1280.0
+ASSETS = Path(__file__).resolve().parent.parent / "assets"
 
-
-@dataclass(slots=True)
-class Velocity(BaseComponent):
-    """Pixels per second. Components are data; the scene moves them."""
-
-    value: Vector2 = Vector2(0, 0)
+SPEED = 260.0
+MOVES = {{
+    "left": (keys.A, keys.LEFT),
+    "right": (keys.D, keys.RIGHT),
+    "up": (keys.W, keys.UP),
+    "down": (keys.S, keys.DOWN),
+}}
 
 
 class MainScene(Scene):
-    """One box crossing the window, to show the loop is running."""
+    """A hero to move with WASD or the arrow keys, and a crate to push."""
 
     def on_enter(self) -> None:
-        """Create the box."""
-        box = self.entity_manager.create_entity()
-        box.add_component(Transform(position=Vector2(0, 344)))
-        box.add_component(Velocity(Vector2(BOX_SPEED, 0)))
+        """Bind the keys and create what is in the scene."""
+        # Seen from above, so nothing falls.
+        self.use_physics(gravity=Vector2(0, 0))
+        for action, codes in MOVES.items():
+            self.input_manager.register_action(action, ActionType.HOLD)
+            for code in codes:
+                self.input_manager.bind_input(InputDevice.KEYBOARD, code, action)
+
+        self._create("hero", Vector2(520, 360), damping=0.0)
+        self._create("crate", Vector2(720, 360), damping=6.0)
+
+    def _create(self, name: str, position: Vector2, damping: float) -> None:
+        """Create a body that looks like the picture of the same name."""
+        entity = self.entity_manager.create_entity(name)
+        entity.add_component(Transform(position=position))
+        entity.add_component(Sprite(texture=self.load(str(ASSETS / f"{{name}}.png"))))
+        entity.add_component(RigidBody(linear_damping=damping, fixed_rotation=True))
+        entity.add_component(Collider(dimensions=[48, 48]))
 
     def fixed_update(self, fixed_dt: float) -> None:
-        """Move everything that has a velocity, at the fixed rate."""
-        for entity in self.entity_manager.get_entities_with(Transform, Velocity):
-            transform = entity.get_component(Transform)
-            position = transform.position + (
-                entity.get_component(Velocity).value * fixed_dt
-            )
-            transform.position = Vector2(position.x % TRACK_LENGTH, position.y)
-            self.entity_manager.notify_component_changed(entity.id, Transform)
-
-    def update(self, dt: float) -> None:
-        """Nothing runs at the display rate yet."""
-
-    def render(self, world_renderer: IRenderer, ui_renderer: UIRenderer) -> None:
-        """Draw every entity as a box."""
-        world_renderer.clear(BACKGROUND)
-        for entity in self.entity_manager.get_entities_with(Transform):
-            position = entity.get_component(Transform).position
-            world_renderer.draw_rect(
-                Rect(int(position.x), int(position.y), BOX_SIZE, BOX_SIZE), BOX
-            )
-
-    def on_exit(self) -> None:
-        """Nothing to release."""
+        """Move the hero the way the keys point."""
+        hero = self.entity_manager.get_entity("hero")
+        if hero is not None:
+            body = hero.get_component(RigidBody)
+            body.velocity = SPEED * self.input_manager.get_vector(*MOVES)
 '''
 
 _README = """\
@@ -137,7 +136,7 @@ python -m {package}
 
 - `{package}/__main__.py` is the entry point: the window's title and size,
   and the first scene.
-- `{package}/scenes.py` holds the scenes.
+- `{package}/scenes.py` holds the scenes. Move with WASD or the arrow keys.
 - `assets/` is for textures, sounds, fonts and data.
 - `AGENTS.md` tells a coding agent how the engine is used. Regenerate it
   with `pyguara studio instructions` after the project changes.
@@ -152,6 +151,8 @@ build/
 logs/
 saves/
 """
+
+_PICTURES = {"hero": (240, 180, 60), "crate": (150, 104, 70)}
 
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
 
@@ -216,7 +217,6 @@ def scaffold(directory: Path, name: str) -> list[Path]:
         "pyproject.toml": _PYPROJECT,
         "README.md": _README,
         ".gitignore": _GITIGNORE,
-        "assets/.gitkeep": "",
         f"{package}/__init__.py": _INIT,
         f"{package}/__main__.py": _MAIN,
         f"{package}/scenes.py": _SCENES,
@@ -228,7 +228,20 @@ def scaffold(directory: Path, name: str) -> list[Path]:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(template.format(**values), encoding="utf-8")
         written.append(path)
+    for picture, color in _PICTURES.items():
+        path = directory / "assets" / f"{picture}.png"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _picture(color).save(path)
+        written.append(path)
     return written
+
+
+def _picture(color: tuple[int, int, int]) -> Image.Image:
+    """Draw a square of a colour, with a darker rim, to start from."""
+    image = Image.new("RGB", (48, 48), color)
+    rim = tuple(channel * 5 // 8 for channel in color)
+    ImageDraw.Draw(image).rectangle((0, 0, 47, 47), outline=rim, width=4)
+    return image
 
 
 @click.command("new")

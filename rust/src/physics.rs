@@ -633,7 +633,21 @@ impl NativePhysicsWorld {
     ///     kind: 0 static, 1 kinematic, 2 dynamic.
     ///     fixed_rotation: Never let it turn.
     ///     gravity_scale: Multiplier on world gravity.
-    fn configure_body(&mut self, handle: u64, kind: u8, fixed_rotation: bool, gravity_scale: f64) -> PyResult<()> {
+    ///     linear_damping: How fast it stops moving by itself.
+    ///     angular_damping: How fast it stops turning by itself.
+    ///     continuous: Never let it pass through a moving body within a step.
+    ///         Static ones are always swept for.
+    #[allow(clippy::too_many_arguments)]
+    fn configure_body(
+        &mut self,
+        handle: u64,
+        kind: u8,
+        fixed_rotation: bool,
+        gravity_scale: f64,
+        linear_damping: f64,
+        angular_damping: f64,
+        continuous: bool,
+    ) -> PyResult<()> {
         let kind = match kind {
             0 => RigidBodyType::Fixed,
             1 => RigidBodyType::KinematicVelocityBased,
@@ -644,6 +658,9 @@ impl NativePhysicsWorld {
         body.set_body_type(kind, true);
         body.lock_rotations(fixed_rotation, true);
         body.set_gravity_scale(gravity_scale, true);
+        body.set_linear_damping(linear_damping);
+        body.set_angular_damping(angular_damping);
+        body.enable_ccd(continuous);
         self.stale = true;
         Ok(())
     }

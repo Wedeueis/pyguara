@@ -23,7 +23,7 @@ import math
 from collections.abc import Iterable, Sequence
 from dataclasses import astuple, dataclass, field
 from functools import partial
-from typing import Any
+from typing import TYPE_CHECKING
 
 from pyguara.ai.flocking_system import FlockingAgent
 from pyguara.common.components import Transform
@@ -44,6 +44,9 @@ from pyguara.graphics.pipeline.viewport import Viewport
 from pyguara.graphics.types import RenderBatch
 from pyguara.native import require_extension
 from pyguara.resources.types import Texture
+
+if TYPE_CHECKING:
+    from pyguara.pyguara_core_rs import NativeSwarm
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,7 +163,9 @@ class Swarm:
                 `threads` is below 1.
             RuntimeError: If the native extension cannot be imported.
         """
-        self._native: Any = require_extension("Swarm").NativeSwarm(cell_size, threads)
+        self._native: NativeSwarm = require_extension("Swarm").NativeSwarm(
+            cell_size, threads
+        )
         self._kinds: list[SwarmKind] = []
         self._looks: dict[int, SwarmLook] = {}
 

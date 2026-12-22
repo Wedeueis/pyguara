@@ -20,7 +20,7 @@ import zlib
 from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pyguara.ecs.component import StrictComponent
 from pyguara.ecs.entity import Entity
@@ -29,6 +29,9 @@ from pyguara.log import get_logger
 from pyguara.native import require_extension
 from pyguara.net.schema import ComponentSchema, EventLayout, ReplicationSchema
 from pyguara.net.transport import Channel
+
+if TYPE_CHECKING:
+    from pyguara.pyguara_core_rs import NativeInterpolator
 
 logger = get_logger(__name__)
 
@@ -548,9 +551,9 @@ class ReplicationClient:
             else None
             for component in schema.components
         ]
-        self._native = require_extension("ReplicationClient").NativeInterpolator(
-            specs, writers, _HISTORY
-        )
+        self._native: NativeInterpolator = require_extension(
+            "ReplicationClient"
+        ).NativeInterpolator(specs, writers, _HISTORY)
         self._handles = itertools.count(1)
         self._by_handle: dict[int, _Remote] = {}
         self.malformed = 0

@@ -27,7 +27,7 @@ pre-commit-install: ## Install git hooks
 DEMO ?= guara_falcao
 
 run:  ## Run a demo: make run DEMO=guara_falcao
-	uv run python -m games.$(DEMO).main
+	uv run python -m examples.$(DEMO).main
 
 version:  ## Show current version
 	uv run python -c "from pyguara import __version__; print(__version__)"
@@ -70,17 +70,18 @@ coverage-check:  ## Fail if coverage is below 60%
 
 # --- Code Quality ---
 lint:  ## Check code style and docstring content
-	uv run ruff check pyguara tests
+	uv run ruff check .
 	uv run python tools/check_docstrings.py
+	uv run python tools/native_stubs.py --check
 
 lint-rust:  ## Check that every unsafe block in the Rust crate says why it is sound
 	cargo clippy --release --all-features -- -A clippy::all -D clippy::undocumented_unsafe_blocks
 
 format:  ## Format code
-	uv run ruff format pyguara tests
+	uv run ruff format .
 
 format-check:  ## Verify formatting (for CI)
-	uv run ruff format --check pyguara tests
+	uv run ruff format --check .
 
 type-check:  ## Run static type analysis
 	uv run mypy pyguara

@@ -728,6 +728,7 @@ class WgpuDevice(GraphicsDevice):
             # the top.
             x, y, width, height = viewport
             viewport = (x, self._target_height(output) - y - height, width, height)
+        red, green, blue, alpha = (0, 0, 0, 0) if clear is None else _rgba(clear)
         self._gpu.fullscreen(
             self._effect(shader),
             target,
@@ -735,7 +736,9 @@ class WgpuDevice(GraphicsDevice):
             shader.pack(uniforms),
             _BLEND_CODE[blend],
             viewport,
-            None if clear is None else tuple(c / 255 for c in _rgba(clear)),
+            None
+            if clear is None
+            else (red / 255, green / 255, blue / 255, alpha / 255),
         )
         self._gpu.set_target(target)
 

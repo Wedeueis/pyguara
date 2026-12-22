@@ -24,7 +24,7 @@
 > 25x for the same module depending only on where the boundary was
 > drawn. Read this for the measurements; read 0004 for the rule.
 
-- **Status:** proposed — the decision in "Recommendation" is the one being asked for
+- **Status:** superseded by [ADR 0011](0011-one-rust-engine-python-interface.md); the measurements stand
 - **Date:** 2026-10-16
 - **Context:** `project/backlog/archive_202611/rust_core.md` (RFC-0003), [issue #305](https://github.com/Wedeueis/pyguara/issues/305)
 

@@ -18,7 +18,7 @@ import sys
 import threading
 from collections.abc import Iterable, Mapping
 from types import FrameType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pyguara import native
 from pyguara.common.types import Color
@@ -35,6 +35,9 @@ from pyguara.events.lifecycle import QuitEvent
 from pyguara.events.window import WindowFocusEvent, WindowResizeEvent
 from pyguara.graphics.backends.wgpu.frame import GpuFrame
 from pyguara.log import get_logger
+
+if TYPE_CHECKING:
+    from pyguara.pyguara_core_rs import NativeWindow
 
 logger = get_logger(__name__)
 
@@ -138,7 +141,7 @@ class WgpuWindow:
     def __init__(self) -> None:
         """Initialise with no window and no device."""
         self.frame: GpuFrame | None = None
-        self._window: Any = None
+        self._window: NativeWindow | None = None
         self._default_color = Color(0, 0, 0)
         self._is_open = False
         self._posted: list[object] = []

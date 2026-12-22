@@ -41,17 +41,17 @@ Before diving into individual systems, it's crucial to understand the three core
     | Rendering and window | **wgpu** and winit, in the Rust extension. Needs a GPU | **pygame**, a software renderer (`display.backend: pygame`). No lighting or post-processing |
     | Input | `NativeInputBackend` (winit, gamepads on gilrs) with wgpu | `PygameInputBackend` with pygame |
     | Audio | The native mixer | pygame's mixer (`PYGUARA_AUDIO_BACKEND=pygame`) |
-    | Physics | pymunk (`PymunkEngine`) | none |
+    | Physics | Rapier (`RapierEngine`), in the Rust extension | none |
 
     On a machine with no usable GPU the default renderer stops at startup with `NoGraphicsAdapterError`. It does not switch to the software renderer by itself, because the two look different; a game that accepts that sets `display.software_fallback`.
-*   **Design Pattern (Strategy/Bridge):** The `PhysicsSystem` does not know about pymunk; it knows `IPhysicsEngine`. The same game code runs on either renderer.
+*   **Design Pattern (Strategy/Bridge):** The `PhysicsSystem` does not know about Rapier; it knows `IPhysicsEngine`. The same game code runs on either renderer.
 *   **How to Use:** Code against the protocol or the manager (`IRenderer`, `AudioManager`, `InputManager`), resolved from the container. Never import a backend, and never `import pygame` in game code.
 
 ### 1.3. Event-Driven Communication
 
 *   **Architecture:** The engine uses a global `EventDispatcher` (`pyguara/events/dispatcher.py`) to allow systems to communicate without direct references to each other.
 *   **Design Pattern (Observer/Pub-Sub):** One system "dispatches" an event, and other systems can "subscribe" to that type of event.
-*   **How to Use:** When a significant event occurs, dispatch an event instead of calling another system directly. For example, the `CollisionSystem` dispatches an `OnCollisionBegin` event; it does not know what a "Player" or "ScoreSystem" is. The `ScoreSystem` can then subscribe to `OnCollisionBegin` and update the score if needed.
+*   **How to Use:** When a significant event occurs, dispatch an event instead of calling another system directly. For example, physics dispatches an `OnCollisionBegin` event; it does not know what a "Player" or "ScoreSystem" is. The `ScoreSystem` can then subscribe to `OnCollisionBegin` and update the score if needed.
 
     ```python
     # In your system/scene that needs to react to events
@@ -110,10 +110,9 @@ Before diving into individual systems, it's crucial to understand the three core
                 transform = entity.get_component(Transform)
                 player_input = entity.get_component(PlayerInput)
 
-                # ... apply movement logic, then tell the engine the
-                # component changed, or anything mirroring it keeps the
-                # old value:
-                self.entity_manager.notify_component_changed(entity.id, Transform)
+                # ... apply movement logic. Setting a new
+                # `transform.position` is enough: whatever follows a
+                # Transform sees it.
     ```
 
     Register it on the scene, which owns its own `SystemManager`:
@@ -146,23 +145,18 @@ Before diving into individual systems, it's crucial to understand the three core
     *   Sprite batching: one draw call per batch on wgpu.
     *   Camera and viewport support.
     *   Primitive drawing (rects, circles, lines, polygons).
-    *   On wgpu only: 2D lighting, post-processing (bloom, vignette and others) and sprite materials in WGSL. On pygame the same calls are accepted and the scene renders fully lit with no effects.
+    *   On wgpu only: 2D lighting with shadows, post-processing (bloom, vignette and others) and sprite materials in WGSL. On pygame the same calls are accepted and the scene renders fully lit with no effects.
 *   **How to Use:**
     1.  Create an entity with a `Transform` and a `Sprite`. The `Sprite` holds the texture, layer and other render data.
     2.  The scene's default `render()` submits every visible `Sprite` each frame. Override `render()` only to add manual draws, and call `super().render(...)` first.
 
     ```python
-    from pyguara.common.components import Transform
-    from pyguara.graphics.components import Sprite
-    from pyguara.resources.manager import ResourceManager
-    from pyguara.resources.types import Texture
+    from pyguara import Sprite, Transform, Vector2
 
     # In a scene's on_enter method
-    resources = self.container.get(ResourceManager)
-    texture = resources.load("sprites/my_sprite.png", Texture)
     my_entity = self.entity_manager.create_entity()
     my_entity.add_component(Transform(position=Vector2(50, 50)))
-    my_entity.add_component(Sprite(texture=texture, layer=10))
+    my_entity.add_component(Sprite(texture=self.load("sprites/my_sprite.png")))
     ```
 
     See `docs/graphics/rendering.md` for lighting, materials and the render graph.
@@ -172,43 +166,34 @@ Before diving into individual systems, it's crucial to understand the three core
 ## 4. Physics System
 
 *   **Location:** `pyguara/physics/`
-*   **Architecture:** A backend-agnostic, three-part system.
-    *   **Backend (`PymunkEngine`)**: Implements the `IPhysicsEngine` protocol using the Pymunk library. It does the heavy lifting.
-    *   **PhysicsSystem**: The ECS system that synchronizes data between the game world (`Transform` components) and the physics world (`Pymunk.Body`).
-    *   **CollisionSystem**: Receives callbacks from the backend and dispatches high-level `OnCollisionBegin`, `OnTriggerEnter`, etc., events.
+*   **Architecture:** A backend-agnostic system.
+    *   **Backend (`RapierEngine`)**: Implements the `IPhysicsEngine` protocol on Rapier, in the Rust extension.
+    *   **PhysicsSystem**: Keeps `Transform` components and the simulated bodies in step, both ways. Each scene that calls `use_physics()` has its own, with its own world.
+    *   **Events**: `OnCollisionBegin`, `OnTriggerEnter` and the like are dispatched as the simulation reports them.
 *   **Features:**
-    *   Static, Kinematic, and Dynamic rigid bodies, with per-body sleeping.
-    *   Circle and Box colliders; one-way (pass-through) platforms.
-    *   Physics materials (friction, restitution).
-    *   Triggers (non-solid colliders).
-    *   A rich set of joints (Pin, Spring, Slider).
-    *   Spatial queries: `raycast` / `raycast_all`, `point_query`,
-        `overlap_box` / `overlap_box_all`, `overlap_circle`, `region_query`.
-    *   `CharacterMover` / `CharacterBody` for kinematic character control
-        (see `docs/physics/character-movement.md`).
+    *   Static, kinematic and dynamic rigid bodies, with damping, gravity scale and per-body sleeping.
+    *   Box, circle, capsule, segment and convex polygon shapes, several on one body with `ExtraColliders`; one-way platforms.
+    *   Physics materials (friction, restitution), layers and groups.
+    *   Triggers, and `TriggerVolume`, which also sees characters that have no body.
+    *   Joints (pin, spring, slider and more).
+    *   Spatial queries: rays, points, boxes, circles and regions.
+    *   `CharacterMover` for kinematic characters, slopes and steps included (see `docs/physics/character-movement.md`).
 *   **How to Use:**
-    1.  Add a `RigidBody` component to an entity to give it physics properties.
-    2.  Add a `Collider` component to give it a physical shape.
-    3.  The `PhysicsSystem` will automatically create the body in the Pymunk world.
-    4.  For dynamic bodies, the `PhysicsSystem` will update the entity's `Transform` component each frame based on the simulation.
-    5.  For a player or NPC, prefer `CharacterBody` driven by `CharacterMover`
-        instead of a dynamic `RigidBody` — it gives responsive, non-bouncy
-        movement with ground/wall probes. See
-        `docs/physics/character-movement.md`.
-
-    `PhysicsSystem` is not registered by `bootstrap.py`; a scene creates it
-    and calls `PhysicsSystem.update()` (or routes it through the
-    `SystemManager`) itself.
+    1.  Call `self.use_physics()` in the scene's `on_enter()`.
+    2.  Give an entity a `Transform`, a `RigidBody` and a `Collider`. Angles are radians, clockwise on screen.
+    3.  Set `body.velocity` to move it. The `Transform` follows the simulation, and a new `transform.position` moves the body.
+    4.  After changing any other field of a `RigidBody` or `Collider` that is in use, call `entity_manager.notify_component_changed()`.
+    5.  For a player or an NPC, prefer a `CharacterMover` to a dynamic body: it is responsive, does not bounce, and knows what ground is.
 
     ```python
-    from pyguara.physics.components import RigidBody, Collider
-    from pyguara.physics.types import BodyType, ShapeType
+    from pyguara import Collider, RigidBody, Transform, Vector2
 
-    # Create a dynamic, falling box
+    # In a scene's on_enter method: a falling box
+    self.use_physics(gravity=Vector2(0, 900))
     box = self.entity_manager.create_entity()
-    box.add_component(Transform())
-    box.add_component(RigidBody(body_type=BodyType.DYNAMIC))
-    box.add_component(Collider(shape_type=ShapeType.BOX, dimensions=[32, 32]))
+    box.add_component(Transform(position=Vector2(200, 0)))
+    box.add_component(RigidBody())
+    box.add_component(Collider(dimensions=[32, 32]))
     ```
 
 ---
@@ -228,7 +213,7 @@ Before diving into individual systems, it's crucial to understand the three core
     *   Declarative, responsive layout system that avoids manual pixel positioning.
     *   Centralized styling and theming.
 *   **How to Use:**
-    1.  Get the `UIManager` from the DI container.
+    1.  In a scene, use `self.ui_manager`.
     2.  Instantiate UI components, setting their text, size, etc.
     3.  Define layout rules using `LayoutConstraints`.
     4.  Assign callbacks to interaction events like `on_click`.
@@ -243,13 +228,11 @@ Before diving into individual systems, it's crucial to understand the three core
         print("Button clicked!")
 
     # In a scene's on_enter method
-    ui_manager = self.container.get(UIManager)
-
     my_button = Button(text="Click Me", position=Vector2(0,0)) # Position is controlled by layout
     my_button.constraints = create_centered_constraints(width_percent=0.2, height_percent=0.1)
     my_button.on_click = on_my_button_click
 
-    ui_manager.add_element(my_button)
+    self.ui_manager.add_element(my_button)
     ```
 
 ---
@@ -267,7 +250,8 @@ Before diving into individual systems, it's crucial to understand the three core
         an entity's `SteeringAgent` each frame; `behavior` is a
         `SteeringBehaviorType` (`SEEK`, `ARRIVE`, `FLEE`, `WANDER`, `PURSUIT`,
         `EVADE`). `PURSUIT`/`EVADE` lead a moving target, so keep
-        `SteeringAgent.target_velocity` up to date alongside `target`.
+        `SteeringAgent.target_velocity` up to date alongside `target`. For
+        groups and crowds, see `docs/guides/moving-many.md`.
     *   **Pathfinding:** A generic A* solver (`AStarPathfinder`) over any
         `Graph`, a concrete `GridGraph` with heuristics and path smoothing, and
         a polygon `NavMesh` (`NavMeshPathfinder` returns polygon-center
@@ -326,9 +310,9 @@ The following systems provide critical infrastructure for the rest of the engine
 
 *   **Animation (`pyguara/animation`):** A tweening engine for animating any numeric property over time with easing functions (`TweenManager`, `Tween`), plus sprite animation clips and animation state machines.
 *   **Audio (`pyguara/audio`):** A native mixer with buses, pitch, sample-exact loop regions and streamed music with fades. Use `AudioManager` from the container, or an `AudioSource` component on an entity.
-*   **Input (`pyguara/input`):** A robust action-based input mapping system. Use the `InputManager` to `register_action` (e.g., "jump") and `bind_input` (e.g., spacebar to "jump"). Game code should listen for `OnActionEvent` and check the `action_name`, not for raw key presses.
-*   **Persistence (`pyguara/persistence`):** A complete save/load system. Use the `PersistenceManager`'s `save_data` and `load_data` methods. It automatically handles serialization, data integrity checksums, and versioning.
-*   **Resources (`pyguara/resources`):** A professional-grade asset management pipeline. Use the `ResourceManager` to `load` assets. It handles caching, type-safe loading, and automatic memory management via reference counting. The `index_directory` feature allows loading by simple name (e.g., `"player_idle"`).
+*   **Input (`pyguara/input`):** A robust action-based input mapping system. Use the `InputManager` to `register_action` (e.g., "jump") and `bind_input` (e.g., spacebar to "jump"). Game code listens for `OnActionEvent` and checks the `action_name`, or reads `input_manager.get_vector(...)` each tick for movement, and does not look at raw key presses. A press the UI used never reaches the game.
+*   **Persistence (`pyguara/persistence`):** A complete save/load system. `PersistenceManager.save_data` writes, and `load` returns the data with a status that tells a missing save from a damaged or a newer one. It handles serialization, checksums, backups and migrations. Give the game an `app_name` and its files go in the player's data folder.
+*   **Resources (`pyguara/resources`):** A professional-grade asset management pipeline. In a scene, `self.load(path)` gives a texture, or another kind of asset, and frees it when the scene ends. The `ResourceManager` behind it handles caching, type-safe loading and reference counting. The `index_directory` feature allows loading by simple name (e.g., `"player_idle"`).
 *   **Scripting (`pyguara/scripting`):** A coroutine system for writing sequential, time-based logic without complex state machines. Write a generator function and use `yield` with helpers like `wait_for_seconds()` and `wait_until()`. Start it with `CoroutineManager.start_coroutine()`.
 *   **Developer overlay (`pyguara/tools`):** An in-game *diagnostic* overlay drawn on the engine's own `UIRenderer`, so it runs on every backend. Press **F12** to toggle it, then **F1** frame timing, **F3** the event stream, **F4** collision wireframes, **F8** the help table. It reports; it does not author — selecting entities, editing components, dragging transform handles, editing the config and browsing resources used to live here and are now PyGuara Studio's, which has an undo stack and an audit journal to put them on. Studio needs the wgpu backend, so **on the Pygame backend this overlay is all there is**; `docs/systems/editor.md` has the whole trade, and #330 records the two capabilities Studio has not rebuilt yet.
 *   **Config (`pyguara/config`):** A centralized manager for `config/game_config.json`. It provides type-safe access to settings via the `GameConfig` dataclass, validates data on load, and fires events on changes.
@@ -338,7 +322,7 @@ The following systems provide critical infrastructure for the rest of the engine
 *   **Tools infrastructure (`pyguara/tools`):** The `ToolManager` handles visibility, input routing, and keyboard shortcuts for every registered `Tool`. `SandboxApplication` registers the overlay above; a game can register its own `Tool` subclasses too.
 
 *   **Prefabs (`pyguara/prefabs`):** Data-driven entity templates with inheritance and children. Every scene has a `prefab_factory`.
-*   **Tilemaps (`pyguara/tilemap`):** Loaders for Tiled (`.tmx`) and LDtk, with collision rectangles merged from solid tiles.
+*   **Tilemaps (`pyguara/tilemap`):** Loaders for Tiled (`.tmx`) and LDtk. `TilemapView` draws a map, `TileCollision` makes it solid and `LightOccluder` gives it shadows; saving the file in the editor updates the running game.
 *   **Replay (`pyguara/replay`):** Deterministic input recording and playback.
 *   **Kits (`pyguara/kits`):** Opt-in gameplay building blocks: action combat, top-down and platformer movement, projectiles, loot, progression, procedural generation. Nothing in the core imports a kit.
 *   **Networking (`pyguara/net`):** Opt-in multiplayer: an encrypted transport, replication, client prediction and Steam relay hosting. A single-player game imports none of it. See `docs/systems/networking.md`.

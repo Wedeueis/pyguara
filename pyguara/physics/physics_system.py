@@ -166,6 +166,9 @@ class PhysicsSystem:
                     body.body_type,
                     body.fixed_rotation,
                     body.gravity_scale,
+                    body.linear_damping,
+                    body.angular_damping,
+                    body.continuous,
                 )
                 mirror.body_type = body.body_type
                 # Its mass is applied along with its shapes.
@@ -247,8 +250,15 @@ class PhysicsSystem:
             rb.mass,
             fixed_rotation=rb.fixed_rotation,
             gravity_scale=rb.gravity_scale,
+            linear_damping=rb.linear_damping,
+            angular_damping=rb.angular_damping,
+            continuous=rb.continuous,
         )
         body_handle.rotation = transform.world_rotation
+        if rb._start_velocity is not None:
+            body_handle.velocity = rb._start_velocity
+        if rb._start_spin:
+            body_handle.angular_velocity = rb._start_spin
         rb._body_handle = body_handle
         self._mirrors[entity.id] = _Mirror(rb, transform)
         self._add_shapes(entity, body_handle)
