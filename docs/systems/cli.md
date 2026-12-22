@@ -350,7 +350,8 @@ time `AtlasRegion.trimmed` says whether a region was cut, and
 `AtlasRegion.center_offset` is what to add to a centred draw position so
 the region lands where the whole image would have. Off by default, because
 trimming changes each region's size, and code that draws a region at its
-rect's size would draw it smaller.
+rect's size would draw it smaller. A `Sprite` showing `Atlas.image(name)` does
+all of this itself.
 
 ### Pivots, nine-slices and spritesheets
 

@@ -19,6 +19,7 @@ from pyguara.config.types import (
 from pyguara.crash import crash_reporter_installed, install_crash_reporter
 from pyguara.di.container import DIContainer
 from pyguara.events.dispatcher import EventDispatcher
+from pyguara.graphics.atlas import Atlas
 from pyguara.graphics.pipeline.framebuffer import FramebufferManager
 from pyguara.graphics.pipeline.graph import RenderGraph
 from pyguara.graphics.protocols import IRenderer, TextureFactory, UIRenderer
@@ -34,6 +35,7 @@ from pyguara.physics.engines import create_physics_engine
 from pyguara.physics.protocols import IPhysicsEngine
 from pyguara.prefabs.loader import PrefabCache, PrefabLoader
 from pyguara.prefabs.registry import ComponentRegistry, get_component_registry
+from pyguara.resources.exceptions import ResourceError
 from pyguara.resources.font import FontLoader
 from pyguara.resources.loader import IResourceLoader
 from pyguara.resources.loaders.blob_loader import BlobLoader, TextLoader
@@ -735,9 +737,19 @@ def _setup_container(
             the component; raising here would take the whole scene down
             over one stale reference.
         """
+        file, _, name = path.partition("#")
+        atlas = dict(res_manager.iter_cached()).get(file)
         try:
+            if isinstance(atlas, Atlas):
+                return atlas.image(name)
             return res_manager.load(path, Resource)  # type: ignore[type-abstract]
-        except (ValueError, TypeError, FileNotFoundError) as exc:
+        except (
+            ResourceError,
+            FileNotFoundError,
+            KeyError,
+            ValueError,
+            TypeError,
+        ) as exc:
             logger.warning(f"Scene references '{path}', which failed: {exc}")
             return None
 

@@ -23,6 +23,7 @@ class Sprite(BaseComponent):
     sprite's own place in the world.
 
     Attributes:
+        texture: The image; `Atlas.image` gives one of an atlas's.
         anchor: The point of the image that sits on that place, and that it
             turns about: `(0.5, 0.5)` is the centre, as for a collider,
             `(0.5, 1)` the feet, `(0, 0)` the top-left corner.
