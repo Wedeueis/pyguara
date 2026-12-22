@@ -11,6 +11,7 @@ from pyguara.ai.steering_system import SteeringSystem
 from pyguara.animation.tweener import TweenSystem
 from pyguara.audio.audio_source_system import AudioSourceSystem
 from pyguara.audio.audio_system import IAudioSystem
+from pyguara.columnar.view import TableView, submit_table
 from pyguara.common.components import Transform, render_pose, set_parent
 from pyguara.common.types import Vector2
 from pyguara.di.container import DIContainer, DIScope  # Import Container
@@ -656,8 +657,8 @@ class Scene:
     def render(self, world_renderer: IRenderer, ui_renderer: UIRenderer) -> None:
         """Frame render logic.
 
-        The default submits every `TilemapView` and every visible `Sprite`,
-        flushes, and then calls `light()`. A sprite is drawn at its entity's
+        The default submits every `TilemapView`, every `TableView` and every
+        visible `Sprite`, flushes, and then calls `light()`. A sprite is drawn at its entity's
         `Transform`, as `render_pose` gives it, and skipped when wholly
         outside the camera's view, unless `cull_sprites` is off.
 
@@ -677,6 +678,7 @@ class Scene:
 
         alpha = self.render_alpha
         self._submit_maps(self.render_system, alpha)
+        self._submit_tables(self.render_system, alpha)
         submit = self.render_system.submit
 
         for entity in self.entity_manager.get_entities_with(Sprite):
@@ -750,6 +752,21 @@ class Scene:
                     hold=self.load,
                 )
             self._tilemaps.submit(view, position, render_system)
+
+    def _submit_tables(self, render_system: RenderSystem, alpha: float) -> None:
+        """Queue the scene's visible tables.
+
+        Raises:
+            ValueError: If the entity of one has a `Transform`, which would
+                not move its rows.
+        """
+        for entity in self.entity_manager.get_entities_with(TableView):
+            if entity.has_component(Transform):
+                raise ValueError(
+                    f"the table on entity '{entity.id}' is placed by its rows' "
+                    f"positions, in the world; remove the entity's Transform"
+                )
+            submit_table(entity.get_component(TableView), render_system, alpha)
 
     def light(self, camera: Camera2D) -> None:
         """Light what this frame drew with `camera`, if the scene uses lighting.

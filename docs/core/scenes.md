@@ -45,6 +45,9 @@ it solid and a `LightOccluder` to give it shadows. The scene's `camera` updates
 itself: `self.camera.follow(player.get_component(Transform))`.
 `examples/lantern/scenes.py` is a small game that uses all of it.
 
+A `TableView` draws thousands of simple things at once, from the columns of a
+`Table`; see [Moving Many Things](../guides/moving-many.md#a-table).
+
 Two scenes that each use physics share nothing, so a battle pushed over a map
 does not move the map's bodies.
 

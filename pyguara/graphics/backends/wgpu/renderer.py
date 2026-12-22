@@ -15,7 +15,7 @@ from typing import Any
 
 from pyguara.common.types import Color, Rect, Vector2
 from pyguara.graphics.backends.wgpu.frame import GpuFrame
-from pyguara.graphics.types import RenderBatch, ShapeBatch
+from pyguara.graphics.types import RenderBatch, RowBatch, ShapeBatch
 from pyguara.log import get_logger
 from pyguara.resources.font import Font
 from pyguara.resources.types import Texture
@@ -252,7 +252,20 @@ class WgpuRenderer:
         if material:
             self._gpu.clear_material()
 
-    def _use_material(self, batch: RenderBatch) -> bool:
+    def render_rows(self, batch: RowBatch) -> None:
+        """Draw a table's rows of one texture, in one native call.
+
+        The same sprites as `render_batch` of `batch.as_render_batch()`.
+        """
+        image = self._frame.image(batch.texture, _smooth(batch.texture))
+        if image is None:
+            return
+        material = self._use_material(batch)
+        self._gpu.table_rows(batch.rows, batch.run, image[0], batch.additive)
+        if material:
+            self._gpu.clear_material()
+
+    def _use_material(self, batch: RenderBatch | RowBatch) -> bool:
         """Set the batch's material for the sprites about to be pushed.
 
         Returns:

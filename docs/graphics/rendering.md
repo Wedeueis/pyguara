@@ -63,6 +63,12 @@ coordinates. They are drawn after every sprite sorting at or before
 sprites as a sprite at that place would. Sources last one frame, like
 submitted sprites.
 
+A `TableView` is drawn this way too, from the rows of a columnar table. Its
+batches are `RowBatch`es: rows placed natively, which a renderer with
+`render_rows` draws without a Python value for each. Any other renderer is given
+the same sprites as a `RenderBatch`. See
+[Moving Many Things](../guides/moving-many.md#a-table).
+
 ## Depth ordering
 
 Four keys, most significant first:

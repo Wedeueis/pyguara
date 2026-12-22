@@ -147,6 +147,17 @@ three ways:
   the caller's scratch. Leaving that scratch uncleared between queries
   fails 64 tests.
 
+**`Table` (ADR 0014) keeps its data in NumPy,** and calls Rust for two things,
+each held to something other than itself:
+
+- `place_table_rows`: `tests/integration/test_table_scene.py` compares the
+  frame with the same picture drawn as `Sprite`s, pixel for pixel, on both
+  renderers.
+- `points_near`: `tests/test_near.py` compares it with measuring every pair.
+
+It reads the columns through the buffer protocol and keeps no reference to them
+after the call.
+
 ```bash
 uv sync                              # maturin is the backend; this builds it
 make native                          # rebuild in place after editing Rust

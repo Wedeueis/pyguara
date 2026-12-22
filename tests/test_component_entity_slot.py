@@ -19,6 +19,8 @@ from unittest.mock import MagicMock
 import pytest
 
 import pyguara
+from pyguara.columnar import Table, TableView
+from pyguara.common.types import Vector2
 from pyguara.ecs.component import BaseComponent
 
 
@@ -52,6 +54,11 @@ def _every_component() -> list[type]:
     return sorted(set(engine), key=lambda c: f"{c.__module__}.{c.__name__}")
 
 
+@dataclasses.dataclass
+class _Row:
+    position: Vector2
+
+
 def _construct(cls: type) -> object:
     """Build `cls`, mocking whatever its constructor insists on.
 
@@ -61,6 +68,9 @@ def _construct(cls: type) -> object:
     if none works, so a component is never skipped quietly -- a skip here
     would read as a pass.
     """
+    if cls is TableView:  # which reads the table it is given
+        return TableView(Table(_Row), [MagicMock()])
+
     try:
         return cls()
     except TypeError:

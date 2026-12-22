@@ -18,6 +18,7 @@ from enum import Enum
 from functools import cache
 from typing import Any, get_type_hints
 
+from pyguara.columnar.view import TableView
 from pyguara.common.components import Transform, set_parent
 from pyguara.common.modifiers import ModifiableValue
 from pyguara.common.types import Vector2
@@ -453,6 +454,13 @@ class SceneSerializer:
         components_data = {}
         for component in entity.get_all_components():
             name = type(component).__name__
+            if isinstance(component, TableView):
+                logger.warning(
+                    f"Entity '{entity.id}': a scene file does not hold a table's "
+                    f"rows, so its TableView is not saved. Save them with "
+                    f"`table.to_dict()`."
+                )
+                continue
             components_data[name] = self._serialize_component(component)
 
         return {

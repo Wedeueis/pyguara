@@ -94,6 +94,7 @@ Reasons and the full procedure: `docs/agents/branching.md`.
 | --- | --- |
 | `pyguara/ecs/`, `di/`, `events/` | **The core. Ask before changing these**; everything depends on them |
 | `pyguara/application/` | The frame loop (`application.py`) and service wiring (`bootstrap.py`) |
+| `pyguara/columnar/` | Tables: thousands of simple things as NumPy columns, beside the ECS (ADR 0014) |
 | `pyguara/scene/`, `systems/` | Scenes, each owning its own `EntityManager` and `SystemManager` |
 | `pyguara/graphics/` | Render pipeline; backends are `wgpu` (GPU) and `pygame` (software reference) |
 | `pyguara/physics/`, `audio/`, `input/`, `ui/`, `ai/`, `animation/`, `tilemap/`, `resources/`, `persistence/`, `replay/`, `prefabs/` | Subsystems, each behind a protocol |
