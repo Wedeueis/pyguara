@@ -7,6 +7,7 @@ resolution and component hydration.
 from __future__ import annotations
 
 import copy
+import difflib
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -157,17 +158,23 @@ class PrefabFactory:
         return entity
 
     def _components(self, data: dict[str, dict[str, Any]], prefab: str) -> list[Any]:
-        """Build every registered component in `data`.
+        """Build every component in `data`.
 
         Raises:
-            ValueError: If one cannot be built, including a resource it
-                names that does not load. Names the prefab and component.
+            ValueError: If one is not registered or cannot be built,
+                including a resource it names that does not load. Names the
+                prefab and component.
         """
         components = []
         for name, fields in data.items():
             if not self._registry.has(name):
-                logger.warning(f"Component '{name}' not registered, skipping")
-                continue
+                close = difflib.get_close_matches(
+                    name, self._registry.list_components(), n=1
+                )
+                hint = f"did you mean {close[0]}?" if close else "register it first"
+                raise ValueError(
+                    f"prefab {prefab!r}: no component is registered as {name!r}; {hint}"
+                )
             try:
                 components.append(self._registry.create(name, fields))
             except Exception as error:

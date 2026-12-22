@@ -80,6 +80,9 @@ class PlatformerController(StrictComponent):
             Ground has no equivalent: `CharacterMover.probe()` checks
             exactly one pixel below, Celeste's model, not a configurable
             distance.
+        step_height: Pixels a standing character rises or drops for each
+            pixel it walks: 1 follows a 45 degree slope, 2 one of 63, and a
+            kerb no taller is stepped onto. 0 stops it at both.
 
         current_state: Current movement state (internal).
         is_grounded: Whether character is on ground (internal).
@@ -111,6 +114,7 @@ class PlatformerController(StrictComponent):
 
     # Detection parameters
     wall_check_distance: float = 5.0  # Clearance beyond each side
+    step_height: int = 2  # Pixels up or down per pixel walked
 
     # Internal state (managed by PlatformerSystem)
     current_state: PlatformerState = field(default=PlatformerState.AIRBORNE, init=False)

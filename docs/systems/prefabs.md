@@ -130,8 +130,7 @@ and passes it as `source_path`, so instances carry the real file path.
 
 A component whose data cannot be built (unknown field, bad enum value, type
 mismatch) makes `create()` **raise**, destroying what it had built, rather
-than return a half-populated entity. An unregistered component name is skipped with a warning — register
-it if it is meant to be there.
+than return a half-populated entity. An unregistered component name raises too, naming the closest one that is registered.
 
 ## Resources a prefab names
 

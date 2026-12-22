@@ -310,24 +310,15 @@ class TestPrefabFactory:
         # Rotation should be inherited
         assert transform.rotation == 45.0
 
-    def test_create_warns_on_unknown_component(self, prefab_factory, caplog):
-        """An unregistered component is skipped with a warning, not fatal."""
-        import logging
-
+    def test_create_refuses_an_unknown_component(self, prefab_factory):
+        """A typo would otherwise be an enemy with no health, found in play."""
         prefab = PrefabData(
             name="WithUnknown",
-            components={
-                "Tag": {"name": "ok"},
-                "UnknownComponent": {"foo": "bar"},
-            },
+            components={"Tag": {"name": "ok"}, "UnknownComponent": {"foo": "bar"}},
         )
 
-        with caplog.at_level(logging.WARNING):
-            entity = prefab_factory.create(prefab)
-
-        assert "UnknownComponent" in caplog.text
-        # The registered component still lands; only the unknown one is dropped.
-        assert entity.get_component(Tag).name == "ok"
+        with pytest.raises(ValueError, match="'WithUnknown'.*'UnknownComponent'"):
+            prefab_factory.create(prefab)
 
 
 class TestDeepMerge:

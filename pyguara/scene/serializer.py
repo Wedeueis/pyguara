@@ -388,7 +388,7 @@ class SceneSerializer:
             hints = _resolved_hints(cls)
             filtered = {}
             for field in dataclasses.fields(cls):
-                if field.name in data and not field.name.startswith("_"):
+                if field.name in data and field.init and field.name[0] != "_":
                     value = self._deserialize_value(
                         data[field.name], hints.get(field.name, field.type)
                     )
@@ -491,8 +491,9 @@ class SceneSerializer:
             result: dict[str, Any] = {}
             for field in dataclasses.fields(component):
                 value = getattr(component, field.name)
-                # Skip private/internal fields
-                if field.name.startswith("_"):
+                # Skip private fields, and state a system keeps, which no
+                # constructor takes.
+                if field.name.startswith("_") or not field.init:
                     continue
                 result[field.name] = self._serialize_value(value)
             return result
@@ -567,8 +568,11 @@ class SceneSerializer:
         # surface rather than the path needed to load it again.
         if isinstance(value, Resource):
             return {RESOURCE_KEY: value.path}
-        if isinstance(value, list):
+        if isinstance(value, (list, tuple)):
             return [self._serialize_value(v) for v in value]
+        if isinstance(value, (set, frozenset)):
+            # Sorted, so the same scene writes the same file.
+            return sorted((self._serialize_value(v) for v in value), key=repr)
         if isinstance(value, dict):
             return {k: self._serialize_value(v) for k, v in value.items()}
         if dataclasses.is_dataclass(value) and not isinstance(value, type):

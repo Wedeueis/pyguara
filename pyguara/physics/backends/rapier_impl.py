@@ -630,6 +630,23 @@ class RapierEngine:
             )
         )
 
+    def sensors_in_box(
+        self, centre: Vector2, half_extents: Vector2, layer: CollisionLayer
+    ) -> list[int | str]:
+        """Return every entity whose sensor overlaps a box on a layer."""
+        if self._native is None:
+            return []
+        return self._entities(
+            self._native.sensors_in_box(
+                centre.x,
+                centre.y,
+                half_extents.x,
+                half_extents.y,
+                layer.category & _FULL_MASK,
+                layer.mask & _FULL_MASK,
+            )
+        )
+
     def overlap_circle(
         self,
         centre: Vector2,

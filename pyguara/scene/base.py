@@ -303,7 +303,8 @@ class Scene:
         entities, dispatcher = self.entity_manager, self.event_dispatcher
         physics = PhysicsSystem(self.physics_engine, entities, dispatcher, gravity)
         self.system_manager.register(
-            TriggerSystem(entities, dispatcher), priority=TRIGGER_SYSTEM_PRIORITY
+            TriggerSystem(entities, dispatcher, self.physics_engine),
+            priority=TRIGGER_SYSTEM_PRIORITY,
         )
         self.system_manager.register(
             JointSystem(self.physics_engine, entities, dispatcher),

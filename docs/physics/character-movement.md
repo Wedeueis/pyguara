@@ -171,3 +171,15 @@ container.get(ComponentRegistry).register(PlatformerController)
 - `tests/integration/test_knockback.py` — override, decay, control handback
 - `tests/integration/test_platformer_feel.py` — coyote time, jump reuse,
   one-way platforms
+
+## Slopes and steps
+
+`CharacterMover.move(..., step_height=n)` lets a standing character rise or
+drop up to `n` pixels for each pixel it walks, so it stays on the ground
+along a slope and steps onto a low kerb. `PlatformerController.step_height`
+is 2: slopes up to 63 degrees. Steeper is a wall, and 0 turns it off.
+
+Build a slope from a `Collider` with `ShapeType.POLYGON` and `points`, or a
+sloped tile shape in Tiled. Horizontal speed is the same on a slope as on
+the flat. A top-down character does not slide along a diagonal wall; it
+stops at it.

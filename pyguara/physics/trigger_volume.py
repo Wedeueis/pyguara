@@ -4,11 +4,9 @@ Trigger volumes are sensor colliders that track which entities are inside them.
 They're essential for implementing checkpoints, collectibles, damage zones,
 teleporters, and any gameplay mechanic that activates when entities enter an area.
 
-A ``TriggerVolume`` only emits events when three systems are running:
-``PhysicsSystem`` (steps the simulation), ``CollisionSystem`` (routes sensor
-contacts to trigger events) and ``TriggerSystem`` (updates the component
-state, and gives the entity the sensor ``Collider`` plus a static
-``RigidBody`` it needs to enter the simulation at all).
+``Scene.use_physics()`` runs everything a volume needs. ``TriggerSystem`` gives
+the entity the sensor ``Collider`` and static ``RigidBody`` it takes part with,
+records who is inside, and dispatches ``OnVolumeEnter`` and ``OnVolumeExit``.
 
 Usage:
     from pyguara.physics.trigger_volume import TriggerVolume
@@ -25,7 +23,7 @@ Usage:
     ))
 
     # Check what's inside
-    if checkpoint.trigger_volume.contains_entity(player.id):
+    if checkpoint.get_component(TriggerVolume).contains_entity(player.id):
         save_checkpoint()
 """
 
@@ -40,9 +38,8 @@ class TriggerVolume(StrictComponent):
     """High-level trigger volume component that tracks entities inside it.
 
     A sensor zone that records which entities are inside it, with optional
-    tag filtering. `TriggerSystem`, if registered, keeps `entities_inside`
-    and `active` up to date; otherwise subscribe to
-    `OnTriggerEnter`/`OnTriggerExit` yourself. The query predicates
+    tag filtering. `TriggerSystem` keeps `entities_inside` up to date and
+    dispatches `OnVolumeEnter` and `OnVolumeExit`. The query predicates
     (`contains_entity()`, `matches_tags()`) have no side effects.
 
     Attributes:
@@ -50,19 +47,20 @@ class TriggerVolume(StrictComponent):
         dimensions: Size parameters [radius] for circle, [width, height] for box.
         tags: Set of tags that can trigger this volume (empty = all entities trigger).
         entities_inside: Set of entity IDs currently inside the trigger.
-        active: Whether the trigger is active (inactive triggers don't fire events).
+        active: Whether it lets anything in. Set it at any time: switched on,
+            it is entered by everything already there.
         one_shot: If True, trigger deactivates after first entity enters.
     """
 
     # Shape configuration (creates sensor Collider)
     shape_type: ShapeType = ShapeType.BOX
-    dimensions: list = field(default_factory=lambda: [100.0, 100.0])
+    dimensions: list[float] = field(default_factory=lambda: [100.0, 100.0])
 
     # Filtering
     tags: set[str] = field(default_factory=set)
 
     # State (managed by TriggerSystem or manual event handlers)
-    entities_inside: set[str] = field(default_factory=set, repr=False)
+    entities_inside: set[str] = field(default_factory=set, repr=False, init=False)
 
     # Behavior
     active: bool = True

@@ -7,8 +7,8 @@ the model of Celeste's `Actor` and `Solid`.
 Position is kept to whole pixels. A float `remainder` accumulates the
 motion that has not yet added up to a pixel, so nothing is lost to
 rounding. Every whole pixel stepped is tested, so a fast character
-cannot tunnel. It does not rotate or handle slopes. See
-`docs/physics/character-movement.md`.
+cannot tunnel. The box does not turn; given a `step_height` it walks up
+and down slopes and steps. See `docs/physics/character-movement.md`.
 """
 
 from __future__ import annotations
@@ -86,6 +86,7 @@ class CharacterMover:
         delta: Vector2,
         remainder: Vector2 = Vector2(0.0, 0.0),
         entity_id: int | str | None = None,
+        step_height: int = 0,
     ) -> MoveResult:
         """Move as far along `delta` as the world allows.
 
@@ -99,10 +100,18 @@ class CharacterMover:
                 default is only for a character's first move.
             entity_id: The character, excluded from overlap tests so it does
                 not detect its own collider.
+            step_height: How many pixels to rise or drop, for each pixel
+                walked, to stay on the ground. 1 is a slope of 45 degrees, 2
+                of 63, and a kerb no taller is stepped onto. For a character
+                that is standing: one in the air passes 0.
 
         Returns:
             The final position, the leftover remainder, and what stopped it.
         """
+        if step_height > 0 and delta.x != 0.0:
+            return self._walk(
+                position, half_extents, delta, remainder, entity_id, step_height
+            )
         if self._sweep is not None:
             swept = self._sweep(
                 position,
@@ -129,7 +138,7 @@ class CharacterMover:
                     grounded=block_y is not None and delta.y > 0,
                 )
 
-        x, rem_x, hit_x, block_x = self._move_axis(
+        x, rem_x, _, block_x = self._move_axis(
             position.x,
             half_extents,
             delta.x,
@@ -138,26 +147,91 @@ class CharacterMover:
             horizontal=True,
             entity_id=entity_id,
         )
-        position = Vector2(x, position.y)
+        return self._fall(
+            Vector2(x, position.y),
+            half_extents,
+            delta.y,
+            Vector2(rem_x, remainder.y),
+            entity_id,
+            block_x,
+        )
 
+    def _fall(
+        self,
+        position: Vector2,
+        half_extents: Vector2,
+        distance: float,
+        remainder: Vector2,
+        entity_id: int | str | None,
+        block_x: int | str | None,
+    ) -> MoveResult:
+        """Move along y, and put the result together."""
         y, rem_y, hit_y, block_y = self._move_axis(
             position.y,
             half_extents,
-            delta.y,
+            distance,
             remainder.y,
             position,
             horizontal=False,
             entity_id=entity_id,
         )
-
         return MoveResult(
-            position=Vector2(x, y),
-            remainder=Vector2(rem_x, rem_y),
-            hit_x=hit_x,
+            position=Vector2(position.x, y),
+            remainder=Vector2(remainder.x, rem_y),
+            hit_x=block_x is not None,
             hit_y=hit_y,
             blocking_x=block_x,
             blocking_y=block_y,
-            grounded=hit_y and delta.y > 0,
+            grounded=hit_y and distance > 0,
+        )
+
+    def _walk(
+        self,
+        position: Vector2,
+        half_extents: Vector2,
+        delta: Vector2,
+        remainder: Vector2,
+        entity_id: int | str | None,
+        step_height: int,
+    ) -> MoveResult:
+        """Move along x keeping to the ground, then along y."""
+        x, y = position.x, position.y
+        rem_x = remainder.x + delta.x
+        amount = round(rem_x)
+        rem_x -= amount
+        step = 1 if amount > 0 else -1
+        blocking: int | str | None = None
+
+        def blocker(at_x: float, at_y: float) -> int | str | None:
+            return self._overlaps(
+                Vector2(at_x, at_y), half_extents, at_x, True, entity_id
+            )
+
+        for _ in range(abs(amount)):
+            ahead = x + step
+            found = blocker(ahead, y)
+            if found is not None:
+                for rise in range(1, step_height + 1):
+                    if blocker(ahead, y - rise) is None:
+                        x, y = ahead, y - rise
+                        break
+                else:
+                    blocking, rem_x = found, 0.0
+                    break
+                continue
+            x = ahead
+            # Down only where there is ground to meet: past an edge it falls.
+            for drop in range(step_height + 1):
+                if blocker(x, y + drop + 1) is not None:
+                    y += drop
+                    break
+        return self._fall(
+            Vector2(x, y),
+            half_extents,
+            delta.y,
+            Vector2(rem_x, remainder.y),
+            entity_id,
+            blocking,
         )
 
     def probe(

@@ -255,6 +255,25 @@ class IPhysicsEngine(Protocol):
         """
         ...
 
+    def sensors_in_box(
+        self, centre: Vector2, half_extents: Vector2, layer: CollisionLayer
+    ) -> list[int | str]:
+        """Report every entity whose sensor an axis-aligned box overlaps.
+
+        What `TriggerSystem` asks for a character moved by a mover, which has
+        no body for the engine to report.
+
+        Args:
+            centre: Box centre in world space.
+            half_extents: Half width and half height.
+            layer: The layer the box is on. A sensor counts when each
+                detects the other's layer.
+
+        Returns:
+            Entity ids, in no guaranteed order.
+        """
+        ...
+
     def overlap_circle(
         self,
         centre: Vector2,

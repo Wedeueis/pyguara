@@ -765,6 +765,15 @@ impl NativePhysicsWorld {
             hooks |= ActiveHooks::MODIFY_SOLVER_CONTACTS;
         }
         builder = builder.active_hooks(hooks);
+        if sensor {
+            // A body moved by code still walks into a volume that stays put.
+            // Rapier leaves those pairs out unless a collider asks.
+            builder = builder.active_collision_types(
+                ActiveCollisionTypes::default()
+                    | ActiveCollisionTypes::KINEMATIC_FIXED
+                    | ActiveCollisionTypes::KINEMATIC_KINEMATIC,
+            );
+        }
         let parent = Self::body_handle(body);
         let collider = self.world.insert_collider(builder, Some(parent));
         if let Some((x, y)) = one_way {
@@ -919,6 +928,32 @@ impl NativePhysicsWorld {
     ) -> Vec<u64> {
         let shape = Cuboid::new(Vector::new(half_width, half_height));
         self.overlapping(&shape, Pose::from_translation(Vector::new(x, y)), mask, ignore)
+    }
+
+    /// Owners of sensors overlapping an axis-aligned box that belongs to
+    /// `category`: the sensor must detect it, and it the sensor.
+    fn sensors_in_box(
+        &mut self,
+        x: f64,
+        y: f64,
+        half_width: f64,
+        half_height: f64,
+        category: u32,
+        mask: u32,
+    ) -> Vec<u64> {
+        self.fresh();
+        let shape = Cuboid::new(Vector::new(half_width, half_height));
+        let filter = QueryFilter::default().exclude_solids().groups(InteractionGroups::new(
+            Group::from_bits_truncate(category),
+            Group::from_bits_truncate(mask),
+            InteractionTestMode::And,
+        ));
+        let found: Vec<u64> = self
+            .world
+            .intersect_shape(Pose::from_translation(Vector::new(x, y)), &shape, filter)
+            .filter_map(|(_, collider)| self.owner(collider, None))
+            .collect();
+        Self::distinct(found.into_iter())
     }
 
     /// Owners of solid shapes overlapping a circle.
