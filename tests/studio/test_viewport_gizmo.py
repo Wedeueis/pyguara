@@ -19,7 +19,7 @@ pytest.importorskip("imgui_bundle")
 
 from imgui_bundle import imgui  # noqa: E402
 
-from pyguara.common.components import Transform  # noqa: E402
+from pyguara.common.components import Transform, set_parent  # noqa: E402
 from pyguara.common.types import Vector2  # noqa: E402
 from pyguara.ecs.manager import EntityManager  # noqa: E402
 from pyguara.graphics.components.camera import Camera2D  # noqa: E402
@@ -298,6 +298,49 @@ class TestMultiSelectDrag:
         harness.drag(harness.handle("hero"), (40, 0))
 
         assert harness.position("hero").x > 0
+
+
+class TestChildren:
+    """A child is dragged where the cursor goes, whatever its parent does."""
+
+    def _family(self, harness: Harness) -> tuple[Transform, Transform]:
+        parent, child = harness.transform("hero"), harness.transform("mob")
+        parent.position = Vector2(100, 80)
+        parent.rotation = math.pi / 2
+        parent.scale = Vector2(2, 2)
+        set_parent(child, parent, keep_world_transform=False)
+        child.position = Vector2(30, 0)
+        return parent, child
+
+    def test_the_handle_is_on_the_child_and_it_follows(
+        self, gui: None, harness: Harness
+    ) -> None:
+        _, child = self._family(harness)
+        harness.selection.select("mob")
+        harness.settle()
+        before = child.world_position
+        assert before.x == pytest.approx(100)
+        assert before.y == pytest.approx(140)
+        harness.drag(harness.screen(before), (40, 0))
+
+        moved = child.world_position - before
+        assert moved.x > 20
+        assert moved.y == pytest.approx(0, abs=1e-6)
+        harness.session.undo()
+        assert child.position == Vector2(30, 0)
+
+    def test_a_child_selected_with_its_parent_moves_once(
+        self, gui: None, harness: Harness
+    ) -> None:
+        parent, child = self._family(harness)
+        harness.selection.select_many(("hero", "mob"))
+        harness.settle()
+        gap = child.world_position - parent.world_position
+        harness.drag(harness.screen(parent.world_position), (40, 30))
+
+        after = child.world_position - parent.world_position
+        assert after.x == pytest.approx(gap.x)
+        assert after.y == pytest.approx(gap.y)
 
 
 class TestAxisConstraints:

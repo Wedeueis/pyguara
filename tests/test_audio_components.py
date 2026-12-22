@@ -14,7 +14,7 @@ from pyguara.audio.components import (
     stop,
 )
 from pyguara.audio.types import AudioPriority, SoundHandle, SpatialAudioConfig
-from pyguara.common.components import Transform
+from pyguara.common.components import Transform, set_parent
 from pyguara.common.types import Vector2
 from pyguara.ecs.manager import EntityManager
 
@@ -614,3 +614,53 @@ class TestAudioSourceSystem:
 
         assert source._handle == SoundHandle(0)
         assert audio_system.play_sfx.call_count == 1
+
+    def _source(self, entity_manager, **fields):
+        entity = entity_manager.create_entity()
+        source = AudioSource(clip_path="hum.wav", loop=True, auto_play=True, **fields)
+        entity.add_component(source)
+        return entity, source
+
+    def test_a_child_sounds_from_its_place_in_the_world(
+        self, entity_manager, audio_system, system
+    ):
+        entity, _ = self._source(entity_manager)
+        parent = Transform(position=Vector2(300, 40))
+        child = entity.add_component(Transform())
+        set_parent(child, parent, keep_world_transform=False)
+        child.position = Vector2(5, 0)
+        system.update(0.016)
+
+        heard_at = audio_system.play_sfx_at_position.call_args.args[1]
+        assert heard_at == Vector2(305, 40)
+
+    def test_a_source_with_no_place_plays_flat(
+        self, entity_manager, audio_system, system
+    ):
+        self._source(entity_manager)
+        system.update(0.016)
+        audio_system.play_sfx.assert_called_once()
+        audio_system.play_sfx_at_position.assert_not_called()
+
+    @pytest.mark.parametrize("how", ["entity", "component"])
+    def test_taking_it_away_stops_the_sound(
+        self, entity_manager, audio_system, system, how
+    ):
+        entity, source = self._source(entity_manager)
+        system.update(0.016)
+        handle = source._handle
+        assert handle is not None
+        if how == "entity":
+            entity_manager.remove_entity(entity.id)
+        else:
+            entity.remove_component(AudioSource)
+        audio_system.stop_sfx.assert_called_once_with(handle)
+
+    def test_it_is_silent_past_its_own_range(
+        self, entity_manager, audio_system, system
+    ):
+        entity, _ = self._source(entity_manager, max_distance=50.0)
+        entity.add_component(Transform(position=Vector2(60, 0)))
+        system.update(0.016)
+        volume = audio_system.set_sound_mix.call_args.args[1]
+        assert volume == 0
