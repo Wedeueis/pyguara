@@ -4,6 +4,7 @@ from collections.abc import Callable
 
 from pyguara.common.types import Vector2
 from pyguara.graphics.protocols import UIRenderer
+from pyguara.input import keys
 from pyguara.ui.components.widget import Widget
 from pyguara.ui.types import UIElementState, UIEventType, text_style
 
@@ -68,6 +69,20 @@ class Slider(Widget):
         self.value = clamped
         if self.on_change is not None:
             self.on_change(clamped)
+
+    def handle_event(
+        self, event_type: UIEventType, position: Vector2, button: int = 0
+    ) -> bool:
+        """Move by one step on the left and right arrows, or take the event."""
+        if (
+            event_type == UIEventType.KEY_DOWN
+            and self.enabled
+            and button in (keys.LEFT, keys.RIGHT)
+        ):
+            step = self.step or (self.max_val - self.min_val) / 20
+            self.set_value(self.value + (step if button == keys.RIGHT else -step))
+            return True
+        return super().handle_event(event_type, position, button)
 
     def render(self, renderer: UIRenderer) -> None:
         """Render the slider track and handle."""

@@ -32,6 +32,8 @@ from pyguara.ui.types import UILayer
 class Scrim(UIElement):
     """A full-screen wash over the frozen garden behind an overlay."""
 
+    blocks_pointer = True
+
     def __init__(self, width: int = WINDOW_WIDTH, height: int = WINDOW_HEIGHT) -> None:
         """Initialize the scrim.
 

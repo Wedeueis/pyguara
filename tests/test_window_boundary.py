@@ -11,8 +11,9 @@ import pytest
 
 from pyguara.common.types import Color
 from pyguara.config.types import WindowConfig
+from pyguara.events.window import WindowResizeEvent
 from pyguara.graphics.backends.headless_renderer import HeadlessWindowBackend
-from pyguara.graphics.protocols import IWindowBackend
+from pyguara.graphics.protocols import IDisplayControl, IWindowBackend
 from pyguara.graphics.window import Window
 
 
@@ -116,6 +117,52 @@ class TestBackendConformance:
         backend = HeadlessWindowBackend()
 
         assert (backend.width, backend.height) == (0, 0)
+
+
+class TestChangingTheWindowWhileItRuns:
+    """What an options menu does: fullscreen, resolution, vsync, pointer."""
+
+    def test_a_new_size_arrives_as_a_resize(self, config) -> None:
+        window = Window(config, HeadlessWindowBackend())
+        window.create()
+        window.set_size(1920, 1080)
+
+        (event,) = window.poll_events()
+        assert isinstance(event, WindowResizeEvent)
+        assert (event.width, event.height) == (1920, 1080)
+        assert (window.width, window.height) == (1920, 1080)
+
+    def test_fullscreen_reads_back(self, config) -> None:
+        window = Window(config, HeadlessWindowBackend())
+        window.create()
+        assert not window.fullscreen
+        window.set_fullscreen(True)
+        assert window.fullscreen
+
+    @pytest.mark.parametrize("backend", ["headless", "wgpu"])
+    def test_backends_conform(self, backend: str) -> None:
+        from pyguara.graphics.backends.wgpu.window import WgpuWindow
+
+        found = HeadlessWindowBackend() if backend == "headless" else WgpuWindow()
+        assert isinstance(found, IDisplayControl)
+
+    def test_a_backend_without_the_controls_says_so(self, config, caplog) -> None:
+        window = Window(config, GrantsADifferentSize(800, 600))
+        window.create()
+        window.set_vsync(False)
+
+        assert "set_vsync" in caplog.text
+        assert window.monitor_size is None
+
+    def test_a_size_of_nothing_is_refused(self, config) -> None:
+        window = Window(config, HeadlessWindowBackend())
+        window.create()
+        with pytest.raises(ValueError, match="0x600"):
+            window.set_size(0, 600)
+
+    def test_before_the_window_is_open(self, config) -> None:
+        with pytest.raises(RuntimeError, match="open"):
+            Window(config, HeadlessWindowBackend()).set_fullscreen(True)
 
 
 class TestLifecycle:

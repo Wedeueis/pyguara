@@ -15,6 +15,7 @@ from typing import Any
 
 from pyguara.common.types import Color, Rect, Vector2
 from pyguara.config.types import WindowConfig
+from pyguara.events.window import WindowResizeEvent
 from pyguara.graphics.backends.clipping import ClipStack
 from pyguara.graphics.types import RenderBatch
 from pyguara.log import get_logger
@@ -33,6 +34,7 @@ class HeadlessWindowBackend:
         self._width = 0
         self._height = 0
         self._posted: list[object] = []
+        self._fullscreen = False
 
     def open(self, config: WindowConfig) -> bool:
         """Pretend to open a window; no real display is ever created.
@@ -42,6 +44,7 @@ class HeadlessWindowBackend:
         """
         self._width = config.screen_width
         self._height = config.screen_height
+        self._fullscreen = config.fullscreen
         self._is_open = True
         return True
 
@@ -61,11 +64,38 @@ class HeadlessWindowBackend:
     def poll_events(self) -> Iterable[Any]:
         """Return the posted events: nothing else makes one without a window."""
         posted, self._posted = self._posted, []
+        for event in posted:
+            if isinstance(event, WindowResizeEvent):
+                self._width, self._height = event.width, event.height
         return posted
 
     def post_event(self, event: object) -> None:
         """Deliver an engine event with the next `poll_events`."""
         self._posted.append(event)
+
+    @property
+    def fullscreen(self) -> bool:
+        """What was last asked for; there is no monitor to cover."""
+        return self._fullscreen
+
+    @property
+    def monitor_size(self) -> tuple[int, int] | None:
+        """Return None: there is no monitor."""
+        return None
+
+    def set_fullscreen(self, fullscreen: bool) -> None:
+        """Record what was asked for."""
+        self._fullscreen = fullscreen
+
+    def set_size(self, width: int, height: int) -> None:
+        """Take the size, and say so with the next `poll_events`."""
+        self.post_event(WindowResizeEvent(width=width, height=height))
+
+    def set_vsync(self, vsync: bool) -> None:
+        """No-op: there is no display to wait for."""
+
+    def set_cursor_visible(self, visible: bool) -> None:
+        """No-op: there is no pointer."""
 
     def get_screen(self) -> Any:
         """Return `None`: there is no native surface/handle."""

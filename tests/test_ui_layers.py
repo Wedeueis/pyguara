@@ -227,11 +227,12 @@ class TestFocusRingIsModal:
     def test_it_falls_through_layers_with_nothing_focusable(
         self, manager: UIManager
     ) -> None:
-        hud = _button("hud")
-        manager.add_element(hud, UILayer.HUD)
+        menu = _button("menu")
+        manager.add_element(menu, UILayer.CONTENT)
+        manager.add_element(_button("hud"), UILayer.HUD)
         manager.add_element(Label("decoration", Vector2(0, 0)), UILayer.OVERLAY)
 
-        assert manager.focus_ring() == [hud]
+        assert manager.focus_ring() == [menu]
 
 
 class TestFocusIsVisible:

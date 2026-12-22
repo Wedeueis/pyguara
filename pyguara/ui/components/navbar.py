@@ -13,6 +13,8 @@ class NavBar(BoxContainer):
     Combines a Panel background with a horizontal layout.
     """
 
+    blocks_pointer = True
+
     def __init__(self, width: int, height: int = 50) -> None:
         """Initialize the navbar."""
         super().__init__(

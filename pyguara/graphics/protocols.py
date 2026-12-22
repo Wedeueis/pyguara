@@ -525,6 +525,41 @@ class IWindowChrome(Protocol):
 
 
 @runtime_checkable
+class IDisplayControl(Protocol):
+    """What an options menu changes about a window while the game runs.
+
+    Optional: a backend without it opens as configured and stays so. `Window`
+    has the same calls, and answers for a backend that lacks them.
+    """
+
+    @property
+    def fullscreen(self) -> bool:
+        """Whether the window covers its monitor."""
+        ...
+
+    @property
+    def monitor_size(self) -> tuple[int, int] | None:
+        """The size in pixels of the window's monitor, or None if unknown."""
+        ...
+
+    def set_fullscreen(self, fullscreen: bool) -> None:
+        """Cover the monitor, borderless, or go back to a window."""
+        ...
+
+    def set_size(self, width: int, height: int) -> None:
+        """Ask for a drawable size in pixels. A resize event says what was given."""
+        ...
+
+    def set_vsync(self, vsync: bool) -> None:
+        """Wait for the display's refresh when presenting, or do not."""
+        ...
+
+    def set_cursor_visible(self, visible: bool) -> None:
+        """Show the pointer over the window, or hide it."""
+        ...
+
+
+@runtime_checkable
 class IWindowBackend(Protocol):
     """Interface for OS-specific window management systems.
 
@@ -591,6 +626,19 @@ class IWindowBackend(Protocol):
     @property
     def height(self) -> int:
         """The drawable surface height in pixels, as the OS actually granted it."""
+        ...
+
+
+@runtime_checkable
+class ScaledUIRenderer(Protocol):
+    """A `UIRenderer` that can draw a UI larger than it is laid out.
+
+    Optional. The UI of a game scaled into its window is then drawn at the
+    window's resolution; with any other renderer it is scaled with the picture.
+    """
+
+    def set_view(self, size: tuple[int, int], area: Rect | None) -> None:
+        """Draw a UI laid out in `size` pixels into `area`; None draws it as is."""
         ...
 
 

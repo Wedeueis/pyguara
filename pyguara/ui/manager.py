@@ -3,10 +3,15 @@
 from pyguara.common.types import Rect, Vector2
 from pyguara.events.dispatcher import EventDispatcher
 from pyguara.events.input import MouseWheelEvent, TextInputEvent
-from pyguara.events.window import WindowResizeEvent
 from pyguara.graphics.protocols import UIRenderer
 from pyguara.input import keys
-from pyguara.input.events import OnMouseEvent, OnRawKeyEvent
+from pyguara.input.events import (
+    GamepadAxisEvent,
+    GamepadButtonEvent,
+    OnMouseEvent,
+    OnRawKeyEvent,
+)
+from pyguara.input.types import GamepadAxis, GamepadButton
 from pyguara.log import get_logger
 from pyguara.ui.base import (
     KeyboardEditable,
@@ -17,6 +22,34 @@ from pyguara.ui.base import (
 from pyguara.ui.types import UIEventType, UILayer
 
 logger = get_logger(__name__)
+
+# Ahead of a game's own handlers, so they can see what the UI used.
+_PRIORITY = 100
+
+# What a pad's buttons are on a keyboard.
+_PAD_KEYS = {
+    GamepadButton.A: keys.RETURN,
+    GamepadButton.DPAD_UP: keys.UP,
+    GamepadButton.DPAD_DOWN: keys.DOWN,
+    GamepadButton.DPAD_LEFT: keys.LEFT,
+    GamepadButton.DPAD_RIGHT: keys.RIGHT,
+}
+_STICK_KEYS = {
+    GamepadAxis.LEFT_STICK_X: (keys.LEFT, keys.RIGHT),
+    GamepadAxis.LEFT_STICK_Y: (keys.UP, keys.DOWN),
+}
+_DIRECTIONS = {
+    keys.UP: (0, -1),
+    keys.DOWN: (0, 1),
+    keys.LEFT: (-1, 0),
+    keys.RIGHT: (1, 0),
+}
+
+# How far a stick is pushed to move the focus, and let go to move it again.
+_STICK_ON, _STICK_OFF = 0.6, 0.4
+
+# Seconds an arrow is held before the focus moves on by itself, and between moves.
+_REPEAT_AFTER, _REPEAT_EVERY = 0.4, 0.12
 
 
 class UIManager:
@@ -45,12 +78,19 @@ class UIManager:
         # remember where the mouse is.
         self._cursor = Vector2.zero()
 
+        # The arrow being held, by whatever holds it, and when it repeats.
+        self._held_arrow: tuple[object, int] | None = None
+        self._repeat_in = 0.0
+        self._sticks: dict[tuple[int, GamepadAxis], int] = {}
+
         # Subscribe to Engine Input Events
-        self._dispatcher.subscribe(OnMouseEvent, self._on_mouse_event)
-        self._dispatcher.subscribe(OnRawKeyEvent, self._on_key_event)
+        first = self._dispatcher.subscribe
+        first(OnMouseEvent, self._on_mouse_event, priority=_PRIORITY)
+        first(OnRawKeyEvent, self._on_key_event, priority=_PRIORITY)
+        first(GamepadButtonEvent, self._on_gamepad_button, priority=_PRIORITY)
+        first(GamepadAxisEvent, self._on_gamepad_axis, priority=_PRIORITY)
         self._dispatcher.subscribe(TextInputEvent, self._on_text_input)
         self._dispatcher.subscribe(MouseWheelEvent, self._on_wheel_event)
-        self._dispatcher.subscribe(WindowResizeEvent, self._on_resize_event)
 
     def add_element(self, element: UIElement, layer: int = UILayer.CONTENT) -> None:
         """Add a root-level UI element to `layer`.
@@ -143,9 +183,9 @@ class UIManager:
     def set_screen_size(self, width: int, height: int) -> None:
         """Tell the UI the size of the surface its roots lay out against.
 
-        Called once at startup and again whenever the window is resized, so
-        percentage- and anchor-based constraints resolve against the real
-        drawable area.
+        `Application` calls it at startup and on every resize. It is the
+        size the game renders at, which a letterbox makes smaller than the
+        window's.
         """
         new_rect = Rect(0, 0, width, height)
         if new_rect == self._screen_rect:
@@ -166,6 +206,12 @@ class UIManager:
         """Update all managed UI elements."""
         for _, element in self._ordered_roots():
             element.update(dt)
+        if self._held_arrow is None:
+            return
+        self._repeat_in -= dt
+        if self._repeat_in <= 0.0:
+            self._repeat_in = _REPEAT_EVERY
+            self._press(self._held_arrow[1])
 
     def render(self, renderer: UIRenderer) -> None:
         """Draw the entire UI stack using the abstract renderer."""
@@ -285,6 +331,24 @@ class UIManager:
         # keyboard asking to see where focus is.
         if event_type == UIEventType.MOUSE_DOWN:
             self.set_focus(clicked_element)
+            if self._takes_click(pos):
+                event.consumed = True
+
+    def _takes_click(self, position: Vector2) -> bool:
+        """Whether something at `position` keeps a click from the game behind."""
+        for _, root in reversed(self._ordered_roots()):
+            if not root.enabled or not self._root_contains(root, position):
+                continue
+            element: UIElement | None = root.hit_test(position)
+            while element is not None:
+                if (
+                    element.blocks_pointer
+                    or element.focusable
+                    or element.on_click is not None
+                ):
+                    return True
+                element = element.parent
+        return False
 
     def _on_wheel_event(self, event: MouseWheelEvent) -> None:
         """Route a wheel delta to the nearest scrollable under the cursor.
@@ -361,7 +425,8 @@ class UIManager:
         were added and children were parented. A hidden or disabled element is
         skipped along with its whole subtree.
 
-        Rebuilt on each call, not cached.
+        Rebuilt on each call, not cached. The HUD's band is left out: see
+        `UILayer.HUD`.
 
         Returns:
             The focusable elements of the topmost layer that has any.
@@ -379,6 +444,8 @@ class UIManager:
         # makes a modal modal: while an options panel is up, Tab cycles the
         # options and cannot wander into the HUD frozen behind it.
         for layer in sorted(self._layers, reverse=True):
+            if UILayer.HUD <= layer < UILayer.OVERLAY:
+                continue
             ring: list[UIElement] = []
             for root in self._layers[layer]:
                 walk(root, ring)
@@ -444,50 +511,139 @@ class UIManager:
         if isinstance(focused, TextInsertable):
             focused.insert_text(event.text)
 
-    def _on_key_event(self, event: OnRawKeyEvent) -> None:
-        """Handle keyboard events and route to focused element.
+    def focus_towards(self, dx: int, dy: int) -> UIElement | None:
+        """Move focus to the nearest focusable element in a direction.
 
-        Traversal is the fallback, not the first move: the focused element
-        sees the key first, and Tab or an arrow only moves focus if it did
-        not consume it. That is what lets a text input use its arrow keys
-        for the caret while the same keys still traverse a row of buttons.
+        Past the last one it wraps to the far side. With nothing focused, or
+        where there is nothing that way, up and down step along the ring.
+
+        Args:
+            dx: -1 for left, 1 for right, otherwise 0.
+            dy: -1 for up, 1 for down, otherwise 0.
+
+        Returns:
+            The focused element, or None if nothing is focusable.
         """
-        event_type = UIEventType.KEY_DOWN if event.is_down else UIEventType.KEY_UP
+        ring = self.focus_ring()
+        focused = self._focused_element
+        if focused is None or focused not in ring:
+            return self._step_focus(1 if dx + dy > 0 else -1)
 
-        consumed = False
+        def centre(element: UIElement) -> tuple[float, float]:
+            rect = element.rect
+            return rect.x + rect.width / 2, rect.y + rect.height / 2
+
+        x, y = centre(focused)
+        ahead: list[tuple[float, int, UIElement]] = []
+        behind: list[tuple[float, int, UIElement]] = []
+        for order, element in enumerate(ring):
+            if element is focused:
+                continue
+            ex, ey = centre(element)
+            along = (ex - x) * dx + (ey - y) * dy
+            across = abs((ex - x) * dy) + abs((ey - y) * dx)
+            if along > 0:
+                ahead.append((along + 2 * across, order, element))
+            elif along < 0:
+                behind.append((2 * across + along, order, element))
+        found = min(ahead or behind, default=None, key=lambda entry: entry[:2])
+        if found is None:
+            return self._step_focus(1 if dx + dy > 0 else -1)
+        self.set_focus(found[2], visible=True)
+        return found[2]
+
+    def _on_key_event(self, event: OnRawKeyEvent) -> None:
+        """Offer a key to the focused element, then to focus traversal."""
+        code = event.key_code
+        if not event.is_down:
+            self._let_go("keyboard", code)
+            if self._focused_element is not None:
+                self._focused_element.handle_event(
+                    UIEventType.KEY_UP, Vector2(0, 0), code
+                )
+            return
+        if self._press(code, frozenset(event.modifiers)):
+            event.consumed = True
+            self._hold("keyboard", code)
+
+    def _on_gamepad_button(self, event: GamepadButtonEvent) -> None:
+        """Let a pad's cross and A drive the menu that is open."""
+        code = _PAD_KEYS.get(event.button)
+        if code is None:
+            return
+        pad = ("pad", event.controller_id)
+        if not event.is_pressed:
+            self._let_go(pad, code)
+        elif self._press(code):
+            event.consumed = True
+            self._hold(pad, code)
+
+    def _on_gamepad_axis(self, event: GamepadAxisEvent) -> None:
+        """Let a pad's left stick move the focus, as its cross does."""
+        directions = _STICK_KEYS.get(event.axis)
+        if directions is None:
+            return
+        stick = (event.controller_id, event.axis)
+        before = self._sticks.get(stick, 0)
+        now = before
+        if abs(event.value) >= _STICK_ON:
+            now = 1 if event.value > 0 else -1
+        elif abs(event.value) <= _STICK_OFF:
+            now = 0
+        if now == before:
+            return
+        self._sticks[stick] = now
+        if before:
+            self._let_go(stick, directions[before > 0])
+        if now and self._press(directions[now > 0]):
+            self._hold(stick, directions[now > 0])
+
+    def _hold(self, by: object, code: int) -> None:
+        """Start repeating an arrow; any other key is pressed once."""
+        if code in _DIRECTIONS:
+            self._held_arrow = (by, code)
+            self._repeat_in = _REPEAT_AFTER
+
+    def _let_go(self, by: object, code: int) -> None:
+        """Stop repeating an arrow, if this is what was holding it."""
+        if self._held_arrow == (by, code):
+            self._held_arrow = None
+
+    def _press(self, code: int, modifiers: frozenset[int] = frozenset()) -> bool:
+        """Do what a key does here, and say whether it did anything.
+
+        The focused element sees the key first, and Tab or an arrow only
+        moves focus if it did not use it. That is what lets a text input use
+        its arrow keys for the caret while the same keys still traverse a
+        row of buttons.
+        """
         # Widened to `object` first for the same reason `_on_text_input`
         # does it: narrowing `UIElement` through a Protocol leaves mypy
         # with an empty intersection and it calls the body unreachable.
         focused: object = self._focused_element
-        if event.is_down and isinstance(focused, KeyboardEditable):
-            # A press goes to the richer channel instead, not as well as:
-            # one keypress should be handled once. `modifiers` has been on
-            # the event all along and was dropped here, which is why no
-            # widget could tell Left from Shift+Left.
-            consumed = focused.handle_key(event.key_code, frozenset(event.modifiers))
-        elif self._focused_element is not None:
-            consumed = self._focused_element.handle_event(
-                event_type, Vector2(0, 0), event.key_code
-            )
+        if isinstance(focused, KeyboardEditable):
+            if focused.handle_key(code, modifiers):
+                return True
+        elif self._focused_element is not None and self._focused_element.handle_event(
+            UIEventType.KEY_DOWN, Vector2(0, 0), code
+        ):
+            return True
+        if isinstance(focused, TextInsertable) and 32 <= code < 127:
+            # A letter being typed: it arrives as text, and is not a shortcut.
+            return True
 
-        if consumed or not event.is_down:
-            return
+        if code in (keys.RETURN, keys.SPACE):
+            return self._activate_focused()
+        if code == keys.TAB:
+            shifted = bool(modifiers & {keys.L_SHIFT, keys.R_SHIFT})
+            moved = self.focus_previous() if shifted else self.focus_next()
+            return moved is not None
+        if code in _DIRECTIONS:
+            return self.focus_towards(*_DIRECTIONS[code]) is not None
+        return False
 
-        if event.key_code in (keys.RETURN, keys.SPACE):
-            self._activate_focused()
-        elif event.key_code == keys.TAB:
-            shifted = bool(event.modifiers & {keys.L_SHIFT, keys.R_SHIFT})
-            if shifted:
-                self.focus_previous()
-            else:
-                self.focus_next()
-        elif event.key_code in (keys.DOWN, keys.RIGHT):
-            self.focus_next()
-        elif event.key_code in (keys.UP, keys.LEFT):
-            self.focus_previous()
-
-    def _activate_focused(self) -> None:
-        """Fire the focused element's click callback.
+    def _activate_focused(self) -> bool:
+        """Activate the focused element, and say whether there was one to.
 
         This is what Enter and Space do on a focused button.
 
@@ -497,12 +653,8 @@ class UIManager:
         """
         element = self._focused_element
         if element is None or not element.enabled or not element.visible:
-            return
+            return False
         if element not in self.focus_ring():
-            return
-        if element.on_click is not None:
-            element.on_click(element)
-
-    def _on_resize_event(self, event: WindowResizeEvent) -> None:
-        """Re-lay the UI out against the new window size."""
-        self.set_screen_size(event.width, event.height)
+            return False
+        element.activate()
+        return True

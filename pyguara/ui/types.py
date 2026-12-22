@@ -38,7 +38,10 @@ class UILayer(IntEnum):
     """The default. A menu, a screen's own widgets."""
 
     HUD = 200
-    """In-world readouts that stay up while the game runs."""
+    """In-world readouts that stay up while the game runs.
+
+    Reached by the pointer only: the arrow keys, Space and a pad belong to the
+    game while no menu is open."""
 
     OVERLAY = 300
     """Modals: a pause menu, an options panel, a dialog."""

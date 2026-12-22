@@ -95,6 +95,11 @@ class Checkbox(Widget):
             **text_style(self.theme.fonts),
         )
 
+    def activate(self) -> None:
+        """Flip the box, as a click does."""
+        self.toggle()
+        super().activate()
+
     def _process_input(
         self, event_type: UIEventType, position: Vector2, button: int
     ) -> bool:

@@ -88,8 +88,8 @@ def test_layout_pass_is_dirty_gated() -> None:
     assert root.rect.width == 800
 
 
-def test_resize_event_relayouts() -> None:
-    """A WindowResizeEvent updates the screen rect and re-lays out."""
+def test_a_new_screen_size_relayouts() -> None:
+    """The size comes from `Application`: a window's own is not the game's."""
     dispatcher = EventDispatcher()
     mgr = UIManager(dispatcher)
     mgr.set_screen_size(800, 600)
@@ -99,7 +99,8 @@ def test_resize_event_relayouts() -> None:
     mgr.render(MagicMock(spec=UIRenderer))
     assert root.rect.width == 800
 
-    dispatcher.dispatch(WindowResizeEvent(width=1024, height=768))
+    dispatcher.dispatch(WindowResizeEvent(width=1920, height=1200))
+    mgr.set_screen_size(1024, 768)
     mgr.render(MagicMock(spec=UIRenderer))
     assert (root.rect.width, root.rect.height) == (1024, 768)
 

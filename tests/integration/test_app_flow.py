@@ -73,6 +73,7 @@ def app_container() -> DIContainer:
     # However, MyPy might complain if Window definition says it's read-only property.
     # We'll ignore the assignment here if needed, or rely on MagicMock flexibility.
     mock_window.is_open = True
+    mock_window.width, mock_window.height = 1280, 720
 
     c.register_instance(Window, mock_window)
     # spec= so isinstance() (wayfinder ticket 33) sees a real UIRenderer/

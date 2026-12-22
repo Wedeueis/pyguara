@@ -33,18 +33,27 @@ class OnActionEvent(Event):
 
 @dataclass
 class OnRawKeyEvent(Event):
-    """Fired when a physical key is pressed/released (low-level)."""
+    """Fired when a physical key is pressed/released (low-level).
+
+    `consumed` is set by a handler that used the press, such as the UI for a
+    click on a button. A press that was used drives no action.
+    """
 
     key_code: int
     is_down: bool
     modifiers: set[int]
     timestamp: float = field(default_factory=time.time)
     source: Any = None
+    consumed: bool = False
 
 
 @dataclass
 class OnMouseEvent(Event):
-    """Fired on mouse activity."""
+    """Fired on mouse activity.
+
+    `consumed` is set by a handler that used the press, such as the UI for a
+    click on a button. A press that was used drives no action.
+    """
 
     position: tuple[int, int]
     button: int = 0
@@ -52,6 +61,7 @@ class OnMouseEvent(Event):
     is_motion: bool = False
     timestamp: float = field(default_factory=time.time)
     source: Any = None
+    consumed: bool = False
 
 
 @dataclass
@@ -71,13 +81,18 @@ class InputContextChangedEvent(Event):
 
 @dataclass
 class GamepadButtonEvent(Event):
-    """Fired when a gamepad button is pressed or released."""
+    """Fired when a gamepad button is pressed or released.
+
+    `consumed` is set by a handler that used the press, such as the UI for a
+    click on a button. A press that was used drives no action.
+    """
 
     controller_id: int  # Which controller (0-3)
     button: GamepadButton
     is_pressed: bool  # True for press, False for release
     timestamp: float = field(default_factory=time.time)
     source: Any = None
+    consumed: bool = False
 
 
 @dataclass
