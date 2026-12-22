@@ -234,6 +234,70 @@ class CharacterMover:
             blocking,
         )
 
+    def slide(
+        self,
+        position: Vector2,
+        half_extents: Vector2,
+        lost: Vector2,
+        entity_id: int | str | None = None,
+    ) -> tuple[Vector2, Vector2]:
+        """Spend motion a diagonal wall stopped, along the wall.
+
+        For a character with no ground, after a `move()` that was blocked. A
+        wall square to the motion takes it all, as before. A wall up to 63
+        degrees from the motion takes the part that points into it. A corner
+        overlapped by no more than two pixels is slipped round.
+
+        Args:
+            position: Where the character is, from `MoveResult.position`.
+            half_extents: Half width and half height of its box.
+            lost: The motion `move()` did not make on each axis that was
+                blocked, and 0 on one that was not.
+            entity_id: The character, excluded from the tests.
+
+        Returns:
+            Where it ended up, and the motion still unspent on the axis of the
+            larger `lost`: the other is 0.
+        """
+        horizontal = abs(lost.x) >= abs(lost.y)
+        step = 1 if (lost.x if horizontal else lost.y) > 0 else -1
+        ahead = abs(lost.x if horizontal else lost.y)
+        across = lost.y if horizontal else lost.x
+        x, y = position.x, position.y
+
+        def free(forward: int, aside: int) -> bool:
+            by_x, by_y = (forward, aside) if horizontal else (aside, forward)
+            centre = Vector2(x + by_x, y + by_y)
+            found = self._overlaps(centre, half_extents, centre.x, True, entity_id)
+            return found is None
+
+        side = 1 if across > 0 else -1
+        while True:
+            aside = 0
+            if not free(step, 0):
+                # Two pixels aside first: where that is blocked, so is one.
+                if not free(step, 2 * side):
+                    side = -side
+                    if not free(step, 2 * side):
+                        ahead = 0.0
+                        break
+                aside = side if free(step, side) else 2 * side
+            # How far along the wall the motion reaches, times the length of
+            # one step along it, against that length squared.
+            reach = ahead + aside * across
+            if reach < 1 + aside * aside:
+                ahead = max(reach, 0.0)
+                break
+            ahead -= 1
+            across -= aside
+            x += step if horizontal else aside
+            y += aside if horizontal else step
+        # Never -0.0, which would not compare equal once written out.
+        unspent = step * ahead + 0.0
+        return Vector2(x, y), (
+            Vector2(unspent, 0.0) if horizontal else Vector2(0.0, unspent)
+        )
+
     def probe(
         self,
         position: Vector2,

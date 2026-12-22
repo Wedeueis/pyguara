@@ -492,6 +492,17 @@ top-down step, and level with pymunk's mirror. Pymunk's mirror holds
 static boxes only, so one dynamic body anywhere sends every probe to
 Chipmunk; Rapier's sweep queries the whole world and has no such case.
 
+**A body pressed on a wall** also asks whether it can slide along it, three
+or four `overlap_box` calls from Python. 500 bodies, release build, median of
+80 ticks, `TopDownSystem.update`:
+
+| 500 bodies | before sliding | with it |
+| --- | ---: | ---: |
+| walking free | 1.94 | 2.05 |
+| all pressed on a flat wall | 2.36 | 7.51 |
+
+About 10 us for each body that is blocked, and nothing for one that is not.
+
 ### Rapier's substep count -- what 1, 2 and 4 buy
 
 `tools/substep_probe.py`, 2026-11-19. Wired as bootstrap wires it, with a

@@ -68,7 +68,41 @@ def step_body(
         entity_id,
     )
     transform.position = result.position - collider_offset
-    body._remainder = result.remainder
+    before, body._remainder = body._remainder, result.remainder
+    if result.hit_x or result.hit_y:
+        # From where it was put, as the batched step has it: the same last bit.
+        made = transform.position + collider_offset - centre
+        _slide(
+            mover,
+            entity_id,
+            body,
+            transform,
+            half_extents,
+            collider_offset,
+            before.x + body.velocity.x * delta_time - made.x if result.hit_x else 0.0,
+            before.y + body.velocity.y * delta_time - made.y if result.hit_y else 0.0,
+        )
+
+
+def _slide(
+    mover: CharacterMover,
+    entity_id: str,
+    body: TopDownBody,
+    transform: Transform,
+    half_extents: Vector2,
+    offset: Vector2,
+    lost_x: float,
+    lost_y: float,
+) -> None:
+    """Spend the motion a solid stopped along it, where it is diagonal."""
+    position, unspent = mover.slide(
+        transform.position + offset, half_extents, Vector2(lost_x, lost_y), entity_id
+    )
+    transform.position = position - offset
+    remainder = body._remainder
+    body._remainder = Vector2(
+        unspent.x if lost_x else remainder.x, unspent.y if lost_y else remainder.y
+    )
 
 
 class TopDownSystem:
@@ -210,13 +244,31 @@ class TopDownSystem:
         # double answers to any name with something that is not an answer.
         if type(steps) is not list or len(steps) != len(rows):
             return moving
-        for entry, step in zip(batched, steps, strict=True):
+        for entry, row, step in zip(batched, rows, steps, strict=True):
             if step is None:
                 rest.append(entry)
                 continue
             x, y, remainder_x, remainder_y = step
-            entry[2].position = Vector2(x, y)
-            entry[1]._remainder = Vector2(remainder_x, remainder_y)
+            body, transform = entry[1], entry[2]
+            transform.position = Vector2(x, y)
+            body._remainder = Vector2(remainder_x, remainder_y)
+            asked_x = row[8] + row[6] * delta_time
+            asked_y = row[9] + row[7] * delta_time
+            made_x, made_y = x + row[2] - row[0], y + row[3] - row[1]
+            # A whole pixel asked for and not made: a solid stopped it.
+            hit_x = round(asked_x) != round(made_x)
+            hit_y = round(asked_y) != round(made_y)
+            if hit_x or hit_y:
+                _slide(
+                    self._mover,
+                    entry[0],
+                    body,
+                    transform,
+                    Vector2(row[4], row[5]),
+                    Vector2(row[2], row[3]),
+                    asked_x - made_x if hit_x else 0.0,
+                    asked_y - made_y if hit_y else 0.0,
+                )
         return rest
 
     def _separate_actors(self) -> None:
