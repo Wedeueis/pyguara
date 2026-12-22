@@ -30,7 +30,7 @@ logger = get_logger(__name__)
 @dataclass(frozen=True, slots=True)
 class _Pending:
     data: Any
-    save_version: int
+    save_version: int | None
     fmt: SerializationFormat
 
 
@@ -74,7 +74,7 @@ class QuickSaver:
         self,
         key: str,
         data: Any,
-        save_version: int = 1,
+        save_version: int | None = None,
         fmt: SerializationFormat = SerializationFormat.JSON,
     ) -> None:
         """Ask for `data` to be saved. Returns at once, whatever the disk is doing.
@@ -82,7 +82,7 @@ class QuickSaver:
         Args:
             key: The save's key.
             data: A value this caller will not mutate afterwards.
-            save_version: The schema version, for migrations.
+            save_version: The schema version. Defaults to the current one.
             fmt: Serialization format.
 
         Raises:

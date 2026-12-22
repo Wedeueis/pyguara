@@ -9,6 +9,8 @@ Provides save/load functionality with:
 
 from pyguara.persistence.manager import (
     CONTAINER_FORMAT_VERSION,
+    LoadResult,
+    LoadStatus,
     PersistenceManager,
     UnsupportedSaveFormatError,
 )
@@ -37,6 +39,8 @@ __all__ = [
     "BackupCapableStorage",
     "FileStorageBackend",
     "HeaderReadableStorage",
+    "LoadResult",
+    "LoadStatus",
     "Migration",
     "MigrationError",
     "MigrationManager",

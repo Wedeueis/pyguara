@@ -91,8 +91,7 @@ def user_data_path(
     `~/Library/Application Support/<app>` on macOS. The directory is
     created if absent.
 
-    Opt-in: the engine's default is `"saves"` relative to the working
-    directory, which suits a checkout and not an installed game.
+    What `pyguara.run(..., app_name=...)` saves to by itself.
 
     Args:
         app_name: The game's name, used as the directory name.
@@ -137,11 +136,10 @@ class FileStorageBackend:
         """Initialize the file storage.
 
         Args:
-            base_path: Directory where files will be stored. Created if
-                absent.
+            base_path: Directory where files will be stored. Created by the
+                first save.
         """
         self.base_path = base_path
-        os.makedirs(self.base_path, exist_ok=True)
         self._sweep_temp_files()
 
     @classmethod
@@ -226,6 +224,7 @@ class FileStorageBackend:
         path = self._path_for(key)
         self._rotate_backup(path, key)
         try:
+            os.makedirs(self.base_path, exist_ok=True)
             _atomic_write_bytes(path, blob)
             logger.debug("Saved '%s' (%d bytes)", key, len(blob))
             return True

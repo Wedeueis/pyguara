@@ -70,6 +70,7 @@ class ConfigManager:
         event_dispatcher: EventDispatcher | None = None,
         logger: EngineLogger | None = None,
         file_path: str | Path | None = None,
+        defaults_path: str | Path | None = None,
     ) -> None:
         """Initialise the manager with default settings.
 
@@ -77,9 +78,12 @@ class ConfigManager:
             event_dispatcher: If given, config events are dispatched here.
             logger: Where load, save and validation problems are reported.
             file_path: Default path for `load()` and `save()`.
+            defaults_path: A file to start from while there is none at
+                `file_path`: the settings a game ships with.
         """
         self._config = GameConfig()
         self._file_path = Path(file_path) if file_path else DEFAULT_CONFIG_PATH
+        self._defaults_path = Path(defaults_path) if defaults_path else None
         self._dispatcher = event_dispatcher
         self._logger = logger
         self._validator = ConfigValidator()
@@ -182,6 +186,12 @@ class ConfigManager:
         """
         target_path = Path(file_path) if file_path else self._file_path
 
+        shipped = self._defaults_path
+        if not target_path.exists() and shipped is not None and shipped.is_file():
+            loaded = self.load(shipped)
+            self.save(target_path)
+            return loaded
+
         if not target_path.exists():
             self._log(
                 ValidationSeverity.WARNING,
@@ -241,8 +251,11 @@ class ConfigManager:
 
         try:
             target_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(target_path, "w", encoding="utf-8") as handle:
+            # Beside it, then over it: a crash halfway leaves the old settings.
+            partial = target_path.with_name(target_path.name + ".tmp")
+            with open(partial, "w", encoding="utf-8") as handle:
                 json.dump(self._document(), handle, indent=4)
+            os.replace(partial, target_path)
         except (OSError, TypeError) as error:
             if self._logger:
                 self._logger.error(f"Failed to save config to {target_path}: {error}")

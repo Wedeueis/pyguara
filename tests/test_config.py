@@ -1,3 +1,4 @@
+import json
 from unittest.mock import mock_open, patch
 
 import pytest
@@ -46,19 +47,31 @@ def test_load_valid_config():
     assert manager.config.audio.master_volume == 0.5
 
 
-def test_load_missing_file_creates_default():
-    manager = ConfigManager()
+def test_load_missing_file_creates_default(tmp_path):
+    path = tmp_path / "config" / "game_config.json"
+    manager = ConfigManager(file_path=path)
 
-    # A missing file makes load() fall through to save(), which opens for write.
-    with (
-        patch("pathlib.Path.exists", return_value=False),
-        patch("builtins.open", mock_open()) as mocked_file,
-    ):
-        success = manager.load()
+    assert manager.load()
+    assert json.loads(path.read_text())["display"]["screen_width"] == (
+        manager.config.display.screen_width
+    )
+    assert [p.name for p in path.parent.iterdir()] == [path.name]
 
-    assert success
-    # Should have written defaults
-    mocked_file.assert_called_with(manager._file_path, "w", encoding="utf-8")
+
+def test_a_missing_file_starts_from_the_settings_the_game_ships(tmp_path):
+    shipped = tmp_path / "shipped.json"
+    shipped.write_text(json.dumps({"display": {"screen_width": 999}}))
+    path = tmp_path / "player" / "game_config.json"
+
+    manager = ConfigManager(file_path=path, defaults_path=shipped)
+    assert manager.load()
+    assert manager.config.display.screen_width == 999
+    assert json.loads(path.read_text())["display"]["screen_width"] == 999
+
+    shipped.write_text(json.dumps({"display": {"screen_width": 111}}))
+    again = ConfigManager(file_path=path, defaults_path=shipped)
+    again.load()
+    assert again.config.display.screen_width == 999
 
 
 def test_update_setting_fires_event(event_dispatcher):

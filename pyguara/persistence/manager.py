@@ -5,12 +5,14 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
+from enum import Enum
 from importlib.metadata import PackageNotFoundError, version
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from pyguara.log import get_logger
+from pyguara.persistence.migration import MigrationError, MigrationManager
 from pyguara.persistence.serializer import Serializer
 from pyguara.persistence.types import (
     BackupCapableStorage,
@@ -19,9 +21,6 @@ from pyguara.persistence.types import (
     SerializationFormat,
     StorageBackend,
 )
-
-if TYPE_CHECKING:
-    from pyguara.persistence.migration import MigrationManager
 
 logger = get_logger(__name__)
 
@@ -37,6 +36,40 @@ class UnsupportedSaveFormatError(Exception):
     quarantine a perfectly good save and promote an older backup over it,
     so recovery is deliberately *not* attempted for this one.
     """
+
+
+class LoadStatus(Enum):
+    """What became of a load, for a game to tell its player."""
+
+    LOADED = "loaded"
+    RECOVERED = "recovered"
+    """The save was unreadable; its previous version was loaded instead."""
+    MISSING = "missing"
+    CORRUPT = "corrupt"
+    TOO_NEW = "too_new"
+    """Written by a later version of the game. Left untouched."""
+    NOT_MIGRATED = "not_migrated"
+    """Older than this version can upgrade, or its upgrade failed. Untouched."""
+
+
+@dataclass(frozen=True)
+class LoadResult:
+    """What `PersistenceManager.load` found.
+
+    Attributes:
+        status: What happened.
+        data: The object, or None when there is none to give.
+        message: Why there is none, for a log or a bug report.
+    """
+
+    status: LoadStatus
+    data: Any = None
+    message: str = ""
+
+    @property
+    def ok(self) -> bool:
+        """Whether `data` is a save, first-hand or recovered."""
+        return self.status in (LoadStatus.LOADED, LoadStatus.RECOVERED)
 
 
 CONTAINER_FORMAT_VERSION = 1
@@ -92,7 +125,7 @@ class PersistenceManager:
         self,
         key: str,
         data: Any,
-        save_version: int = 1,
+        save_version: int | None = None,
         compress: bool = False,
         fmt: SerializationFormat = SerializationFormat.JSON,
     ) -> bool:
@@ -105,6 +138,7 @@ class PersistenceManager:
             key: Unique identifier for this save data (e.g. "player_save_1").
             data: The object to save.
             save_version: The schema version of the data, for migrations.
+                Defaults to the migration manager's current one, or 1.
             compress: If True, gzip the serialized payload before writing.
             fmt: Serialization format. JSON (the default) stays
                 human-readable; MSGPACK is more compact.
@@ -113,6 +147,9 @@ class PersistenceManager:
             True if the blob was written, False if serialization or the
             storage write failed.
         """
+        if save_version is None:
+            migrations = self.migration_manager
+            save_version = 1 if migrations is None else migrations.current_version
         try:
             payload = self.serializer.serialize(data, format_type=fmt)
             if compress:
@@ -141,34 +178,84 @@ class PersistenceManager:
         return True
 
     def load_data(self, key: str, verify_integrity: bool = True) -> Any | None:
-        """Load an object from storage.
+        """Load an object from storage, or None when there is none to load.
+
+        `load` says why there is none, which a player deserves to know before
+        a new game overwrites the slot.
 
         Args:
             key: Unique identifier for the save data.
-            verify_integrity: If True, validate the payload's MD5 checksum
+            verify_integrity: If True, validate the payload's checksum
                 before deserializing.
 
         Returns:
-            The deserialized object, or None if the key is absent, the blob
-            is corrupt, or a migration failed.
+            The deserialized object, or None.
+        """
+        return self.load(key, verify_integrity).data
+
+    def load(self, key: str, verify_integrity: bool = True) -> LoadResult:
+        """Load an object from storage, and say how it went.
+
+        Only damaged bytes are replaced by the save's previous version. A
+        save this build is too old for, or cannot upgrade, is a good save:
+        it stays where it is.
+
+        Args:
+            key: Unique identifier for the save data.
+            verify_integrity: If True, validate the payload's checksum
+                before deserializing.
+
+        Returns:
+            The status, with the object when there is one.
         """
         blob = self.storage.load(key)
         if blob is None:
-            logger.warning(f"No data found for key '{key}'")
-            return None
+            logger.info(f"No data found for key '{key}'")
+            return LoadResult(LoadStatus.MISSING, message=f"no save named '{key}'")
 
         try:
-            return self._decode(key, blob, verify_integrity)
+            data, save_version = self._decode(key, blob, verify_integrity)
         except UnsupportedSaveFormatError as e:
-            # Not damaged, just newer. Recovering would quarantine a good
-            # save and promote an older backup over it.
             logger.error(f"Refusing to load '{key}': {e}")
-            return None
+            return LoadResult(LoadStatus.TOO_NEW, message=str(e))
         except Exception as primary_error:
             logger.error(f"Failed to load data '{key}': {primary_error}")
-            return self._recover_from_backup(key, verify_integrity)
+            return self._recover_from_backup(key, verify_integrity, str(primary_error))
+        return self._upgrade(key, data, save_version, LoadStatus.LOADED)
 
-    def _recover_from_backup(self, key: str, verify_integrity: bool) -> Any | None:
+    def _upgrade(
+        self, key: str, data: Any, save_version: int, status: LoadStatus
+    ) -> LoadResult:
+        """Bring decoded data to the current schema version.
+
+        Args:
+            key: Unique identifier, for the messages.
+            data: What the save held.
+            save_version: The schema version it was written with.
+            status: What to report when it can be used.
+
+        Returns:
+            The data, or why it cannot be used.
+        """
+        migrations = self.migration_manager
+        if migrations is None or save_version == migrations.current_version:
+            return LoadResult(status, data)
+        if save_version > migrations.current_version:
+            message = (
+                f"save '{key}' has schema version {save_version}, but this build "
+                f"knows up to {migrations.current_version}"
+            )
+            logger.error(f"Refusing to load: {message}")
+            return LoadResult(LoadStatus.TOO_NEW, message=message)
+        try:
+            return LoadResult(status, migrations.migrate(data, save_version))
+        except (MigrationError, ValueError) as e:
+            logger.error(f"Could not upgrade save '{key}': {e}")
+            return LoadResult(LoadStatus.NOT_MIGRATED, message=str(e))
+
+    def _recover_from_backup(
+        self, key: str, verify_integrity: bool, reason: str
+    ) -> LoadResult:
         """Try the previous value of `key` after the primary failed to decode.
 
         The atomic write already rules out a torn file, so a primary that
@@ -184,23 +271,25 @@ class PersistenceManager:
         Args:
             key: Unique identifier for the data.
             verify_integrity: Passed through to the decode.
+            reason: Why the primary did not decode.
 
         Returns:
-            The recovered object, or None if there is no usable backup.
+            The recovered object, or CORRUPT if there is no usable backup.
         """
+        lost = LoadResult(LoadStatus.CORRUPT, message=reason)
         if not isinstance(self.storage, BackupCapableStorage):
-            return None
+            return lost
 
         backup = self.storage.load_backup(key)
         if backup is None:
             logger.error(f"No backup available for '{key}'; data is unrecoverable")
-            return None
+            return lost
 
         try:
-            data = self._decode(key, backup, verify_integrity)
+            data, save_version = self._decode(key, backup, verify_integrity)
         except Exception as backup_error:
             logger.error(f"Backup for '{key}' is also unusable: {backup_error}")
-            return None
+            return lost
 
         logger.warning(
             f"Recovered '{key}' from its backup; the primary save was unreadable"
@@ -209,9 +298,9 @@ class PersistenceManager:
         if not self.storage.save(key, backup):
             # The caller still gets its data; only the self-heal failed.
             logger.error(f"Could not promote the backup of '{key}' to primary")
-        return data
+        return self._upgrade(key, data, save_version, LoadStatus.RECOVERED)
 
-    def _decode(self, key: str, blob: bytes, verify_integrity: bool) -> Any:
+    def _decode(self, key: str, blob: bytes, verify_integrity: bool) -> tuple[Any, int]:
         """Turn one blob back into the object it was framed from.
 
         Raises rather than returning None so the caller can tell "this blob
@@ -224,7 +313,7 @@ class PersistenceManager:
             verify_integrity: Validate the payload checksum.
 
         Returns:
-            The deserialized object, migrated if a migration applies.
+            The deserialized object and the schema version it was saved with.
 
         Raises:
             ValueError: If the header is missing or the checksum disagrees.
@@ -257,16 +346,7 @@ class PersistenceManager:
 
         data = self.serializer.deserialize(payload, format_type=fmt)
 
-        if self.migration_manager and isinstance(data, dict):
-            save_version = meta_dict.get("save_version", 1)
-            if self.migration_manager.needs_migration(save_version):
-                logger.info(
-                    f"Migrating save data '{key}' from v{save_version} "
-                    f"to v{self.migration_manager.current_version}"
-                )
-                data = self.migration_manager.migrate(data, save_version)
-
-        return data
+        return data, int(meta_dict.get("save_version", 1))
 
     def list_saves(self) -> list[str]:
         """Return every key currently in storage.

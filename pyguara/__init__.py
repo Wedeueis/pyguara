@@ -23,6 +23,8 @@ def run(
     configure: Configure | None = None,
     register_sections: RegisterSections | None = None,
     setup: Setup | None = None,
+    app_name: str | None = None,
+    app_author: str | None = None,
 ) -> None:
     """Build the engine, run `scene` until the window closes, and shut down.
 
@@ -38,6 +40,9 @@ def run(
             sections before the configuration loads.
         setup: Optional hook to add to the container before the
             application is built from it.
+        app_name: The game's name. With one, its settings, saves, logs and
+            crash reports go in the player's data folder.
+        app_author: Vendor name, used only on Windows.
     """
     from pyguara.application import bootstrap
 
@@ -46,4 +51,6 @@ def run(
         configure=configure,
         register_sections=register_sections,
         setup=setup,
+        app_name=app_name,
+        app_author=app_author,
     )

@@ -17,6 +17,28 @@ if TYPE_CHECKING:
 _UNCHANGED: Final[Any] = object()
 
 
+_LARGEST_LOG = 2_000_000
+
+
+def _start_file(path: Path | None) -> str:
+    """Set a large log aside, so logs take a bounded amount of disk.
+
+    Returns:
+        Why the file cannot be written, or an empty string.
+    """
+    if path is None:
+        return ""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists() and path.stat().st_size > _LARGEST_LOG:
+            path.replace(path.with_name(path.name + ".1"))
+        with open(path, "a", encoding="utf-8"):
+            pass
+    except OSError as error:
+        return f"Not logging to a file: {error}"
+    return ""
+
+
 class LogManager:
     """Creates and configures `EngineLogger` instances from shared settings.
 
@@ -69,6 +91,7 @@ class LogManager:
         with self._lock:
             self._level = level
             self._log_file = Path(log_file) if log_file else None
+            problem = _start_file(self._log_file)
             self._console = console
             self._propagate = propagate
             if dispatcher is not _UNCHANGED:
@@ -86,6 +109,8 @@ class LogManager:
                     console_output=self._console,
                     propagate=self._propagate,
                 )
+        if problem:
+            self.get_logger(__name__).warning(problem)
 
     def get_logger(self, name: str) -> EngineLogger:
         """Return the logger for a name, creating it on first request.
