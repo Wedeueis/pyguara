@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-22
+
 ### Added
 - **A native error dialog when a shipped game cannot start** (#518). A crash in a build with no console shows the player the error and where the report was written. `pyguara new` projects install the crash reporter.
 - **`display.software_fallback`** (#518): a game can choose to start on the software renderer when there is no usable GPU. The engine still never switches on its own.
@@ -41,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`pyguara atlas --incremental` and `--watch`** (#581). The first skips a build whose files and settings match the last one; the second rebuilds on every change under `-i`.
 
 ### Changed
+- **Upgrading from 0.8.0:** a few changes can make a working game raise or look different. `games/` is now `examples/` and the root `main.py` is gone. Prefab data that does not fit a field's type, a missing child prefab, a missing texture or audio file, and an entity id already in use all raise `ValueError` where they used to pass, warn or replace. A prefab's children are now destroyed with it. `Tilemap.tile_size` is read-only and raises on rectangular tiles. A `.ttf` or `.otf` loads as a `Font`, not a `BlobResource`. `load_atlas` pins the atlas, released with `unload(metadata_path)`. `pyguara atlas` packs subfolders and uses skyline packing, so a rebuilt atlas has new names for nested sprites and a new layout; `--flat` and `--packer shelf` keep the old ones. Sprites no longer clear the frame first, so a scene's clear colour shows behind them, and sprites off camera are skipped unless `Scene.cull_sprites` is off.
 - **`games/` is now `examples/`** (#511). Each demo carries its own `tests/` and a `DESIGN.md`; `make run` takes `DEMO=<name>`. `tools/slice_spritesheet.py` moved into its demo, as `python -m examples.guara_falcao.slice_spritesheet` (#513).
 - **A graphics device that cannot be opened raises `NoGraphicsAdapterError`** (#518), as a missing adapter does.
 - **Atlas metadata gains `pages`, and `offset` and `page` per region** (#527). Older metadata still loads, and trimming and fitting are off unless asked for.
@@ -672,6 +675,7 @@ issues rather than fixed in place — #16, #19, #28, #37, #40, #43, #46, #49,
 
 ---
 
+[0.9.0]: https://github.com/wedeueis/pyguara/compare/v0.8.0-alpha...v0.9.0-alpha
 [0.8.0]: https://github.com/wedeueis/pyguara/compare/v0.7.0-alpha...v0.8.0-alpha
 [0.7.0]: https://github.com/wedeueis/pyguara/compare/v0.6.0-alpha...v0.7.0-alpha
 [0.6.0]: https://github.com/wedeueis/pyguara/compare/v0.5.0-alpha...v0.6.0-alpha
