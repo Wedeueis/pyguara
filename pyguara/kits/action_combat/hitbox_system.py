@@ -9,17 +9,20 @@ from pyguara.kits.action_combat.health import Health
 from pyguara.kits.action_combat.hitbox import Hitbox
 from pyguara.kits.action_combat.hurtbox import Hurtbox
 from pyguara.kits.stats import StatBlock
-from pyguara.physics.events import OnTriggerEnter
+from pyguara.physics.events import OnVolumeEnter
 
 
 class HitboxSystem:
-    """Applies damage when a `Hitbox`'s `TriggerVolume` enters a `Hurtbox`.
+    """Applies damage when a `Hitbox`'s active `TriggerVolume` meets a `Hurtbox`.
+
+    Each target is hit once for each time the volume is switched on, whether
+    it walks in or was standing there already.
 
     Purely event-driven -- `update()` is a no-op present only to satisfy
     `pyguara.systems.protocols.System` for `SystemManager` registration.
     `TriggerSystem` (registered separately) is what actually builds and
     maintains the `Hitbox` entity's sensor collider; this only reacts to
-    the `OnTriggerEnter` that produces.
+    the `OnVolumeEnter` it dispatches, so without it nothing is hit.
     """
 
     def __init__(
@@ -29,18 +32,18 @@ class HitboxSystem:
 
         Args:
             entity_manager: Source of the two entities in a hit.
-            dispatcher: Subscribed to for `OnTriggerEnter`; also where
+            dispatcher: Subscribed to for `OnVolumeEnter`; also where
                 `apply_damage()` dispatches `DamageDealt`.
         """
         self._entity_manager = entity_manager
         self._dispatcher = dispatcher
-        dispatcher.subscribe(OnTriggerEnter, self._on_trigger_enter)
+        dispatcher.subscribe(OnVolumeEnter, self._on_volume_enter)
 
     def update(self, dt: float) -> None:
         """No-op: see class docstring."""
 
-    def _on_trigger_enter(self, event: OnTriggerEnter) -> None:
-        trigger_entity = self._entity_manager.get_entity(event.trigger_entity)
+    def _on_volume_enter(self, event: OnVolumeEnter) -> None:
+        trigger_entity = self._entity_manager.get_entity(event.volume_entity)
         if trigger_entity is None or not trigger_entity.has_component(Hitbox):
             return
         hitbox = trigger_entity.get_component(Hitbox)

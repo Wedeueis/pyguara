@@ -167,8 +167,6 @@ class MovementSystem:
             transform = entity.get_component(Transform)
             velocity = entity.get_component(Velocity)
             transform.position += velocity.value * dt
-            # Anything mirroring the component keeps the old value otherwise.
-            self._entities.notify_component_changed(entity.id, Transform)
 ```
 
 For simulated rigid bodies, do not hand-roll this: add `RigidBody` /
@@ -425,7 +423,7 @@ and in what order, is in
 - [PyGuara Repository](https://github.com/Wedeueis/pyguara)
 - [Python Type Hints (PEP 484)](https://peps.python.org/pep-0484/)
 - [wgpu](https://wgpu.rs) and [pygame-ce Documentation](https://pyga.me/docs/)
-- [Pymunk Documentation](http://www.pymunk.org/)
+- [Rapier Documentation](https://rapier.rs/docs/)
 - [ECS FAQ](https://github.com/SanderMertens/ecs-faq)
 - [Game Programming Patterns](https://gameprogrammingpatterns.com/)
 

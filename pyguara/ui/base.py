@@ -95,7 +95,15 @@ class Scrollable(Protocol):
 
 
 class UIElement(ABC):
-    """Base class for all UI components."""
+    """Base class for all UI components.
+
+    Attributes:
+        blocks_pointer: Whether a click on it stays out of the game behind,
+            as on a panel's background. A focusable element, or one with an
+            `on_click`, always takes its clicks.
+    """
+
+    blocks_pointer: bool = False
 
     def __init__(
         self,
@@ -257,6 +265,11 @@ class UIElement(ABC):
         self.focus_visible = visible and focused
         if self.state not in (UIElementState.PRESSED, UIElementState.HOVERED):
             self.state = self._resting_state()
+
+    def activate(self) -> None:
+        """Do what a click does. Enter, Space and a pad's A call it on the focus."""
+        if self.on_click is not None:
+            self.on_click(self)
 
     def set_enabled(self, enabled: bool) -> None:
         """Enable or disable the element, and show it.

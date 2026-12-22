@@ -611,6 +611,7 @@ class TestSwitchToUnwindsTheStack:
         manager.register(game)
         manager.register(menu)
         game.system_manager = Mock()
+        game.system_manager.get_all_systems.return_value = []
 
         manager.switch_to("game")
         manager.push_scene("menu")

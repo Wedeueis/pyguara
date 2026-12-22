@@ -1,15 +1,18 @@
 """Physics and spatial debugger tool."""
 
 from pyguara.common.components import Transform
-from pyguara.common.types import Color, Rect, Vector2
+from pyguara.common.types import Color
 from pyguara.di.container import DIContainer
 from pyguara.graphics.protocols import UIRenderer
+from pyguara.physics.bounds import collider_outline
 from pyguara.physics.components import Collider
+from pyguara.physics.debug_draw import colliders_of, draw_outline
+from pyguara.physics.types import ShapeType
 from pyguara.tools.base import Tool
 
 
 class PhysicsDebugger(Tool):
-    """Visualizes physics boundaries and colliders overlay."""
+    """Draws the active scene's colliders over the picture, sensors apart."""
 
     def __init__(self, container: DIContainer) -> None:
         """Initialize the debugger.
@@ -19,7 +22,7 @@ class PhysicsDebugger(Tool):
         """
         super().__init__("physics_debugger", container)
         self._collider_color = Color(0, 255, 0)
-        self._trigger_color = Color(255, 255, 0)
+        self._sensor_color = Color(255, 255, 0)
         self._center_color = Color(255, 0, 0)
 
     def update(self, dt: float) -> None:
@@ -27,38 +30,28 @@ class PhysicsDebugger(Tool):
         pass
 
     def render(self, renderer: UIRenderer) -> None:
-        """Draw wireframes over entities with colliders.
+        """Draw every collider's outline where the scene's camera shows it.
 
         Args:
             renderer: UI Renderer (backend-agnostic).
         """
-        entities = self._entity_manager.get_entities_with(Transform, Collider)
+        from pyguara.scene.manager import SceneManager
 
-        for entity in entities:
+        scene = self._container.get(SceneManager).current_scene
+        if scene is None or scene.camera is None:
+            return
+        to_screen = scene.camera.world_to_screen
+
+        for entity in scene.entity_manager.get_entities_with(Transform, Collider):
             transform = entity.get_component(Transform)
-            collider = entity.get_component(Collider)
-
-            pos = transform.position
-            dims = collider.dimensions
-
-            color = (
-                self._trigger_color
-                if getattr(collider, "is_trigger", False)
-                else self._collider_color
-            )
-
-            # Draw based on shape type
-            if len(dims) == 2:  # Box
-                rect = Rect(
-                    int(pos.x - dims[0] / 2),
-                    int(pos.y - dims[1] / 2),
-                    int(dims[0]),
-                    int(dims[1]),
+            for collider in colliders_of(entity):
+                outline = [to_screen(p) for p in collider_outline(transform, collider)]
+                draw_outline(
+                    renderer,
+                    outline,
+                    self._sensor_color if collider.is_sensor else self._collider_color,
+                    closed=collider.shape_type is not ShapeType.SEGMENT,
                 )
-                renderer.draw_rect(rect, color, width=1)
-
-            elif len(dims) == 1:  # Circle
-                renderer.draw_circle(Vector2(pos.x, pos.y), dims[0], color, width=1)
-
-            # Draw Center Point
-            renderer.draw_circle(Vector2(pos.x, pos.y), 2, self._center_color)
+            renderer.draw_circle(
+                to_screen(transform.world_position), 2, self._center_color
+            )

@@ -16,7 +16,8 @@ Usage:
     event_dispatcher.subscribe(OnCollisionBegin, on_collision)
 """
 
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from typing import Any
 
 from pyguara.common.types import Vector2
@@ -208,3 +209,41 @@ class OnTriggerStay(TriggerEvent):
     """
 
     pass
+
+
+@dataclass
+class OnVolumeEnter(Event):
+    """An entity is inside an active `TriggerVolume` that accepts it.
+
+    Fired as it walks in, and for each one already there when the volume is
+    switched on. `OnTriggerEnter` is the engine's plain report of the overlap:
+    it takes no notice of `active` or `tags`.
+
+    Attributes:
+        volume_entity: The entity with the `TriggerVolume`.
+        other_entity: The entity inside it.
+        timestamp: Unix time the event was created.
+        source: Whatever raised the event, if it identified itself.
+    """
+
+    volume_entity: str
+    other_entity: str
+    timestamp: float = field(default_factory=time.time)
+    source: Any | None = None
+
+
+@dataclass
+class OnVolumeExit(Event):
+    """An entity that a `TriggerVolume` had let in has left it, or is gone.
+
+    Attributes:
+        volume_entity: The entity with the `TriggerVolume`.
+        other_entity: The entity that was inside it.
+        timestamp: Unix time the event was created.
+        source: Whatever raised the event, if it identified itself.
+    """
+
+    volume_entity: str
+    other_entity: str
+    timestamp: float = field(default_factory=time.time)
+    source: Any | None = None

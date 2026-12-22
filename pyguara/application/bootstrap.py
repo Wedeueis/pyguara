@@ -6,6 +6,7 @@ from typing import Any
 from pyguara import crash, native
 from pyguara.application.application import Application
 from pyguara.application.clock import Clock, FixedClock, WallClock
+from pyguara.application.paths import AppPaths, app_paths
 from pyguara.audio.audio_system import IAudioSystem
 from pyguara.audio.manager import AudioManager
 from pyguara.common.extras import MissingExtraError, require_pygame
@@ -15,6 +16,7 @@ from pyguara.config.types import (
     GameConfig,
     RenderingBackend,
 )
+from pyguara.crash import crash_reporter_installed, install_crash_reporter
 from pyguara.di.container import DIContainer
 from pyguara.events.dispatcher import EventDispatcher
 from pyguara.graphics.pipeline.framebuffer import FramebufferManager
@@ -133,6 +135,9 @@ def _sandbox_on(container: DIContainer) -> SandboxApplication:
 def create_container(
     configure: Configure | None = None,
     register_sections: RegisterSections | None = None,
+    *,
+    app_name: str | None = None,
+    app_author: str | None = None,
 ) -> DIContainer:
     """Build the fully-wired engine container.
 
@@ -151,16 +156,26 @@ def create_container(
         register_sections: Optional hook to register game-defined config
             sections before the configuration loads. See
             `RegisterSections`.
+        app_name: The game's name. With one, settings, saves and logs go in the
+            player's data folder. See `app_paths`.
+        app_author: Vendor name, used only on Windows.
 
     Returns:
         The configured container.
     """
-    return _setup_container(configure=configure, register_sections=register_sections)
+    return _setup_container(
+        configure=configure,
+        register_sections=register_sections,
+        paths=app_paths(app_name, app_author),
+    )
 
 
 def create_application(
     configure: Configure | None = None,
     register_sections: RegisterSections | None = None,
+    *,
+    app_name: str | None = None,
+    app_author: str | None = None,
 ) -> Application:
     """Construct and configure the Application instance.
 
@@ -177,11 +192,16 @@ def create_application(
         register_sections: Optional hook to register game-defined config
             sections before the configuration loads. See
             `RegisterSections`.
+        app_name: The game's name. With one, settings, saves and logs go in the
+            player's data folder. See `app_paths`.
+        app_author: Vendor name, used only on Windows.
 
     Returns:
         A fully configured Application ready to run.
     """
-    return create_container(configure, register_sections).get(Application)
+    return create_container(
+        configure, register_sections, app_name=app_name, app_author=app_author
+    ).get(Application)
 
 
 def run(
@@ -190,6 +210,8 @@ def run(
     configure: Configure | None = None,
     register_sections: RegisterSections | None = None,
     setup: Setup | None = None,
+    app_name: str | None = None,
+    app_author: str | None = None,
 ) -> None:
     """Build the engine, run `scene` until the window closes, and shut down.
 
@@ -206,6 +228,10 @@ def run(
             `RegisterSections`.
         setup: Optional hook to add to the container before the
             application is built from it. See `Setup`.
+        app_name: The game's name. With one, settings, saves and logs go in the
+            player's data folder. A crash
+            leaves a report there too. See `app_paths`.
+        app_author: Vendor name, used only on Windows.
 
     Raises:
         TypeError: If `scene` is neither a `Scene` nor a subclass of it.
@@ -217,7 +243,12 @@ def run(
             f"not {type(scene).__name__}: {scene!r}"
         )
 
-    container = create_container(configure, register_sections)
+    paths = app_paths(app_name, app_author)
+    if paths.app_name and not crash_reporter_installed():
+        install_crash_reporter(paths.app_name, app_author)
+    container = _setup_container(
+        configure=configure, register_sections=register_sections, paths=paths
+    )
     if setup is not None:
         setup(container)
     starting_scene = scene() if isinstance(scene, type) else scene
@@ -227,6 +258,9 @@ def run(
 def create_sandbox_application(
     configure: Configure | None = None,
     register_sections: RegisterSections | None = None,
+    *,
+    app_name: str | None = None,
+    app_author: str | None = None,
 ) -> SandboxApplication:
     """Construct and configure the SandboxApplication instance.
 
@@ -238,9 +272,14 @@ def create_sandbox_application(
         register_sections: Optional hook to register game-defined config
             sections before the configuration loads. See
             `RegisterSections`.
+        app_name: The game's name. With one, settings, saves and logs go in the
+            player's data folder. See `app_paths`.
+        app_author: Vendor name, used only on Windows.
     """
     container = _setup_container(
-        configure=configure, register_sections=register_sections
+        configure=configure,
+        register_sections=register_sections,
+        paths=app_paths(app_name, app_author),
     )
     return _sandbox_on(container)
 
@@ -288,6 +327,7 @@ def _setup_container(
     headless: bool = False,
     configure: Configure | None = None,
     register_sections: RegisterSections | None = None,
+    paths: AppPaths | None = None,
 ) -> DIContainer:
     """Configure common dependencies internally.
 
@@ -301,6 +341,7 @@ def _setup_container(
         register_sections: Optional hook to register game-defined config
             sections, called before the configuration loads. See
             `RegisterSections`.
+        paths: Where the game's files go. The working directory by default.
 
     Raises:
         NoGraphicsAdapterError: If the wgpu backend finds no GPU it can use.
@@ -310,7 +351,13 @@ def _setup_container(
     event_dispatcher = EventDispatcher()
 
     # 2. Configuration System
-    config_manager = ConfigManager(event_dispatcher=event_dispatcher)
+    paths = paths if paths is not None else app_paths()
+    config_manager = ConfigManager(
+        event_dispatcher=event_dispatcher,
+        logger=default_log_manager.get_logger("pyguara.config"),
+        file_path=paths.config_file,
+        defaults_path=paths.shipped_config_file,
+    )
 
     # Before the load, not after: `from_dict()` builds only the sections the
     # registry knows about, so a registration afterwards has already lost
@@ -332,7 +379,9 @@ def _setup_container(
         level=debug_cfg.log_level,
         console=debug_cfg.console_logging,
         dispatcher=event_dispatcher,
-        log_file=debug_cfg.log_file_path if debug_cfg.log_to_file else None,
+        log_file=paths.root / debug_cfg.log_file_path
+        if debug_cfg.log_to_file
+        else None,
     )
 
     # 3.2 Setup bootrap temp logger
@@ -354,6 +403,7 @@ def _setup_container(
     # auto-wired below: its only argument without a default is the
     # container it runs on.
     container.register_instance(DIContainer, container)
+    container.register_instance(AppPaths, paths)
 
     container.register_instance(EventDispatcher, event_dispatcher)
     container.register_instance(ConfigManager, config_manager)
@@ -610,13 +660,9 @@ def _setup_container(
     res_manager.register_loader(FontLoader())
     res_manager.register_loader(sound_loader)
 
-    # Register appropriate texture loader based on backend. Headless registers
-    # none: nothing exercises image loading under it today, and the real
-    # PygameImageLoader documents needing pygame.display initialized for some
-    # formats -- exactly the SDL video coupling headless mode exists to avoid.
-    if headless:
-        pass
-    elif disp_cfg.backend == RenderingBackend.WGPU:
+    # The texture loader for the backend. Headless takes the native one, which
+    # decodes without a window or SDL.
+    if headless or disp_cfg.backend == RenderingBackend.WGPU:
         from pyguara.graphics.backends.wgpu.textures import NativeImageLoader
 
         res_manager.register_loader(NativeImageLoader())
@@ -625,6 +671,10 @@ def _setup_container(
 
         res_manager.register_loader(PygameImageLoader())
 
+    from pyguara.tilemap.loader import TilemapLoader
+    from pyguara.tilemap.tilemap import Tilemap
+
+    res_manager.register_loader(TilemapLoader())
     container.register_instance(ResourceManager, res_manager)
 
     # A prefab names a texture or a sound by its path. Loading it as the
@@ -632,7 +682,7 @@ def _setup_container(
     # rather than as a string that fails when first drawn. The registry is
     # process-wide, so the most recently built application's resources
     # serve it.
-    for resource_type in (Texture, AudioClip):
+    for resource_type in (Texture, AudioClip, Tilemap):
         component_registry.register_type_converter(
             resource_type, _resource_converter(res_manager, resource_type)
         )
@@ -655,12 +705,13 @@ def _setup_container(
     physics_engine.set_collision_system(collision_system)
 
     # 8. Persistence
-    storage = FileStorageBackend(base_path="saves")
+    storage = FileStorageBackend(base_path=str(paths.saves))
 
     # Migration Manager for schema versioning
-    migration_manager = MigrationManager(current_version=1)
-    # Register any globally defined migrations
-    get_global_registry().register_all(migration_manager)
+    # What the game registered with `@register_migration` before this ran.
+    registry = get_global_registry()
+    migration_manager = MigrationManager(current_version=registry.latest_version)
+    registry.register_all(migration_manager)
     container.register_instance(MigrationManager, migration_manager)
 
     persistence = PersistenceManager(storage, migration_manager)
@@ -672,26 +723,22 @@ def _setup_container(
     # component holding one would be skipped on load, and a reloaded scene
     # would be sprite-less -- which, since the default `Scene.render()` draws
     # only sprites, means it would render nothing.
-    def _resolve_texture(path: str) -> Texture | None:
-        """Load a texture by the path a scene file recorded.
+    def _resolve_resource(path: str) -> Resource | None:
+        """Load a resource by the path a scene file recorded.
 
         Args:
             path: The stored resource path.
 
         Returns:
-            The texture, or None when it cannot be loaded -- a missing
-            file, no loader for the extension, or a path that names
-            something that is not an image. The serializer warns and skips
+            The resource, or None when it cannot be loaded -- a missing
+            file, or no loader for the extension. The serializer warns and skips
             the component; raising here would take the whole scene down
             over one stale reference.
         """
         try:
-            # Abstract by design: the concrete texture class is the
-            # backend's, and the resolver is handed the protocol. Same
-            # ignore `ResourceManager.load_atlas` carries for the same call.
-            return res_manager.load(path, Texture)  # type: ignore[type-abstract]
+            return res_manager.load(path, Resource)  # type: ignore[type-abstract]
         except (ValueError, TypeError, FileNotFoundError) as exc:
-            logger.warning(f"Scene references texture '{path}', which failed: {exc}")
+            logger.warning(f"Scene references '{path}', which failed: {exc}")
             return None
 
     container.register_instance(
@@ -699,7 +746,7 @@ def _setup_container(
         SceneSerializer(
             persistence,
             component_registry=component_registry,
-            texture_resolver=_resolve_texture,
+            texture_resolver=_resolve_resource,
         ),
     )
 
@@ -763,6 +810,15 @@ def _register_core_components(registry: ComponentRegistry) -> None:
     from pyguara.graphics.components.sprite import Sprite
 
     registry.register(Sprite)
+    from pyguara.graphics.lighting.components import (
+        AmbientLight,
+        LightOccluder,
+        LightSource,
+    )
+
+    registry.register(AmbientLight)
+    registry.register(LightOccluder)
+    registry.register(LightSource)
 
     # Physics components. No `PlatformerController` here: it moved to
     # `kits/platformer_movement`, and core neither imports a kit nor
@@ -770,15 +826,22 @@ def _register_core_components(registry: ComponentRegistry) -> None:
     # in prefabs registers it itself:
     #
     #     container.get(ComponentRegistry).register(PlatformerController)
-    from pyguara.physics.components import Collider, RigidBody
+    from pyguara.physics.components import Collider, ExtraColliders, RigidBody
     from pyguara.physics.joints import Joint
     from pyguara.physics.trigger_volume import EntityTags, TriggerVolume
 
     registry.register(RigidBody)
     registry.register(Collider)
+    registry.register(ExtraColliders)
     registry.register(Joint)
     registry.register(TriggerVolume)
     registry.register(EntityTags)
+
+    # Maps
+    from pyguara.tilemap.components import TileCollision, TilemapView
+
+    registry.register(TilemapView)
+    registry.register(TileCollision)
 
     # AI components
     from pyguara.ai.components import AIComponent, Navigator, SteeringAgent

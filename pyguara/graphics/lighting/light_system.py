@@ -11,13 +11,15 @@ import zlib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from pyguara.common.components import Transform
+from pyguara.common.components import Transform, render_pose
 from pyguara.common.types import Color, Vector2
 from pyguara.ecs.manager import EntityManager
 from pyguara.graphics.lighting.components import AmbientLight, LightSource, LightType
+from pyguara.graphics.lighting.occluders import OccluderCollector, Outlines
 
 if TYPE_CHECKING:
-    pass
+    from pyguara.graphics.components.camera import Camera2D
+    from pyguara.graphics.pipeline.viewport import Viewport
 
 
 # Successive multiples of this are spread as widely as any sequence can
@@ -56,6 +58,12 @@ class LightData:
     # against this. 1.0 is a degenerate zero-width cone.
     spot_cos_half_angle: float = 1.0
 
+    # How wide the light is, in screen pixels, or None if nothing blocks it.
+    shadow_softness: float | None = None
+
+    # Whose light this is, to place it between two ticks when drawing.
+    transform: Transform | None = None
+
 
 class LightingSystem:
     """System that collects and processes lights for rendering.
@@ -79,6 +87,7 @@ class LightingSystem:
         # Per-light flicker phase, keyed by entity id. Pruned each frame
         # so a destroyed light does not leave its phase behind forever.
         self._flicker_phases: dict[str, float] = {}
+        self._occluders = OccluderCollector(entity_manager)
 
     @property
     def lights(self) -> list[LightData]:
@@ -122,6 +131,7 @@ class LightingSystem:
             dt: Delta time in seconds.
         """
         self._lights.clear()
+        self._occluders.update()
 
         # Query ambient light (use first found)
         for entity in self._entity_manager.get_entities_with(AmbientLight):
@@ -147,7 +157,7 @@ class LightingSystem:
 
             # Store world position - screen transform happens in render pass
             light_data = LightData(
-                position=transform.position,
+                position=transform.world_position,
                 radius=light.radius,
                 color=(
                     light.color[0] / 255.0,
@@ -158,6 +168,12 @@ class LightingSystem:
                 falloff=light.falloff,
                 light_type=float(light.light_type.value),
                 spot_direction=math.radians(light.spot_direction),
+                transform=transform,
+                shadow_softness=(
+                    max(0.0, light.shadow_softness)
+                    if light.shadows and light.light_type is not LightType.DIRECTIONAL
+                    else None
+                ),
                 spot_cos_half_angle=math.cos(math.radians(light.spot_angle) / 2.0),
             )
             self._lights.append(light_data)
@@ -205,10 +221,26 @@ class LightingSystem:
         wave = 0.5 * math.sin(phase) + 0.5 * math.sin(phase * 1.7 + 1.3)
         return max(0.0, light.intensity * (1.0 + light.flicker_intensity * wave))
 
+    def occluders_on_screen(
+        self, camera: Camera2D, viewport: Viewport, alpha: float = 1.0
+    ) -> Outlines | None:
+        """What blocks light, placed as the camera shows it.
+
+        Args:
+            camera: The camera drawing.
+            viewport: Where it draws.
+            alpha: Progress through the current tick, `Scene.render_alpha`.
+
+        Returns:
+            The outlines, or None when nothing in the scene blocks light.
+        """
+        return self._occluders.on_screen(camera, viewport, alpha)
+
     def collect_lights_screen_space(
         self,
         camera_zoom: float,
         viewport_offset: Vector2,
+        alpha: float = 1.0,
     ) -> list[LightData]:
         """Get lights with positions transformed to screen space.
 
@@ -220,6 +252,8 @@ class LightingSystem:
             camera_zoom: Camera zoom factor.
             viewport_offset: The camera's `screen_offset(viewport)` -- the
                 translation that already accounts for camera position.
+            alpha: Progress through the current tick, `Scene.render_alpha`,
+                so a light on a moving body stays on it.
 
         Returns:
             List of LightData with screen-space positions.
@@ -227,7 +261,10 @@ class LightingSystem:
         screen_lights: list[LightData] = []
 
         for light in self._lights:
-            screen_pos = light.position * camera_zoom + viewport_offset
+            position, turned = light.position, 0.0
+            if light.transform is not None:
+                position, turned, _ = render_pose(light.transform, alpha)
+            screen_pos = position * camera_zoom + viewport_offset
 
             screen_light = LightData(
                 position=screen_pos,
@@ -236,8 +273,13 @@ class LightingSystem:
                 intensity=light.intensity,
                 falloff=light.falloff,
                 light_type=light.light_type,
-                spot_direction=light.spot_direction,
+                spot_direction=light.spot_direction + turned,
                 spot_cos_half_angle=light.spot_cos_half_angle,
+                shadow_softness=(
+                    None
+                    if light.shadow_softness is None
+                    else light.shadow_softness * camera_zoom
+                ),
             )
             screen_lights.append(screen_light)
 

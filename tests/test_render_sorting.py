@@ -69,6 +69,8 @@ class Renderable:
         self.scale = Vector2(1, 1)
         self.material = material
         self.color = Color(255, 255, 255, 255)
+        self.anchor = Vector2(0.5, 0.5)
+        self.additive = False
 
 
 class StubBackend:

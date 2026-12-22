@@ -280,6 +280,17 @@ class ConfigValidator:
                     "0.25 is the usual ceiling.",
                 )
             )
+        if physics.max_steps_per_frame < 1:
+            issues.append(
+                ValidationIssue(
+                    ValidationSeverity.CRITICAL,
+                    "physics",
+                    "max_steps_per_frame",
+                    f"Max steps per frame must be at least 1, got "
+                    f"{physics.max_steps_per_frame}; the game would never tick.",
+                    "Use 5, or more to catch up from longer hitches.",
+                )
+            )
         if physics.substeps < 1:
             issues.append(
                 ValidationIssue(

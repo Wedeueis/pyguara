@@ -209,6 +209,11 @@ def install_crash_reporter(
     return reporter
 
 
+def crash_reporter_installed() -> bool:
+    """Whether a reporter would write up the next uncaught exception."""
+    return _installed is not None and sys.excepthook is _installed
+
+
 def uninstall_crash_reporter() -> None:
     """Put back the hook `install_crash_reporter()` replaced. A no-op if none."""
     global _installed

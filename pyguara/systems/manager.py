@@ -49,10 +49,10 @@ class SystemManager:
         self._systems_by_type: dict[type[Any], Any] = {}
         self._initialized = False
         self._enabled = True
-        # Systems explicitly switched off, by identity. Absent means on, so
-        # registering does not have to touch this and a system that is
-        # unregistered and re-registered comes back enabled.
-        self._disabled: set[int] = set()
+        # The registered systems that tick, by identity. Checked as each one's
+        # turn comes, so a system unregistered or switched off partway
+        # through an update does not run later in that same update.
+        self._ticking: set[int] = set()
 
     def register(
         self,
@@ -87,8 +87,12 @@ class SystemManager:
         key = system_type or type(system)
         self._warn_if_key_reused(key, system)
 
-        self._systems.append((priority, system))
-        self._systems.sort(key=lambda entry: entry[0])
+        # A new list, not an edit: a system may register another while
+        # `update()` is iterating this one. The newcomer ticks from the next.
+        self._systems = sorted(
+            [*self._systems, (priority, system)], key=lambda entry: entry[0]
+        )
+        self._ticking.add(id(system))
         self._systems_by_type[key] = system
 
         if self._initialized and isinstance(system, InitializableSystem):
@@ -115,7 +119,7 @@ class SystemManager:
         # And any other key reaching it, from `add_key()`.
         for key in [k for k, s in self._systems_by_type.items() if s is system]:
             del self._systems_by_type[key]
-        self._disabled.discard(id(system))
+        self._ticking.discard(id(system))
         if isinstance(system, CleanupSystem):
             system.cleanup()
         return system
@@ -195,7 +199,7 @@ class SystemManager:
             return
 
         for _, system in self._systems:
-            if id(system) not in self._disabled:
+            if id(system) in self._ticking:
                 system.update(dt)
 
     def variable_update(self, dt: float) -> None:
@@ -216,7 +220,7 @@ class SystemManager:
             return
 
         for _, system in self._systems:
-            if id(system) in self._disabled:
+            if id(system) not in self._ticking:
                 continue
             if isinstance(system, VariableStepSystem):
                 system.variable_update(dt)
@@ -232,9 +236,9 @@ class SystemManager:
             if isinstance(system, CleanupSystem):
                 system.cleanup()
 
-        self._systems.clear()
+        self._systems = []
         self._systems_by_type.clear()
-        self._disabled.clear()
+        self._ticking.clear()
         self._initialized = False
 
     def set_enabled(self, enabled: bool) -> None:
@@ -280,9 +284,9 @@ class SystemManager:
             return False
 
         if enabled:
-            self._disabled.discard(id(system))
+            self._ticking.add(id(system))
         else:
-            self._disabled.add(id(system))
+            self._ticking.discard(id(system))
         return True
 
     def is_system_enabled(self, system_type: type[Any]) -> bool:
@@ -297,7 +301,7 @@ class SystemManager:
             which is the question this answers.
         """
         system = self._systems_by_type.get(system_type)
-        return system is not None and id(system) not in self._disabled
+        return system is not None and id(system) in self._ticking
 
     @property
     def system_count(self) -> int:

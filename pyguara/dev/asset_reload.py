@@ -59,8 +59,8 @@ class AssetReloadWatcher:
         self._rm = resource_manager
         self._watcher = PollingFileWatcher(poll_interval=poll_interval)
         self._lock = threading.Lock()
-        # Absolute file path -> resource cache key.
-        self._watched: dict[str, str] = {}
+        # Absolute file path -> the cache keys read from it.
+        self._watched: dict[str, list[str]] = {}
         # Cache keys with a detected change, awaiting drain() on the main thread.
         self._pending: list[str] = []
         self._last_refresh = 0.0
@@ -95,14 +95,17 @@ class AssetReloadWatcher:
         no longer cached are dropped. Called automatically from :meth:`start`
         and throttled inside :meth:`drain`; safe to call directly.
         """
-        current: dict[str, str] = {}
+        current: dict[str, list[str]] = {}
         for key, resource in self._rm.iter_cached():
             try:
                 path = Path(resource.path)
             except (TypeError, ValueError):
                 continue
+            if not path.is_file():
+                # One part of a file that holds many: `world.ldtk#Level_0`.
+                path = Path(resource.path.partition("#")[0])
             if path.is_file():
-                current[str(path.resolve())] = key
+                current.setdefault(str(path.resolve()), []).append(key)
 
         with self._lock:
             previous = self._watched
@@ -147,8 +150,8 @@ class AssetReloadWatcher:
         return reloaded
 
     def _on_file_changed(self, abspath: str) -> None:
-        """Watcher-thread callback: queue the asset's key for the next drain."""
+        """Watcher-thread callback: queue the asset's keys for the next drain."""
         with self._lock:
-            key = self._watched.get(abspath)
-            if key is not None and key not in self._pending:
-                self._pending.append(key)
+            for key in self._watched.get(abspath, ()):
+                if key not in self._pending:
+                    self._pending.append(key)

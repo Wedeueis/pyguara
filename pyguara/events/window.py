@@ -20,3 +20,21 @@ class WindowResizeEvent:
     height: int
     timestamp: float = field(default_factory=time.time)
     source: Any = None
+
+
+@dataclass
+class WindowFocusEvent:
+    """Fired when the window becomes, or stops being, the one in use.
+
+    What a game pauses on. Every key and button held when the window loses
+    focus has been released by the time this arrives.
+
+    Attributes:
+        focused: Whether the window has the keyboard now.
+        timestamp: Unix time the event was created.
+        source: Whatever raised the event, if it identified itself.
+    """
+
+    focused: bool
+    timestamp: float = field(default_factory=time.time)
+    source: Any = None

@@ -19,6 +19,7 @@ from pyguara.application.clock import Clock
 from pyguara.application.frame_profile import FrameProfiler, draw_frame_profile
 from pyguara.application.memory import settle_memory
 from pyguara.audio.audio_system import IAudioSystem
+from pyguara.common.types import Rect
 from pyguara.config.manager import ConfigManager
 from pyguara.dev.asset_reload import AssetReloadWatcher
 from pyguara.dev.code_reload import SystemCodeReloader
@@ -28,9 +29,9 @@ from pyguara.events.dispatcher import EventDispatcher
 from pyguara.events.input import KeyDownEvent, MouseButtonEvent, MouseMotionEvent
 from pyguara.events.lifecycle import ApplicationStartEvent, QuitEvent
 from pyguara.events.resources import ResourceReloaded
-from pyguara.events.window import WindowResizeEvent
+from pyguara.events.window import WindowFocusEvent, WindowResizeEvent
 from pyguara.graphics.pipeline.viewport import Viewport
-from pyguara.graphics.protocols import IRenderer, UIRenderer
+from pyguara.graphics.protocols import IRenderer, ScaledUIRenderer, UIRenderer
 from pyguara.graphics.window import Window
 from pyguara.input.manager import InputManager
 from pyguara.log.manager import LogManager
@@ -144,10 +145,13 @@ class Application:
         self._event_dispatcher = container.get(EventDispatcher)
         self._input_manager = container.get(InputManager)
         self._scene_manager = container.get(SceneManager)
-        self._scene_manager.set_screen_size(self._window.width, self._window.height)
         self._config_manager = container.get(ConfigManager)
+        # What the game renders at, which a letterbox makes smaller than the
+        # window: a transition or a menu laid out for the window would not fit.
+        render, _ = self._render_target(self._window.width, self._window.height)
+        self._scene_manager.set_screen_size(*render)
         self._ui_manager = container.get(UIManager)
-        self._ui_manager.set_screen_size(self._window.width, self._window.height)
+        self._ui_manager.set_screen_size(*render)
         self._coroutine_manager = container.get(CoroutineManager)
         self._audio_system = container.get(IAudioSystem)  # type: ignore[type-abstract]
 
@@ -193,6 +197,8 @@ class Application:
         self._fixed_dt = 0.0
         self._target_fps = 0
         self._max_frame_time = 0.0
+        self._max_steps_per_frame = 0
+        self._dropped_fixed_steps = 0
 
         # Which scenes memory was last settled for, and whether to settle it
         # at all; see `_settle_memory_if_scenes_changed()`.
@@ -331,6 +337,15 @@ class Application:
         """How many fixed updates have run. Network messages are stamped with it."""
         return self._fixed_tick
 
+    @property
+    def dropped_fixed_steps(self) -> int:
+        """Fixed updates skipped because a frame owed more than its limit.
+
+        See `physics.max_steps_per_frame`. A number that grows means the
+        game is running slower than real time.
+        """
+        return self._dropped_fixed_steps
+
     def add_step_hook(self, hook: StepHook) -> None:
         """Run `hook` around the fixed updates of every later frame.
 
@@ -411,9 +426,10 @@ class Application:
             ValueError: If `physics.fixed_timestep_hz` is not positive.
             Exception: Anything raised inside the loop, after logging it.
         """
-        self.begin(starting_scene)
-
         try:
+            # Inside the `try`: a scene whose `on_enter` raises has already
+            # opened a window, an audio device and a log to release.
+            self.begin(starting_scene)
             while self.step():
                 pass
         except KeyboardInterrupt:
@@ -467,6 +483,7 @@ class Application:
             self.enable_frame_profiler()
         self._fixed_dt = physics_config.fixed_dt  # also lets _render() get alpha
         self._max_frame_time = physics_config.max_frame_time
+        self._max_steps_per_frame = physics_config.max_steps_per_frame
         self._freeze_on_scene_change = (
             self._config_manager.config.performance.freeze_on_scene_change
         )
@@ -579,11 +596,20 @@ class Application:
         for hook in self._step_hooks:
             hook.before_fixed_updates(simulated_time)
 
+        steps = 0
         while self._accumulator >= self._fixed_dt:
+            if steps == self._max_steps_per_frame:
+                # Ticks that cost more than they simulate would owe the next
+                # frame even more. The game slows down instead of stopping.
+                owed = int(self._accumulator / self._fixed_dt)
+                self._dropped_fixed_steps += owed
+                self._accumulator = max(0.0, self._accumulator - owed * self._fixed_dt)
+                break
             # Fixed-rate update (physics, game logic)
             self._fixed_update(self._fixed_dt)
             self._accumulator -= self._fixed_dt
             self._fixed_tick += 1
+            steps += 1
 
         for hook in self._step_hooks:
             hook.after_fixed_updates(simulated_time)
@@ -902,6 +928,12 @@ class Application:
                 self._event_dispatcher.dispatch(event)
                 continue
 
+            if isinstance(event, WindowFocusEvent):
+                if not event.focused:
+                    self._input_manager.release_all()
+                self._event_dispatcher.dispatch(event)
+                continue
+
             # The editor, when one is attached, gets first refusal. It
             # returns True for an event it is using -- the cursor is over a
             # panel, or a text field has focus -- and that event must not
@@ -945,7 +977,7 @@ class Application:
         graph = self._render_graph
         if graph is None or not isinstance(event, (MouseButtonEvent, MouseMotionEvent)):
             return event
-        x, y, width, height = graph.screen_rect
+        x, y, width, height = self._screen_area(graph)
         render_width = graph.fbo_manager.width
         render_height = graph.fbo_manager.height
         if (x, y, width, height) == (0, 0, render_width, render_height):
@@ -981,6 +1013,8 @@ class Application:
 
         self._world_renderer.resize(*render)
         self._ui_renderer.resize(*render)
+        self._ui_manager.set_screen_size(*render)
+        self._scene_manager.set_screen_size(*render)
 
         if self._render_graph is None:
             return
@@ -1099,16 +1133,19 @@ class Application:
         self._audio_system.update()
 
         # Variable-rate scene update (animations, camera, etc.)
-        self._scene_manager.update(dt)
+        self._scene_manager.update(dt, self._alpha())
+
+    def _alpha(self) -> float:
+        """How far this frame sits between the last two fixed steps, 0 to 1.
+
+        `Transform.interpolate` entities use it to avoid looking like they move
+        at the physics rate.
+        """
+        return self._accumulator / self._fixed_dt if self._fixed_dt > 0 else 0.0
 
     def _render(self) -> None:
-        """Draw one frame through whichever pipeline the backend provides.
-
-        Computes `alpha` -- how far this frame sits between the last two fixed
-        steps -- which `Transform.interpolate` entities use to avoid looking
-        like they move at the physics rate.
-        """
-        alpha = self._accumulator / self._fixed_dt if self._fixed_dt > 0 else 0.0
+        """Draw one frame through whichever pipeline the backend provides."""
+        alpha = self._alpha()
 
         if self._render_graph is not None:
             self._render_with_graph(alpha)
@@ -1168,6 +1205,41 @@ class Application:
         self._ui_renderer.present()
         self._window.present()
 
+    @staticmethod
+    def _screen_area(graph: RenderGraph) -> tuple[int, int, int, int]:
+        """Where the picture is on screen, y down from the top.
+
+        `RenderGraph.screen_rect` counts y up from the bottom.
+        """
+        x, y, width, height = graph.screen_rect
+        return x, graph.window_size[1] - y - height, width, height
+
+    def _scaled_ui_area(self) -> Rect | None:
+        """Where on screen the UI is drawn larger or smaller than laid out.
+
+        None when it is drawn as it is, or the renderer cannot scale it.
+        """
+        graph = self._render_graph
+        if graph is None or not isinstance(self._ui_renderer, ScaledUIRenderer):
+            return None
+        x, y, width, height = self._screen_area(graph)
+        if (width, height) == (graph.fbo_manager.width, graph.fbo_manager.height):
+            return None
+        return Rect(x, y, width, height)
+
+    def _render_scaled_ui(self, area: Rect) -> None:
+        """Draw the UI into `area` of the screen, at the screen's resolution."""
+        renderer: object = self._ui_renderer
+        graph = self._render_graph
+        if graph is None or not isinstance(renderer, ScaledUIRenderer):
+            return
+        size = (graph.fbo_manager.width, graph.fbo_manager.height)
+        renderer.set_view(size, area)
+        try:
+            self._render_ui()
+        finally:
+            renderer.set_view(size, None)
+
     def _render_with_graph(self, alpha: float) -> None:
         """Draw through the multi-pass render graph (wgpu backend).
 
@@ -1203,11 +1275,10 @@ class Application:
         # `"final"`, which blits the result to the screen. A pass that
         # declared `after_ui` is held back; see below.
         #
-        # The UI is drawn just before `"final"`, into the buffer it blits:
-        # past lighting and post-processing, and at the render size, so a
-        # letterbox scales and places it exactly as it does the world.
-        # Drawn to the screen instead, it stayed in window pixels while the
-        # world around it was scaled.
+        # The UI goes on past lighting and post-processing, and lands where
+        # the world does. Drawn at the size it is laid out, that is into the
+        # buffer `"final"` blits; scaled, it is onto the screen after the
+        # blit, so its text is as sharp as the window.
         from pyguara.graphics.pipeline.passes.final_pass import FinalPass
 
         final = self._render_graph.get_pass("final")
@@ -1216,11 +1287,19 @@ class Application:
             if not render_pass.enabled or render_pass.after_ui:
                 continue
             if render_pass is final and isinstance(final, FinalPass):
-                self._render_graph.fbo_manager.get_or_create(
+                output = self._render_graph.fbo_manager.get_or_create(
                     final.input_fbo_name
-                ).bind()
-                self._render_ui()
+                )
+                area = self._scaled_ui_area()
+                if area is None:
+                    output.bind()
+                    self._render_ui()
+                render_pass.execute(self._render_graph)
+                if area is not None:
+                    output.unbind()
+                    self._render_scaled_ui(area)
                 ui_drawn = True
+                continue
             render_pass.execute(self._render_graph)
 
         if not ui_drawn:

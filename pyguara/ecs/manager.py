@@ -79,7 +79,8 @@ class EntityManager:
         # until flush_pending_removals() runs at the frame boundary. This is
         # what makes single-type queries safe to alias the live index directly
         # -- it is never mutated mid-frame.
-        self._pending_index_cleanup: list[tuple[type[Component], str]] = []
+        # Keyed by id, so an id reused before the flush can be settled alone.
+        self._pending_index_cleanup: dict[str, tuple[type[Component], ...]] = {}
 
         # Subscribers notified synchronously in remove_entity(), at the moment
         # of soft-death, with the (still component-intact) removed Entity.
@@ -190,6 +191,8 @@ class EntityManager:
                 f"an entity with id {entity.id!r} already exists in this world; "
                 f"remove it first, or use another id"
             )
+        if entity.id in self._pending_index_cleanup:
+            self._forget_removed(entity.id)
 
         self._entities[entity.id] = entity
 
@@ -211,14 +214,30 @@ class EntityManager:
         components can still be read.
 
         Destruction cascades: every entity whose `ChildOf` points at this one
-        is removed too, depth first. Removing an unknown id is a no-op.
+        is removed too, each owner before what it owns. Removing an unknown
+        id is a no-op.
 
         Args:
             entity_id: The id of the entity to destroy.
         """
+        # A stack rather than recursion: ownership can chain deeper than the
+        # interpreter's recursion limit. Reversed, so siblings go in order.
+        waiting = [entity_id]
+        while waiting:
+            waiting.extend(reversed(self._remove_one(waiting.pop())))
+
+    def _remove_one(self, entity_id: str) -> tuple[str, ...]:
+        """Soft-destroy one entity, and return the ids it owned.
+
+        Args:
+            entity_id: The entity to destroy. Unknown ids own nothing.
+
+        Returns:
+            Its children, still alive, for the caller to remove next.
+        """
         entity = self._entities.get(entity_id)
         if entity is None:
-            return
+            return ()
 
         # Soft-dead first, before the hook below can run any user code, so no
         # reentrant mutation can resurrect this id -- and before the cascade,
@@ -246,14 +265,20 @@ class EntityManager:
             for callback in list(self._entity_removed_callbacks):
                 callback(entity)
 
-        for component_type in entity._components:
-            self._pending_index_cleanup.append((component_type, entity_id))
+        # Not when a subscriber has already put a new entity under this id:
+        # `add_entity` had nothing pending to settle then, so do it here.
+        if entity_id in self._entities:
+            self._pending_index_cleanup[entity_id] = tuple(entity._components)
+            self._forget_removed(entity_id)
+            replacement = self._entities[entity_id]
+            for component_type in replacement._components:
+                self._component_index[component_type][entity_id] = None
+                self._query_cache.on_component_added(entity_id, component_type)
+        else:
+            self._pending_index_cleanup[entity_id] = tuple(entity._components)
 
-        # Then the subtree, read as a snapshot: each child's own removal
-        # detaches it from this set. Depth first, so a grandchild is gone
-        # before the child that owned it is reported.
-        for child_id in self.children_of(entity_id):
-            self.remove_entity(child_id)
+        # A snapshot: each child's own removal detaches it from this set.
+        return tuple(self.children_of(entity_id))
 
     def flush_pending_removals(self) -> None:
         """Clean up index entries for entities soft-removed since the last flush.
@@ -262,13 +287,32 @@ class EntityManager:
         index stable for the duration of a frame is what keeps that frame's
         queries safe to iterate.
         """
-        for component_type, entity_id in self._pending_index_cleanup:
-            index = self._component_index.get(component_type)
-            if index is not None:
-                index.pop(entity_id, None)
-            self._query_cache.on_component_removed(entity_id, component_type)
+        for entity_id, component_types in self._pending_index_cleanup.items():
+            for component_type in component_types:
+                index = self._component_index.get(component_type)
+                if index is not None:
+                    index.pop(entity_id, None)
+                self._query_cache.on_component_removed(entity_id, component_type)
 
         self._pending_index_cleanup.clear()
+
+    def _forget_removed(self, entity_id: str) -> None:
+        """Drop a removed entity's index entries now, because its id is reused.
+
+        Waiting for the flush would leave the new entity in the old one's
+        indexes, and then take it out of its own. Each index is replaced
+        rather than edited, so a query already iterating it is undisturbed.
+
+        Args:
+            entity_id: The id about to belong to another entity.
+        """
+        for component_type in self._pending_index_cleanup.pop(entity_id):
+            index = self._component_index.get(component_type)
+            if index is not None and entity_id in index:
+                self._component_index[component_type] = {
+                    other: None for other in index if other != entity_id
+                }
+            self._query_cache.on_component_removed(entity_id, component_type)
 
     def clear(self) -> None:
         """Remove every entity from the world, then flush the indexes.

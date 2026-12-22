@@ -12,6 +12,7 @@ Everything here is geometry over the ECS, with no ImGui and no window.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from pyguara.common.components import Transform
@@ -56,12 +57,9 @@ def sprite_bounds(transform: Transform, sprite: Sprite | None) -> Rect | None:
 
     Measured from the texture rather than assumed: a 16x16 coin and a
     256x256 backdrop are both pickable at their real size. The sprite's
-    own `position` is an offset from the transform, and `scale`
-    multiplies both the sprite's and the transform's.
-
-    Rotation is ignored. The box is axis-aligned, which makes a rotated
-    sprite's box slightly generous -- the right trade for picking, where
-    being a few pixels forgiving is a feature.
+    own `position` is an offset from the transform, and `anchor` the point
+    of the image that sits there. A turned sprite's box is the one that
+    bounds it, which is slightly generous.
 
     Args:
         transform: The entity's transform.
@@ -80,12 +78,18 @@ def sprite_bounds(transform: Transform, sprite: Sprite | None) -> Rect | None:
     if width <= 0 or height <= 0:
         return None
 
-    scale_x = abs(transform.scale.x * sprite.scale.x)
-    scale_y = abs(transform.scale.y * sprite.scale.y)
-    half_width = (width * scale_x) / 2.0
-    half_height = (height * scale_y) / 2.0
-
-    centre = transform.position + sprite.position
+    size, turned = transform.world_scale, transform.world_rotation
+    offset = Vector2(sprite.position.x * size.x, sprite.position.y * size.y)
+    width *= abs(size.x * sprite.scale.x)
+    height *= abs(size.y * sprite.scale.y)
+    turn = turned + math.radians(sprite.rotation)
+    to_centre = Vector2(
+        (0.5 - sprite.anchor.x) * width, (0.5 - sprite.anchor.y) * height
+    )
+    centre = transform.world_position + offset.rotated(turned) + to_centre.rotated(turn)
+    cos, sin = abs(math.cos(turn)), abs(math.sin(turn))
+    half_width = (width * cos + height * sin) / 2.0
+    half_height = (width * sin + height * cos) / 2.0
     return Rect(
         int(centre.x - half_width),
         int(centre.y - half_height),
@@ -106,11 +110,11 @@ def fallback_bounds(
     Returns:
         The box in world coordinates.
     """
-    scale = max(abs(transform.scale.x), abs(transform.scale.y), 0.01)
+    scale = max(abs(transform.world_scale.x), abs(transform.world_scale.y), 0.01)
     extent = half_extent * scale
     return Rect(
-        int(transform.position.x - extent),
-        int(transform.position.y - extent),
+        int(transform.world_position.x - extent),
+        int(transform.world_position.y - extent),
         int(max(1.0, extent * 2.0)),
         int(max(1.0, extent * 2.0)),
     )

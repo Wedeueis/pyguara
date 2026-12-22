@@ -158,7 +158,8 @@ class ComponentRegistry:
         # Check if dataclass at runtime (avoid mypy's aggressive type narrowing)
         is_dc = dataclasses.is_dataclass(component_type)
         if is_dc:
-            return self._instantiate_dataclass(component_type, data)
+            built: Component = self._instantiate_dataclass(component_type, data)
+            return built
 
         # Fallback: try direct instantiation
         return component_type(**data)
@@ -171,7 +172,7 @@ class ComponentRegistry:
             ModifiableValue: self._convert_modifiable,
         }
 
-    def _fields_of(self, cls: type[Component]) -> _Fields:
+    def _fields_of(self, cls: type) -> _Fields:
         """A dataclass's type hints and assignable field names, worked out once.
 
         Resolving type hints evaluates every annotation, which costs far
@@ -183,26 +184,22 @@ class ComponentRegistry:
             hints = {name: _unwrap_optional(hint) for name, hint in hints.items()}
             assignable = frozenset(
                 f.name
-                for f in dataclasses.fields(cls)  # type: ignore[arg-type]
-                if not f.name.startswith("_")
+                for f in dataclasses.fields(cls)
+                if f.init and not f.name.startswith("_")
             )
             known = _Fields(hints, assignable, unresolved)
             self._field_cache[cls] = known
         return known
 
-    def _instantiate_dataclass(
-        self,
-        cls: type[Component],
-        data: dict[str, Any],
-    ) -> Component:
-        """Instantiate a dataclass component with field conversion.
+    def _instantiate_dataclass(self, cls: type, data: dict[str, Any]) -> Any:
+        """Instantiate a dataclass with field conversion.
 
         Args:
-            cls: Dataclass component type.
+            cls: A component, or a dataclass one of its fields holds.
             data: Field data dictionary.
 
         Returns:
-            Component instance.
+            The instance.
 
         Raises:
             ValueError: If `data` names a field the component does not have.
@@ -220,12 +217,8 @@ class ComponentRegistry:
                 f"valid fields: {sorted(assignable)}"
             )
 
-        for dc_field in dataclasses.fields(cls):  # type: ignore[arg-type]
+        for dc_field in dataclasses.fields(cls):
             field_name = dc_field.name
-
-            # Skip private fields
-            if field_name.startswith("_"):
-                continue
 
             if field_name in data:
                 if field_name in unresolved:
@@ -244,7 +237,9 @@ class ComponentRegistry:
     def _convert_value(self, value: Any, target_type: Any) -> Any:
         """Convert a value to the target type.
 
-        A type with no converter takes the value as it is.
+        The items of a list, tuple, set or dictionary are converted to the
+        type it is declared to hold, and a mapping to the dataclass a field
+        is declared as. A type with no converter takes the value as it is.
 
         Args:
             value: Raw value from serialized data.
@@ -264,6 +259,34 @@ class ComponentRegistry:
         if isinstance(target_type, type) and issubclass(target_type, enum.Enum):
             return self._convert_enum(value, target_type)
 
+        if (
+            isinstance(target_type, type)
+            and dataclasses.is_dataclass(target_type)
+            and isinstance(value, dict)
+        ):
+            return self._instantiate_dataclass(target_type, value)
+
+        return self._convert_items(value, target_type)
+
+    def _convert_items(self, value: Any, target_type: Any) -> Any:
+        """Convert what a container holds; anything else comes back as it is."""
+        origin = get_origin(target_type)
+        inside = [_unwrap_optional(hint) for hint in get_args(target_type)]
+        if origin is dict and isinstance(value, dict):
+            key_type, item_type = inside
+            return {
+                self._convert_value(k, key_type): self._convert_value(v, item_type)
+                for k, v in value.items()
+            }
+        if not isinstance(value, (list, tuple, set, frozenset)):
+            return value
+        if origin in (list, set, frozenset):
+            return origin(self._convert_value(item, inside[0]) for item in value)
+        if origin is tuple:
+            if len(inside) == 2 and inside[1] is Ellipsis:
+                return tuple(self._convert_value(item, inside[0]) for item in value)
+            if len(inside) == len(value):
+                return tuple(map(self._convert_value, value, inside))
         return value
 
     def _convert_modifiable(self, value: Any) -> Any:

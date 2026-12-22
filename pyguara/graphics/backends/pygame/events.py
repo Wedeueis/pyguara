@@ -22,7 +22,7 @@ from pyguara.events.input import (
     TextInputEvent,
 )
 from pyguara.events.lifecycle import QuitEvent
-from pyguara.events.window import WindowResizeEvent
+from pyguara.events.window import WindowFocusEvent, WindowResizeEvent
 
 _KMOD = ((pygame.KMOD_SHIFT,), (pygame.KMOD_CTRL,), (pygame.KMOD_ALT,))
 
@@ -86,6 +86,9 @@ def translate_event(raw: Any) -> object | None:
     # how maximising left the engine rendering at the old resolution.
     if etype == pygame.WINDOWSIZECHANGED:
         return WindowResizeEvent(width=raw.x, height=raw.y)
+
+    if etype in (pygame.WINDOWFOCUSGAINED, pygame.WINDOWFOCUSLOST):
+        return WindowFocusEvent(focused=etype == pygame.WINDOWFOCUSGAINED)
 
     return None
 

@@ -1,6 +1,6 @@
 # ADR 0010: The container is a service registry
 
-- **Status:** proposed
+- **Status:** deferred, 2026-12-22: the container is small and works, so shrinking it is not worth the break
 - **Date:** 2026-11-14
 
 Not accepted, and nothing here is built, except decisions 3 and 4 below:

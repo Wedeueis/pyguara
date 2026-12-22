@@ -8,6 +8,8 @@ from pyguara.ui.components.widget import Widget
 class Panel(Widget):
     """A colored rectangle container."""
 
+    blocks_pointer = True
+
     def __init__(
         self,
         position: Vector2,

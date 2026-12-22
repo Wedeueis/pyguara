@@ -5,6 +5,7 @@ Updates spatial audio positions and handles audio lifecycle.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from pyguara.audio.audio_system import IAudioSystem
@@ -15,12 +16,18 @@ from pyguara.common.types import Vector2
 from pyguara.log import get_logger
 
 if TYPE_CHECKING:
+    from pyguara.ecs.component import Component
     from pyguara.ecs.entity import Entity
     from pyguara.ecs.manager import EntityManager
     from pyguara.resources.manager import ResourceManager
     from pyguara.resources.types import AudioClip
 
 logger = get_logger(__name__)
+
+
+def _is_spatial(source: AudioSource, entity: Entity) -> bool:
+    """Whether a source is heard from somewhere: an entity with no place is not."""
+    return source.spatial and entity.has_component(Transform)
 
 
 class AudioSourceSystem:
@@ -58,6 +65,21 @@ class AudioSourceSystem:
         self._spatial_config = SpatialAudioConfig()
         self._listener_position = Vector2(0, 0)
         self._clip_cache: dict[str, AudioClip] = {}
+        # The spatial configuration for each `max_distance` in use.
+        self._ranges: dict[float, SpatialAudioConfig] = {}
+
+        entity_manager.subscribe_entity_removed(self._on_entity_removed)
+        entity_manager.subscribe_component_removed(AudioSource, self._on_source_removed)
+
+    def _on_entity_removed(self, entity: Entity) -> None:
+        """Stop the sound of an entity that is gone."""
+        if entity.has_component(AudioSource):
+            self._stop_source(entity.get_component(AudioSource))
+
+    def _on_source_removed(self, _: Entity, source: Component) -> None:
+        """Stop the sound of a source taken off its entity."""
+        assert isinstance(source, AudioSource)
+        self._stop_source(source)
 
     @property
     def listener_position(self) -> Vector2:
@@ -71,6 +93,7 @@ class AudioSourceSystem:
             config: Spatial audio settings.
         """
         self._spatial_config = config
+        self._ranges.clear()
 
     def update(self, dt: float) -> None:
         """Update all audio sources.
@@ -94,7 +117,7 @@ class AudioSourceSystem:
             if listener and listener.active:
                 transform = entity.get_component(Transform)
                 if transform:
-                    self._listener_position = transform.position
+                    self._listener_position = transform.world_position
                     self._audio_system.set_listener_position(self._listener_position)
                     break  # Only one active listener
 
@@ -134,10 +157,9 @@ class AudioSourceSystem:
                 self._play_source(source, entity)
 
             # Update spatial position for playing sources
-            if source._handle is not None and source.spatial:
-                transform = entity.get_component(Transform)
-                if transform:
-                    self._update_spatial_position(source, transform.position)
+            if source._handle is not None and _is_spatial(source, entity):
+                position = entity.get_component(Transform).world_position
+                self._update_spatial_position(source, position)
 
     def _process_audio_emitters(self) -> None:
         """Process AudioEmitter components for one-shot sounds."""
@@ -161,7 +183,7 @@ class AudioSourceSystem:
                 if transform:
                     self._audio_system.play_sfx_at_position(
                         clip,
-                        transform.position,
+                        transform.world_position,
                         self._listener_position,
                         volume=emitter.volume,
                     )
@@ -193,26 +215,16 @@ class AudioSourceSystem:
 
         loops = -1 if source.loop else 0
 
-        if source.spatial:
-            transform = entity.get_component(Transform)
-            if transform:
-                source._handle = self._audio_system.play_sfx_at_position(
-                    clip,
-                    transform.position,
-                    self._listener_position,
-                    volume=source.volume,
-                    loops=loops,
-                    priority=source.priority,
-                    pitch=source.pitch,
-                )
-            else:
-                source._handle = self._audio_system.play_sfx(
-                    clip,
-                    volume=source.volume,
-                    loops=loops,
-                    priority=source.priority,
-                    pitch=source.pitch,
-                )
+        if _is_spatial(source, entity):
+            source._handle = self._audio_system.play_sfx_at_position(
+                clip,
+                entity.get_component(Transform).world_position,
+                self._listener_position,
+                volume=source.volume,
+                loops=loops,
+                priority=source.priority,
+                pitch=source.pitch,
+            )
         else:
             source._handle = self._audio_system.play_sfx(
                 clip,
@@ -251,10 +263,27 @@ class AudioSourceSystem:
 
         # Calculate attenuation and panning
         distance = position.distance_to(self._listener_position)
-        attenuation = self._spatial_config.calculate_attenuation(distance)
-        pan = self._spatial_config.calculate_pan(position, self._listener_position)
+        config = self._range(source.max_distance)
+        attenuation = config.calculate_attenuation(distance)
+        pan = config.calculate_pan(position, self._listener_position)
 
         self._audio_system.set_sound_mix(handle, attenuation, pan)
+
+    def _range(self, max_distance: float) -> SpatialAudioConfig:
+        """Return the spatial configuration for a source's `max_distance`.
+
+        A source heard no further than the shared reference distance gets a
+        closer one, so it still fades rather than cutting off.
+        """
+        found = self._ranges.get(max_distance)
+        if found is None:
+            shared = self._spatial_config
+            found = self._ranges[max_distance] = replace(
+                shared,
+                max_distance=max_distance,
+                reference_distance=min(shared.reference_distance, max_distance / 2.0),
+            )
+        return found
 
     def _get_clip(self, path: str) -> AudioClip | None:
         """Get or load an audio clip.
@@ -282,7 +311,10 @@ class AudioSourceSystem:
         return None
 
     def cleanup(self) -> None:
-        """Stop all playing audio sources."""
+        """Stop all playing audio sources, and stop watching the entities."""
+        manager = self._entity_manager
+        manager.unsubscribe_entity_removed(self._on_entity_removed)
+        manager.unsubscribe_component_removed(AudioSource, self._on_source_removed)
         for entity in self._entity_manager.get_entities_with(AudioSource):
             source = entity.get_component(AudioSource)
             if source and source._handle is not None:

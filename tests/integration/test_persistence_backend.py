@@ -73,10 +73,12 @@ class TestFileStorageBackend:
 
     def test_creates_base_path_and_tolerates_existing(self, tmp_path):
         target = tmp_path / "deep" / "saves"
-        FileStorageBackend(base_path=str(target))
+        first = FileStorageBackend(base_path=str(target))
+        assert not target.exists(), "nothing was saved yet"
+        assert first.list_keys() == []
+        assert first.save("slot", b"x")
         # Second construction over an existing directory must not raise.
-        FileStorageBackend(base_path=str(target))
-        assert target.is_dir()
+        assert FileStorageBackend(base_path=str(target)).load("slot") == b"x"
 
     def test_sweeps_orphaned_temp_files_on_init(self, tmp_path):
         (tmp_path / ".tmp_crashed").write_bytes(b"partial")

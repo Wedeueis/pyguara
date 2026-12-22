@@ -23,7 +23,8 @@ os.environ["SDL_VIDEODRIVER"] = "dummy"
 os.environ["SDL_AUDIODRIVER"] = "dummy"
 
 from pyguara.application.bootstrap import create_headless_application
-from pyguara.common.components import Transform
+from pyguara import Transform, keys
+from pyguara.events.input import KeyDownEvent
 
 from first_game.__main__ import configure, main
 from first_game.scenes import MainScene
@@ -32,10 +33,13 @@ assert callable(main) and callable(configure)
 app = create_headless_application()
 scene = MainScene()
 app.begin(scene)
-for _ in range(30):
+def where(name):
+    return scene.entity_manager.get_entity(name).get_component(Transform).position.x
+
+scene.input_manager.process_event(KeyDownEvent(key_code=keys.D))
+for _ in range(60):
     app.step()
-(box,) = scene.entity_manager.get_entities_with(Transform)
-print(box.get_component(Transform).position.x > 0)
+print(where("hero") > 620, where("crate") > 730)
 app.shutdown()
 """
 
@@ -86,7 +90,7 @@ class TestTheProject:
 
         assert [path.name for path in tmp_path.iterdir()] == ["kept.txt"]
 
-    def test_its_scene_runs_and_the_box_moves(self, tmp_path: Path) -> None:
+    def test_its_scene_runs_and_the_hero_pushes_the_crate(self, tmp_path: Path) -> None:
         project = tmp_path / "first-game"
         scaffold(project, "first-game")
 
@@ -100,7 +104,7 @@ class TestTheProject:
         )
 
         assert completed.returncode == 0, completed.stderr
-        assert "True" in completed.stdout.splitlines(), completed.stdout
+        assert "True True" in completed.stdout.splitlines(), completed.stdout
 
 
 class TestTheCommand:

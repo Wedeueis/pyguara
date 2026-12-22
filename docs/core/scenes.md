@@ -27,8 +27,26 @@ class Level(Scene):
         ...                      # fixed rate: physics, AI
 ```
 
-Only `on_enter`, `on_exit` and `update` are abstract. `fixed_update`,
-`on_pause`, `on_resume` and `render` have working defaults.
+Every one of these is optional. The default `render()` draws the scene's
+sprites, maps and lights.
+
+## Switching on physics, light and maps
+
+A scene has what it asks for, in `on_enter()`:
+
+| Call | The scene then has |
+| --- | --- |
+| `self.use_physics(gravity)` | a physics world of its own, stepped after its systems, with joints and triggers. `self.physics_engine` queries it |
+| `self.use_lighting(ambient)` | lights and shadows. Without it the scene is fully lit |
+| `self.load(path)` | a texture, or another asset by its class, freed when the scene ends |
+
+Maps need no call: add a `TilemapView` to draw one, a `TileCollision` to make
+it solid and a `LightOccluder` to give it shadows. The scene's `camera` updates
+itself: `self.camera.follow(player.get_component(Transform))`.
+`examples/lantern/scenes.py` is a small game that uses all of it.
+
+Two scenes that each use physics share nothing, so a battle pushed over a map
+does not move the map's bodies.
 
 ## Reaching the engine's services
 

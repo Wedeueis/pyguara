@@ -26,6 +26,8 @@ class NinePatchPanel(Widget):
     `sprite.texture_path`, use `from_resources`.
     """
 
+    blocks_pointer = True
+
     def __init__(
         self,
         texture: Any,

@@ -100,6 +100,10 @@ class WindowConfig:
     # wgpu finds no usable GPU starts on `pygame` instead, which must be
     # installed (`pyguara[pygame]`).
     software_fallback: bool = False
+    # Draws circles, lines, rounded corners and shape batches with smooth
+    # edges, at the exact place asked for, on the wgpu renderer. Off, they
+    # fall on whole pixels, as pixel art wants and as `pygame` draws them.
+    smooth_shapes: bool = False
 
 
 class AudioBackend(Enum):
@@ -177,6 +181,11 @@ class PhysicsConfig:
     # Maximum frame time to prevent spiral of death
     # If a frame takes longer than this, we clamp the accumulator
     max_frame_time: float = 0.25
+
+    # Most fixed updates one frame may run. What a slow frame owes beyond this
+    # is dropped, so the game slows down rather than falling further behind.
+    # At 60 Hz, 5 keeps real time down to 12 frames a second.
+    max_steps_per_frame: int = 5
 
     backend: PhysicsBackend = PhysicsBackend.RAPIER
     """Which engine simulates physics."""

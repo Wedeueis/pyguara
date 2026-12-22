@@ -39,17 +39,8 @@
 //! platform layer -- window and input, images, fonts -- and the same kind.
 //! `net`, the network transport, is the same kind of thing.
 //!
-//! **A columnar world** -- `world`. The inverse of everything above: state
-//! that *lives* here and is lent to Python, rather than the other way
-//! round. A spike, wired into nothing yet; see ADR 0008. Like `audio` and
-//! `net` it has no Python counterpart.
-//!
-//! The extension is **optional** throughout. The pure-Python
-//! implementations are kept and used whenever it is absent, so the engine
-//! installs and runs with no Rust toolchain; `pyguara/native.py` is the
-//! seam and `PerformanceConfig.native_acceleration` is the switch. The
-//! price -- two implementations that must agree -- is paid by the parity
-//! tests beside each one.
+//! The extension is **required**: `pyguara/native.py` is the seam, and
+//! bootstrap stops with an error naming where it looked when it is absent.
 //!
 //! Two things deliberately stay in Python throughout, and they shape every
 //! API here: the seeded RNG draws an emission takes (a replay restores
@@ -64,7 +55,6 @@
 use pyo3::prelude::*;
 
 mod audio;
-mod extract;
 mod flocking;
 mod flowfield;
 mod gamepad;
@@ -75,6 +65,7 @@ mod mixer;
 mod net;
 mod particles;
 mod physics;
+mod shadow;
 mod replica;
 mod sparks;
 mod spatialhash;
@@ -83,7 +74,6 @@ mod swarm;
 mod text;
 mod vector;
 mod window;
-mod world;
 
 /// An RGBA tint as the renderer wants it.
 pub type Rgba = (u8, u8, u8, u8);
@@ -96,17 +86,12 @@ fn pyguara_core_rs(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<flocking::NativeFlockingSolver>()?;
     module.add_class::<flowfield::NativeFlowField>()?;
     module.add_class::<gpu::NativeGpu>()?;
-    module.add_class::<extract::SpriteExtraction>()?;
     module.add_class::<particles::NativeParticlePool>()?;
     module.add_class::<physics::NativePhysicsWorld>()?;
     module.add_class::<replica::NativeInterpolator>()?;
     module.add_class::<sparks::NativeSparkPool>()?;
     module.add_class::<swarm::NativeSwarm>()?;
     module.add_class::<spatialhash::NativeSpatialHash>()?;
-    module.add_class::<world::NativeWorld>()?;
-    module.add_class::<world::ColumnView>()?;
-    module.add_class::<world::RowView>()?;
-    module.add_class::<world::FieldAccessor>()?;
     module.add_class::<text::NativeFont>()?;
     module.add_class::<text::NativeFace>()?;
     module.add_class::<mixer::NativeMixer>()?;
@@ -115,6 +100,7 @@ fn pyguara_core_rs(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<window::NativeWindow>()?;
     module.add_class::<window::NativeClipboard>()?;
     module.add_class::<steam::NativeSteam>()?;
+    module.add_function(wrap_pyfunction!(shadow::light_reach, module)?)?;
     module.add_function(wrap_pyfunction!(steam::steam_library_name, module)?)?;
     module.add_function(wrap_pyfunction!(window::keycode_table, module)?)?;
     module.add_function(wrap_pyfunction!(window::x11_keyboard_available, module)?)?;

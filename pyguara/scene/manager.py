@@ -10,6 +10,7 @@ from pyguara.di.container import DIContainer
 from pyguara.di.exceptions import ServiceNotFoundException
 from pyguara.graphics.protocols import IRenderer, UIRenderer
 from pyguara.log import get_logger
+from pyguara.resources.manager import ResourceManager
 from pyguara.scene.base import Scene
 from pyguara.scene.transitions import Transition, TransitionManager
 from pyguara.scripting.coroutines import CoroutineManager
@@ -51,6 +52,9 @@ class SceneManager:
     def __init__(self) -> None:
         """Initialize Scene Manager."""
         self._scenes: dict[str, Scene] = {}
+        self._screen_size: tuple[int, int] | None = None
+        # What exited scenes had loaded, kept until the next one is in.
+        self._leaving_assets: list[dict[str, ResourceManager]] = []
         self._current_scene: Scene | None = None
         self._container: DIContainer | None = None  # Store container ref
         self._transition_manager = TransitionManager()
@@ -127,13 +131,21 @@ class SceneManager:
             scene.resolve_dependencies(self._container)
 
     def set_screen_size(self, width: int, height: int) -> None:
-        """Set screen dimensions for transitions.
+        """Set the size of the picture, for transitions and the scenes' cameras.
+
+        A camera that a scene gave a size of its own, as for a split screen,
+        keeps it.
 
         Args:
             width: Screen width in pixels
             height: Screen height in pixels
         """
         self._transition_manager.set_screen_size(width, height)
+        before, self._screen_size = self._screen_size, (width, height)
+        for scene in self._scenes.values():
+            camera = scene.camera
+            if camera is not None and camera.viewport_size == before:
+                camera.set_viewport_size(width, height)
 
     def switch_to(self, scene_name: str, transition: Transition | None = None) -> None:
         """Replace the whole scene stack with one scene.
@@ -488,7 +500,7 @@ class SceneManager:
         Called at a fixed rate (60 Hz by default) whatever the display
         framerate. For each active scene, in order:
 
-        1. Snapshot `previous_position` for every `Transform` with
+        1. Snapshot the previous pose of every `Transform` with
            `interpolate=True`, before any system moves it.
         2. Tick the scene's own `SystemManager`.
         3. Call the scene's `fixed_update()`.
@@ -523,7 +535,7 @@ class SceneManager:
             scene.entity_manager.flush_pending_removals()
 
     def _snapshot_interpolated(self, scene: Scene) -> None:
-        """Record this tick's starting position for every interpolated entity.
+        """Record this tick's starting pose for every interpolated entity.
 
         Args:
             scene: The scene whose entities to snapshot.
@@ -532,21 +544,25 @@ class SceneManager:
             transform = entity.get_component(Transform)
             if transform.interpolate:
                 transform.previous_position = transform.position
+                transform.previous_rotation = transform.rotation
 
-    def update(self, dt: float) -> None:
+    def update(self, dt: float, alpha: float = 1.0) -> None:
         """Variable-rate update for UI and smooth animations.
 
         Called once per frame at display framerate.
 
         Args:
             dt: Delta time in seconds (variable).
+            alpha: How far this frame sits between the last two fixed steps,
+                which each scene can read as `render_alpha`.
         """
         # Update transition
         self._transition_manager.update(dt)
+        if self._leaving_assets and not self.is_transitioning():
+            self._release_leaving_assets()
 
         for scene in self._active_layer_scenes():
-            scene.system_manager.variable_update(dt)
-            scene.update(dt)
+            self._update_scene(scene, dt, alpha)
 
         if self.is_transitioning():
             return
@@ -554,11 +570,20 @@ class SceneManager:
         # Update all active scenes (in order, bottom to top)
         scenes_to_update = self._get_active_scenes()
         for scene in reversed(scenes_to_update):
-            # Systems first, then the scene, mirroring fixed_update() -- a
-            # scene's own update() should see whatever its systems just
-            # did, not the previous frame's.
-            scene.system_manager.variable_update(dt)
-            scene.update(dt)
+            self._update_scene(scene, dt, alpha)
+
+    @staticmethod
+    def _update_scene(scene: Scene, dt: float, alpha: float) -> None:
+        """Update a scene's systems, then the scene, then its camera.
+
+        The scene sees what its systems just did, and the camera goes where
+        both have put what it follows.
+        """
+        scene.render_alpha = alpha
+        scene.system_manager.variable_update(dt)
+        scene.update(dt)
+        if scene.camera is not None:
+            scene.camera.update(dt, alpha)
 
     def _get_active_scenes(self) -> list[Scene]:
         """Get list of scenes that should receive updates.
@@ -672,6 +697,7 @@ class SceneManager:
                 self._exit_scene(entry.scene)
 
         self._stack.clear()
+        self._release_leaving_assets()
 
     def _transition_target(self) -> Scene | None:
         """Return the scene an in-flight transition is moving to, if any.
@@ -735,10 +761,11 @@ class SceneManager:
         """
         scene.on_exit()
         scene.run_teardown()
-        # Every subscription the scene registered with `owner=scene`, in one
-        # call. A handler that outlives its scene does not merely linger: it
-        # fires again for the next one, and twice after a reload.
-        scene.event_dispatcher.clear_subscribers(owner=scene)
+        # Every subscription the scene or one of its systems made, by owner.
+        # A handler that outlives its scene does not merely linger: it fires
+        # again for the next one, and keeps the old world in memory.
+        for owner in (scene, *scene.system_manager.get_all_systems()):
+            scene.event_dispatcher.clear_subscribers(owner=owner)
         # Coroutines the scene started, by the same owner-tag mechanism and
         # for the same reason: `CoroutineManager` is an app-global singleton,
         # so a sequence left running would tick in the next scene, against
@@ -751,9 +778,21 @@ class SceneManager:
             with contextlib.suppress(ServiceNotFoundException):
                 self._container.get(CoroutineManager).stop_by(scene)
         scene.system_manager.cleanup()
+        scene.release_world()
         if scene.scope is not None:
             scene.scope.dispose()
         self._exited.add(scene)
+        self._leaving_assets.append(scene.take_held_assets())
+
+    def _release_leaving_assets(self) -> None:
+        """Free what exited scenes had loaded and no live scene holds."""
+        leaving, self._leaving_assets = self._leaving_assets, []
+        for held in leaving:
+            by_manager: dict[ResourceManager, list[str]] = {}
+            for path, resources in held.items():
+                by_manager.setdefault(resources, []).append(path)
+            for resources, paths in by_manager.items():
+                resources.unload_with_dependencies(paths)
 
     def _pause_scene(self, scene: Scene) -> None:
         """Run a scene's pause hook and guarantee its SystemManager is disabled.

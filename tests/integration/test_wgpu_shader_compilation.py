@@ -79,7 +79,10 @@ def test_the_shader_compiles(name: str, wgpu_frame: Any) -> None:
         gpu.create_material(shader.wgsl_source(), shader.uniform_bytes, shader.texture)
     elif isinstance(shader, InstancedShader):
         gpu.create_effect(
-            shader.wgsl_source(), 0, shader.uniform_bytes, list(shader.floats)
+            shader.wgsl_source(),
+            len(shader.images),
+            shader.uniform_bytes,
+            list(shader.floats),
         )
     else:
         gpu.create_effect(

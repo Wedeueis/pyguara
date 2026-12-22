@@ -58,16 +58,30 @@ class PygameLightingSystem:
         """No-op cleanup."""
         pass
 
+    def occluders_on_screen(
+        self, camera: Any, viewport: Any, alpha: float = 1.0
+    ) -> None:
+        """Return nothing: with no lights there are no shadows.
+
+        Args:
+            camera: The camera drawing (unused).
+            viewport: Where it draws (unused).
+            alpha: Progress through the current tick (unused).
+        """
+        return
+
     def collect_lights_screen_space(
         self,
         camera_zoom: float,
         viewport_offset: Vector2,
+        alpha: float = 1.0,
     ) -> list[Any]:
         """Return no lights: this backend renders everything fully lit.
 
         Args:
             camera_zoom: Camera zoom factor (unused).
             viewport_offset: Viewport offset in screen space (unused).
+            alpha: Progress through the current tick (unused).
 
         Returns:
             An empty list.

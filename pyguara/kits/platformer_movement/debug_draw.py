@@ -22,6 +22,7 @@ from pyguara.common.types import Color, Vector2
 from pyguara.ecs.manager import EntityManager
 from pyguara.graphics.protocols import IRenderer
 from pyguara.kits.platformer_movement.controller import PlatformerController
+from pyguara.physics.bounds import collider_bounds
 from pyguara.physics.components import Collider
 
 # Kept in step with `physics/debug_draw.py`'s palette rather than imported
@@ -79,9 +80,9 @@ class PlatformerProbeDebugRenderer:
         collider = entity.get_component(Collider)  # type: ignore[attr-defined]
         controller = entity.get_component(PlatformerController)  # type: ignore[attr-defined]
 
-        half_height = collider.dimensions[1] / 2
-        half_width = collider.dimensions[0] / 2
-        position = transform.position - offset
+        centre, half = collider_bounds(transform, collider, Vector2.zero())
+        half_width, half_height = half.x, half.y
+        position = centre - offset
 
         colour = GROUNDED if controller.is_grounded else AIRBORNE
         foot = position + Vector2(0, half_height)

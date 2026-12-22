@@ -189,7 +189,10 @@ Direct IP stays, for development, playtests and any build outside Steam.
 
 A bake step in `pyguara build`. Near release.
 
-### 7. Columnar components (ADR 0008)
+### 7. Columnar components (ADR 0008) -- dropped
+
+**Dropped 2026-11-24, code removed 2026-12-22**; hordes go to the native
+swarm (ADR 0013). What the plan was:
 
 Kept, and moved down. Increment 1 measured bulk work at 290x to 1000x and
 per-entity reads at 4.7x to 9.5x *slower*, so it belongs to state that is

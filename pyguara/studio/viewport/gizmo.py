@@ -21,7 +21,7 @@ from typing import Any
 
 from imgui_bundle import imgui
 
-from pyguara.common.components import Transform
+from pyguara.common.components import Transform, local_to_world, world_to_local
 from pyguara.common.types import Vector2
 from pyguara.ecs.manager import EntityManager
 from pyguara.graphics.components.camera import Camera2D
@@ -117,7 +117,7 @@ class _DragState:
         axis: The constraint the grabbed handle imposes.
         origin: The world position the drag started from.
         start_values: Each entity's transform at drag start, as
-            `(position, rotation, scale)`.
+            `(position, rotation, scale)` relative to its parent.
         pivot: The primary entity's starting position, which rotation and
             scale are measured about.
         start_angle: The cursor's angle about the pivot at drag start.
@@ -223,7 +223,7 @@ class TransformGizmo(ViewportOverlay):
             self.cancel()
             return False
 
-        centre = self._to_panel(camera, state, transform.position)
+        centre = self._to_panel(camera, state, transform.world_position)
         handles = self._handles(centre)
 
         if self._drag is not None:
@@ -287,7 +287,8 @@ class TransformGizmo(ViewportOverlay):
         start_values: dict[str, tuple[Vector2, float, Vector2]] = {}
         for entity_id in context.selection.entity_ids:
             transform = self._transform_of(manager, entity_id)
-            if transform is not None:
+            # A child of something selected goes along with it already.
+            if transform is not None and not self._carried(context, manager, transform):
                 start_values[entity_id] = (
                     transform.position,
                     transform.rotation,
@@ -298,7 +299,7 @@ class TransformGizmo(ViewportOverlay):
             return
 
         origin = self._to_world(camera, state, cursor)
-        pivot = pivot_transform.position
+        pivot = pivot_transform.world_position
         offset = origin - pivot
         self._drag = _DragState(
             mode=self._mode,
@@ -311,6 +312,22 @@ class TransformGizmo(ViewportOverlay):
             # pivot would divide by it on the first scale frame.
             start_distance=max(offset.length, 1e-3),
         )
+
+    def _carried(
+        self, context: PanelContext, manager: EntityManager, transform: Transform
+    ) -> bool:
+        """Whether a selected entity's transform is above this one."""
+        selected = {
+            id(other)
+            for entity_id in context.selection.entity_ids
+            if (other := self._transform_of(manager, entity_id)) is not None
+        }
+        above = transform.parent
+        while above is not None:
+            if id(above) in selected:
+                return True
+            above = above.parent
+        return False
 
     def _continue_drag(
         self,
@@ -377,7 +394,7 @@ class TransformGizmo(ViewportOverlay):
             if transform is None:
                 continue
             position, rotation, scale = self._value_for(
-                drag, state, cursor_world, values
+                drag, state, cursor_world, values, transform.parent
             )
             transform.position = position
             transform.rotation = rotation
@@ -412,7 +429,7 @@ class TransformGizmo(ViewportOverlay):
                 continue
 
             position, rotation, scale = self._value_for(
-                drag, state, cursor_world, values
+                drag, state, cursor_world, values, transform.parent
             )
             start_position, start_rotation, start_scale = values
 
@@ -458,6 +475,7 @@ class TransformGizmo(ViewportOverlay):
         state: ViewportState,
         cursor_world: Vector2,
         start: tuple[Vector2, float, Vector2],
+        parent: Transform | None,
     ) -> tuple[Vector2, float, Vector2]:
         """Return one entity's transform for the drag's current position.
 
@@ -466,7 +484,8 @@ class TransformGizmo(ViewportOverlay):
             state: The viewport's snap settings.
             cursor_world: Where the cursor is, in world space.
             start: The entity's `(position, rotation, scale)` at drag
-                start.
+                start, relative to its parent.
+            parent: Its parent, or None.
 
         Returns:
             The new `(position, rotation, scale)`.
@@ -479,11 +498,16 @@ class TransformGizmo(ViewportOverlay):
                 delta = Vector2(delta.x, 0.0)
             elif drag.axis is Axis.Y:
                 delta = Vector2(0.0, delta.y)
+            if parent is not None:
+                start_position = local_to_world(parent, start_position)
             moved = start_position + delta
             # Snapped in absolute world space, not by snapping the delta:
             # snapping the delta leaves an entity that began off-grid off
             # it for ever, which is never what dragging onto a grid means.
-            return state.snap_point(moved), start_rotation, start_scale
+            moved = state.snap_point(moved)
+            if parent is not None:
+                moved = world_to_local(parent, moved)
+            return moved, start_rotation, start_scale
 
         if drag.mode is GizmoMode.ROTATE:
             offset = cursor_world - drag.pivot

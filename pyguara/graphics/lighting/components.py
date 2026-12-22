@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum, auto
 
-from pyguara.common.types import Color
+from pyguara.common.types import Color, Vector2
 from pyguara.ecs.component import BaseComponent
 
 
@@ -35,6 +35,10 @@ class LightSource(BaseComponent):
         falloff: Attenuation curve exponent (1.0 = linear, 2.0 = quadratic).
         light_type: The type of light (point, directional, spot).
         enabled: Whether this light is currently active.
+        shadows: Whether a `LightOccluder` blocks it. A directional light,
+            which has no position, is never blocked.
+        shadow_softness: How wide the light itself is, in world units: the
+            wider, the softer the edges of its shadows. 0 is a hard edge.
     """
 
     color: Color = field(default_factory=lambda: Color(255, 255, 255))
@@ -52,6 +56,10 @@ class LightSource(BaseComponent):
     # State
     enabled: bool = True
 
+    # Shadows
+    shadows: bool = True
+    shadow_softness: float = 4.0
+
     # Flicker effect (optional)
     flicker_enabled: bool = False
     flicker_speed: float = 10.0  # Hz
@@ -65,6 +73,36 @@ class LightSource(BaseComponent):
         zero-argument `super()` still resolves against the discarded
         original, raising TypeError on every instantiation.
         """
+        BaseComponent.__init__(self)
+
+
+@dataclass(slots=True)
+class LightOccluder(BaseComponent):
+    """Something light does not go through: it casts shadows.
+
+    With no `points` it is the shape of the entity's solid colliders, so on a
+    map with `TileCollision` it makes every wall cast one. After changing a
+    field, or a collider it follows, call
+    `entity_manager.notify_component_changed()`. A light inside a closed
+    outline is not blocked by it, so a lamp may be on the thing that blocks.
+
+    Attributes:
+        points: The outline around the entity, before its scale and
+            rotation. Empty for the colliders'.
+        closed: Whether the last point joins the first. An open one is a
+            wall with no thickness.
+        reach: How far light goes into a closed outline, in world units, so
+            a wall is lit on the side that faces the light.
+        enabled: Whether it blocks light.
+    """
+
+    points: list[Vector2] = field(default_factory=list)
+    closed: bool = True
+    reach: float = 8.0
+    enabled: bool = True
+
+    def __post_init__(self) -> None:
+        """Initialise the BaseComponent state; see `LightSource`."""
         BaseComponent.__init__(self)
 
 

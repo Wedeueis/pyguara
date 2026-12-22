@@ -9,11 +9,12 @@ is game config, never hardcoded here.
 from __future__ import annotations
 
 import os
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from pyguara.log import get_logger
 from pyguara.persistence.manager import PersistenceManager
+from pyguara.persistence.migration import MigrationManager
 from pyguara.persistence.storage import FileStorageBackend
 
 logger = get_logger(__name__)
@@ -38,7 +39,10 @@ class MultiScopePersistence:
 
     @classmethod
     def from_directories(
-        cls, base_path: str, scope_names: Iterable[str]
+        cls,
+        base_path: str,
+        scope_names: Iterable[str],
+        migrations: Mapping[str, MigrationManager] | None = None,
     ) -> MultiScopePersistence:
         """Build one `FileStorageBackend`-rooted store per named scope.
 
@@ -46,16 +50,16 @@ class MultiScopePersistence:
             base_path: Parent directory. Each scope gets its own
                 subdirectory, `{base_path}/{scope_name}`.
             scope_names: The scopes to create, e.g. `("run", "meta")`.
+            migrations: The migration manager of each scope that has one.
 
         Returns:
-            A `MultiScopePersistence` with a plain `PersistenceManager` (no
-            migration manager) per scope. Replace a scope's store
-            afterwards via the constructor if it needs one.
+            One `PersistenceManager` per scope.
         """
         return cls(
             {
                 name: PersistenceManager(
-                    FileStorageBackend(base_path=os.path.join(base_path, name))
+                    FileStorageBackend(base_path=os.path.join(base_path, name)),
+                    (migrations or {}).get(name),
                 )
                 for name in scope_names
             }

@@ -4,7 +4,7 @@ A code-first 2D game engine. Games are written in Python 3.12+; the
 renderer, window, input, audio and the hot paths are a Rust extension
 that ships inside the package.
 
-**Alpha, 0.8.0.** It runs a real game in development, and its APIs still
+**Alpha, 0.9.0.** It runs a real game in development, and its APIs still
 change between versions.
 
 ## Start here
@@ -13,8 +13,9 @@ The [README](https://github.com/Wedeueis/pyguara#install) has the install
 steps. Then:
 
 ```bash
-uv run python examples/boot_process/main.py     # the smallest module
-uv run python examples/guara_falcao/main.py     # a platformer
+pyguara new "My Game"            # a game of your own, running
+make run DEMO=lantern            # in this repository: a small whole game
+make run DEMO=boot_process       # the smallest tutorial module
 ```
 
 - **[Onboarding](guides/ONBOARDING.md)**: the three patterns everything
@@ -48,8 +49,8 @@ uv run python examples/guara_falcao/main.py     # a platformer
 
 **[Rendering](graphics/rendering.md)** covers both backends:
 
-- **wgpu**, the default: sprite batching, a render graph, 2D lighting,
-  post-processing and sprite materials in WGSL. It needs a GPU; without
+- **wgpu**, the default: sprite batching, a render graph, 2D lighting
+  with shadows, tilemaps, post-processing and sprite materials in WGSL. It needs a GPU; without
   one, startup stops with `NoGraphicsAdapterError`, unless the game
   sets `display.software_fallback`.
 - **pygame**, chosen with `display.backend: pygame`: a software renderer
@@ -67,6 +68,8 @@ uv run python examples/guara_falcao/main.py     # a platformer
   kinematic mover for players and NPCs.
 - **[Intelligence](ai/intelligence.md)**: state machines, behaviour
   trees, steering, flocking, A*, flow fields and navmesh.
+- **[Moving Many Things](guides/moving-many.md)**: which of the three
+  crowd systems to use, and when.
 
 ## Systems
 

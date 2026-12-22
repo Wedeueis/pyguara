@@ -270,7 +270,6 @@ class CameraFollowSystem:
 
         # Use camera's built-in follow
         self._camera.follow(target_pos, constraints)
-        self._camera.update(dt)
 
 
 class CollectibleSystem:

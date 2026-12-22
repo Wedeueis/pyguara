@@ -6,9 +6,9 @@ in the blast radius, does this doorway fit the crate, what does the laser
 pass through. They are read-only — nothing moves — and they run against the
 same broadphase the solver uses, so they are cheap.
 
-All of them live on `IPhysicsEngine`, which `bootstrap.py` registers as a
-singleton; resolve it from the DI container (`container.get(IPhysicsEngine)`)
-or take it in a system constructor.
+All of them live on `IPhysicsEngine`. A scene that called `use_physics()` has
+its own, `scene.physics_engine`; pass that to the systems that need it. The one
+in the container is another world, empty unless the game fills it.
 
 ## The queries
 
@@ -52,10 +52,9 @@ this page tests the real shape.
 ## Examples
 
 ```python
-from pyguara.physics.protocols import IPhysicsEngine
 from pyguara.common.types import Rect, Vector2
 
-engine = container.get(IPhysicsEngine)
+engine = scene.physics_engine
 
 # Click-picking: topmost entity under the mouse in world space.
 picked = engine.point_query(world_mouse)

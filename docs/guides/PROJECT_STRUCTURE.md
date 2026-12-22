@@ -137,12 +137,12 @@ class StaminaSystem:
             stamina.current = min(
                 stamina.maximum, stamina.current + stamina.regen_rate * dt
             )
-            self._entities.notify_component_changed(entity.id, Stamina)
 ```
 
-After writing a field, call `notify_component_changed`. Anything that
-mirrors the component (physics bodies, render batches, the spatial index)
-keeps the old value otherwise.
+Writing a field is enough, with a few exceptions: after changing a
+`RigidBody`, a `Collider` or a `LightOccluder` that is already in use, call
+`entity_manager.notify_component_changed(entity.id, Collider)`, or the
+physics body or the shadow keeps the old value.
 
 ### Scenes (`scenes.py`)
 

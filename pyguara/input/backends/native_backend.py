@@ -7,9 +7,13 @@ the clipboard (arboard).
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pyguara import native
+
+if TYPE_CHECKING:
+    from pyguara.pyguara_core_rs import NativeClipboard as _Clipboard
+    from pyguara.pyguara_core_rs import NativeGamepads
 
 
 class NativeClipboard:
@@ -21,7 +25,7 @@ class NativeClipboard:
 
     def __init__(self) -> None:
         """Open the clipboard, or remember that it cannot be."""
-        self._clipboard: Any = None
+        self._clipboard: _Clipboard | None = None
         try:
             extension = native.require_extension("The native clipboard")
             self._clipboard = extension.NativeClipboard()
@@ -109,7 +113,7 @@ class NativeInputBackend:
 
     def __init__(self) -> None:
         """Defer opening until `init_joysticks`, as SDL's subsystem does."""
-        self._pads: Any = None
+        self._pads: NativeGamepads | None = None
 
     def init_joysticks(self) -> None:
         """Start watching for gamepads."""

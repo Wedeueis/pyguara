@@ -29,12 +29,12 @@ class IPhysicsBody(Protocol):
 
     @property
     def rotation(self) -> float:
-        """Get the body's rotation in degrees."""
+        """Get the body's rotation in radians, as `Transform.rotation` is."""
         ...
 
     @rotation.setter
     def rotation(self, value: float) -> None:
-        """Set the body's rotation in degrees."""
+        """Set the body's rotation in radians."""
         ...
 
     @property
@@ -45,6 +45,20 @@ class IPhysicsBody(Protocol):
     @velocity.setter
     def velocity(self, value: Vector2) -> None:
         """Set the linear velocity."""
+        ...
+
+    @property
+    def angular_velocity(self) -> float:
+        """Get the spin, in radians per second."""
+        ...
+
+    @angular_velocity.setter
+    def angular_velocity(self, value: float) -> None:
+        """Set the spin, in radians per second."""
+        ...
+
+    def set_enabled(self, enabled: bool) -> None:
+        """Take the body out of the simulation and every query, or put it back."""
         ...
 
     def apply_force(self, force: Vector2, point: Vector2 | None = None) -> None:
@@ -59,6 +73,15 @@ class IPhysicsBody(Protocol):
 @runtime_checkable
 class IPhysicsEngine(Protocol):
     """Interface for the core physics simulation engine."""
+
+    @property
+    def world_id(self) -> int:
+        """Which world this is: changes each time `initialize()` replaces it."""
+        ...
+
+    def new_world(self) -> "IPhysicsEngine":
+        """Return another engine with these settings and a world of its own."""
+        ...
 
     def initialize(self, gravity: Vector2) -> None:
         """Initialize the physics world."""
@@ -89,12 +112,44 @@ class IPhysicsEngine(Protocol):
         mass: float = 1.0,
         fixed_rotation: bool = False,
         gravity_scale: float = 1.0,
+        linear_damping: float = 0.0,
+        angular_damping: float = 0.0,
+        continuous: bool = False,
     ) -> IPhysicsBody:
         """Create and register a new physics body."""
         ...
 
     def destroy_body(self, body: IPhysicsBody) -> None:
         """Remove a body from the simulation."""
+        ...
+
+    def configure_body(
+        self,
+        body: IPhysicsBody,
+        body_type: BodyType,
+        fixed_rotation: bool,
+        gravity_scale: float,
+        linear_damping: float = 0.0,
+        angular_damping: float = 0.0,
+        continuous: bool = False,
+    ) -> None:
+        """Change what a body is, keeping its position, velocity and joints."""
+        ...
+
+    def clear_shapes(self, body: IPhysicsBody, mass: float) -> None:
+        """Remove a body's collision shapes, before giving it others.
+
+        Args:
+            body: The body to strip.
+            mass: Its mass until a shape with density gives it one.
+        """
+        ...
+
+    def take_moved(self) -> list[tuple[int | str, Vector2, float]]:
+        """Return `(entity_id, position, rotation)` of dynamic bodies that moved.
+
+        Moved since the last call, so a body at rest costs nothing here.
+        """
         ...
 
     def add_shape(
@@ -108,12 +163,13 @@ class IPhysicsEngine(Protocol):
         is_sensor: bool,
         one_way: bool = False,
         one_way_normal: Vector2 | None = None,
+        points: list[Vector2] | None = None,
     ) -> Any:
         """Attach a collision shape to a body.
 
         Args:
             body: The body to attach to.
-            shape_type: Circle, box, segment or polygon.
+            shape_type: Which shape; see `ShapeType`.
             dimensions: Radius, or width and height.
             offset: Local offset from the body's centre.
             material: Friction, restitution and density.
@@ -122,6 +178,7 @@ class IPhysicsEngine(Protocol):
             one_way: Solid from one side only.
             one_way_normal: Which side is solid, in world space. Defaults to
                 `(0, -1)` -- up the screen -- when `one_way` is set.
+            points: A polygon's outline or a segment's line, around `offset`.
 
         Returns:
             The backend's shape object.
@@ -201,6 +258,25 @@ class IPhysicsEngine(Protocol):
         Returns:
             Entity ids of the solid, non-sensor shapes the box overlaps, in
             no guaranteed order. Empty when the box is clear.
+        """
+        ...
+
+    def sensors_in_box(
+        self, centre: Vector2, half_extents: Vector2, layer: CollisionLayer
+    ) -> list[int | str]:
+        """Report every entity whose sensor an axis-aligned box overlaps.
+
+        What `TriggerSystem` asks for a character moved by a mover, which has
+        no body for the engine to report.
+
+        Args:
+            centre: Box centre in world space.
+            half_extents: Half width and half height.
+            layer: The layer the box is on. A sensor counts when each
+                detects the other's layer.
+
+        Returns:
+            Entity ids, in no guaranteed order.
         """
         ...
 

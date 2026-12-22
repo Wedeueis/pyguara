@@ -29,6 +29,8 @@ class Geometry:
     Attributes:
         rotation: Rotation in degrees.
         scale: Scale factor, `(1, 1)` for natural size.
+        anchor: The point of the shape at `position`, `(0.5, 0.5)` its centre.
+        additive: Add to what is drawn already instead of covering it.
         material: Optional material; None uses the default sprite material.
     """
 
@@ -68,6 +70,8 @@ class Geometry:
         self.scale: Vector2 = Vector2(1, 1)
         self.flip_x = False
         self.flip_y = False
+        self.anchor: Vector2 = Vector2(0.5, 0.5)
+        self.additive = False
         self._dirty = True
         self.material: Any = None
         # Renderable's draw-time tint -- distinct from a subclass's own fill

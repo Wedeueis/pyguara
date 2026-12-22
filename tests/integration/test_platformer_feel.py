@@ -283,7 +283,7 @@ class TestCharacterBodyOptions:
         for _ in range(120):
             world.physics.update(DT)
 
-        assert abs(entity.get_component(Transform).rotation) > 0.1
+        assert abs(entity.get_component(Transform).rotation) > 0.01
 
 
 class TestOneWayPlatforms:

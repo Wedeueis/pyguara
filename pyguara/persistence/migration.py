@@ -288,6 +288,11 @@ class MigrationRegistry:
         for mig in sorted(self._migrations, key=lambda m: m.from_version):
             manager.register(mig)
 
+    @property
+    def latest_version(self) -> int:
+        """The version the newest migration leads to; 1 when there are none."""
+        return max((mig.to_version for mig in self._migrations), default=1)
+
     def clear(self) -> None:
         """Clear all registered migrations."""
         self._migrations.clear()

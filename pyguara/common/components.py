@@ -78,6 +78,7 @@ class Transform(StrictComponent):
             removing it. Use `teleport()` for moves that are not motion.
         previous_position: Position at the previous fixed tick, maintained by
             `SceneManager.fixed_update()` while `interpolate` is set.
+        previous_rotation: Rotation at the previous fixed tick, likewise.
     """
 
     def __init__(
@@ -114,12 +115,12 @@ class Transform(StrictComponent):
         self._is_dirty: bool = True
 
         # Fixed-timestep render interpolation (opt-in): when True,
-        # SceneManager.fixed_update() snapshots previous_position once per
-        # tick before any system moves this Transform, and Scene.render()'s
-        # default combination lerps between it and the current position by
-        # render_alpha instead of using the current position directly.
+        # SceneManager.fixed_update() snapshots both once per tick, before any
+        # system moves this Transform, and `render_pose` draws between them
+        # and the current values.
         self.interpolate = interpolate
         self.previous_position: Vector2 = self._local_position
+        self.previous_rotation: float = self._local_rotation
 
     # --- Properties ---
 
@@ -336,7 +337,7 @@ def teleport(transform: Transform, position: Vector2) -> None:
     would be drawn as a streak across everything in between for one frame.
 
     This sets both the current and previous position, leaving nothing to
-    interpolate across.
+    interpolate across, and does the same for the current rotation.
 
     Args:
         transform: The transform to move.
@@ -344,6 +345,42 @@ def teleport(transform: Transform, position: Vector2) -> None:
     """
     transform.position = position
     transform.previous_position = transform.position
+    transform.previous_rotation = transform.rotation
+
+
+def render_pose(transform: Transform, alpha: float) -> tuple[Vector2, float, Vector2]:
+    """Return where, how turned and how large to draw this transform.
+
+    The world position, rotation in radians and scale: `world_position` and
+    its siblings, with every `interpolate` transform in the chain taken
+    between two ticks (see `render_position`). A rotation turns the short
+    way round.
+
+    Args:
+        transform: The transform to draw.
+        alpha: Progress through the current tick; `Scene.render_alpha`.
+
+    Returns:
+        `(position, rotation, scale)` in world space.
+    """
+    position, rotation = transform._local_position, transform._local_rotation
+    if transform.interpolate:
+        position = transform.previous_position.lerp(position, alpha)
+        before = transform.previous_rotation
+        if before != rotation:
+            turn = math.remainder(rotation - before, math.tau)
+            rotation = before + turn * alpha
+    parent = transform._parent
+    if parent is None:
+        return position, rotation, transform._local_scale
+    origin, turned, size = render_pose(parent, alpha)
+    offset = Vector2(position.x * size.x, position.y * size.y)
+    scale = transform._local_scale
+    return (
+        origin + (offset.rotated(turned) if turned else offset),
+        turned + rotation,
+        Vector2(size.x * scale.x, size.y * scale.y),
+    )
 
 
 def render_position(transform: Transform, alpha: float) -> Vector2:
@@ -353,7 +390,8 @@ def render_position(transform: Transform, alpha: float) -> Vector2:
     the previous fixed tick and the current one, by how far the frame sits
     between them. That removes the stutter of a fixed-rate body on a
     display running at another rate, and costs one tick of latency. A
-    transform that has not opted in is drawn where it is.
+    transform that has not opted in is drawn where it is, unless a parent
+    of it has.
 
     Args:
         transform: The transform to locate.
@@ -361,11 +399,9 @@ def render_position(transform: Transform, alpha: float) -> Vector2:
             application hands this to `Scene.render` as `render_alpha`.
 
     Returns:
-        The position to draw at.
+        The world position to draw at.
     """
-    if not transform.interpolate:
-        return transform.position
-    return transform.previous_position.lerp(transform.position, alpha)
+    return render_pose(transform, alpha)[0]
 
 
 def is_ancestor_of(transform: Transform, other: Transform) -> bool:

@@ -1,69 +1,126 @@
 """System for managing trigger volume state and events.
 
-The TriggerSystem subscribes to physics trigger events and automatically
-updates TriggerVolume component state. It also ensures entities with
-TriggerVolume components have the necessary sensor Colliders.
-
-This system should be registered in the application bootstrap if you're
-using TriggerVolumes in your game.
+`Scene.use_physics()` registers it. It turns the engine's reports of what
+overlaps a sensor into what is inside each `TriggerVolume`, minding whether
+the volume is active and which tags it accepts.
 """
 
+from pyguara.common.components import Transform
+from pyguara.common.types import Vector2
 from pyguara.ecs.entity import Entity
 from pyguara.ecs.manager import EntityManager
 from pyguara.events.dispatcher import EventDispatcher
+from pyguara.physics.bounds import collider_bounds
 from pyguara.physics.components import Collider, RigidBody
-from pyguara.physics.events import OnTriggerEnter, OnTriggerExit
+from pyguara.physics.events import (
+    OnTriggerEnter,
+    OnTriggerExit,
+    OnVolumeEnter,
+    OnVolumeExit,
+)
+from pyguara.physics.protocols import IPhysicsEngine
 from pyguara.physics.trigger_volume import EntityTags, TriggerVolume
 from pyguara.physics.types import BodyType
 
 
 class TriggerSystem:
-    """System that manages trigger volume state based on physics events.
+    """Keeps every `TriggerVolume` up to date, and says who enters and leaves.
 
-    The TriggerSystem performs two main functions:
-    1. Ensures entities with TriggerVolume have sensor Colliders
-    2. Updates TriggerVolume.entities_inside based on trigger events
-
-    This system must be initialized with EntityManager and EventDispatcher,
-    typically during application bootstrap.
-
-    Attributes:
-        _entity_manager: EntityManager for querying entities.
-        _event_dispatcher: EventDispatcher for subscribing to trigger events.
+    It gives a volume the sensor `Collider` and the body it needs, records who
+    is inside, and dispatches `OnVolumeEnter` and `OnVolumeExit`. A character
+    moved by a mover has a `Collider` and no `RigidBody`, so the engine reports
+    nothing about it; this system looks for those itself, each tick there is a
+    volume in the scene.
     """
 
     def __init__(
-        self, entity_manager: EntityManager, event_dispatcher: EventDispatcher
+        self,
+        entity_manager: EntityManager,
+        event_dispatcher: EventDispatcher,
+        physics_engine: IPhysicsEngine | None = None,
     ):
         """Initialize the trigger system.
 
         Args:
             entity_manager: EntityManager to access entities and components.
-            event_dispatcher: EventDispatcher to subscribe to trigger events.
+            event_dispatcher: Where trigger events come from and go to.
+            physics_engine: Asked which volumes a character without a body is
+                in. Without it, only bodies are seen.
         """
         self._entity_manager = entity_manager
         self._event_dispatcher = event_dispatcher
+        self._engine = physics_engine
 
-        # Subscribe to trigger events
+        # Everything overlapping each volume, active or not and whatever its
+        # tags, so switching one on finds who is there. A dict for its order.
+        self._touching: dict[str, dict[str, None]] = {}
+        self._was_active: dict[str, bool] = {}
+        # Which volumes each character without a body was in last tick.
+        self._swept: dict[str, set[str]] = {}
+
         self._event_dispatcher.subscribe(OnTriggerEnter, self._on_trigger_enter)
         self._event_dispatcher.subscribe(OnTriggerExit, self._on_trigger_exit)
 
     def update(self, delta_time: float) -> None:
-        """Update trigger volumes.
-
-        Gives every ``TriggerVolume`` entity the physics setup it needs to
-        actually emit events: a sensor ``Collider`` and, if it has no body of
-        its own, a static ``RigidBody``. This is called each frame by the
-        application loop.
+        """Set up new volumes, follow characters, and notice switches.
 
         Args:
             delta_time: Time elapsed since last update (unused).
         """
+        live: set[str] = set()
         for entity in self._entity_manager.get_entities_with(TriggerVolume):
+            live.add(entity.id)
             if not entity.has_component(Collider):
                 self._create_trigger_collider(entity)
             if not entity.has_component(RigidBody):
                 self._create_trigger_body(entity)
+        for gone in [key for key in self._touching if key not in live]:
+            del self._touching[gone]
+        for gone in [key for key in self._was_active if key not in live]:
+            del self._was_active[gone]
+
+        if self._engine is not None and (live or self._swept):
+            self._follow_characters(self._engine, live)
+
+        for entity_id in sorted(live):
+            volume = self._volume(entity_id)
+            if volume is None:
+                continue
+            was_active = self._was_active.get(entity_id, False)
+            self._was_active[entity_id] = volume.active
+            if volume.active and not was_active:
+                self._switched_on(entity_id, volume)
+
+    def _switched_on(self, volume_id: str, volume: TriggerVolume) -> None:
+        """Start a volume afresh: whoever is in it now enters it."""
+        volume.entities_inside.clear()
+        for other in list(self._touching.get(volume_id, ())):
+            self._enter(volume_id, volume, other)
+
+    def _follow_characters(self, engine: IPhysicsEngine, volumes: set[str]) -> None:
+        """Report the characters without a body that came into or left a volume."""
+        found: dict[str, set[str]] = {}
+        if volumes:
+            for entity in self._entity_manager.get_entities_with(
+                Collider, Transform, without=(RigidBody,)
+            ):
+                collider = entity.get_component(Collider)
+                if collider.is_sensor:
+                    continue
+                centre, half_extents = collider_bounds(
+                    entity.get_component(Transform), collider, Vector2(0, 0)
+                )
+                inside = engine.sensors_in_box(centre, half_extents, collider.layer)
+                if inside:
+                    found[entity.id] = {str(i) for i in inside} & volumes
+        for other in sorted(self._swept.keys() | found.keys()):
+            before = self._swept.get(other, set())
+            now = found.get(other, set())
+            for volume_id in sorted(before - now):
+                self._event_dispatcher.dispatch(OnTriggerExit(volume_id, other))
+            for volume_id in sorted(now - before):
+                self._event_dispatcher.dispatch(OnTriggerEnter(volume_id, other))
+        self._swept = {other: inside for other, inside in found.items() if inside}
 
     def _create_trigger_collider(self, entity: Entity) -> None:
         """Create a sensor Collider for a TriggerVolume entity.
@@ -96,57 +153,53 @@ class TriggerSystem:
         """
         entity.add_component(RigidBody(body_type=BodyType.STATIC))
 
+    def _volume(self, entity_id: str) -> TriggerVolume | None:
+        """The entity's volume, or None if it has none or is gone."""
+        entity = self._entity_manager.get_entity(entity_id)
+        if entity is None or not entity.has_component(TriggerVolume):
+            return None
+        return entity.get_component(TriggerVolume)
+
     def _on_trigger_enter(self, event: OnTriggerEnter) -> None:
-        """Handle entity entering a trigger volume.
-
-        Args:
-            event: Trigger enter event from physics system.
-        """
-        # Get trigger entity
-        trigger_entity = self._entity_manager.get_entity(event.trigger_entity)
-        if not trigger_entity or not trigger_entity.has_component(TriggerVolume):
+        """Note an overlap that began, and let the entity in if it may."""
+        volume = self._volume(event.trigger_entity)
+        if volume is None:
             return
+        self._touching.setdefault(event.trigger_entity, {})[event.other_entity] = None
+        # Switched on since the last tick: `update` starts it afresh, and
+        # everyone in it enters once.
+        was_active = self._was_active.setdefault(event.trigger_entity, volume.active)
+        if volume.active and was_active:
+            self._enter(event.trigger_entity, volume, event.other_entity)
 
-        trigger_volume = trigger_entity.get_component(TriggerVolume)
-
-        # Check if trigger is active
-        if not trigger_volume.active:
+    def _enter(self, volume_id: str, volume: TriggerVolume, other_id: str) -> None:
+        """Let an entity into an active volume, if its tags match."""
+        if not volume.active or other_id in volume.entities_inside:
             return
-
-        # Check tag filtering
-        other_entity = self._entity_manager.get_entity(event.other_entity)
-        if other_entity and trigger_volume.tags:
-            # Get entity tags if present
-            entity_tags = None
-            if other_entity.has_component(EntityTags):
-                entity_tags = other_entity.get_component(EntityTags).tags
-
-            # Check if entity matches filter
-            if not trigger_volume.matches_tags(entity_tags):
+        if volume.tags:
+            other = self._entity_manager.get_entity(other_id)
+            tags = (
+                other.get_component(EntityTags).tags
+                if other is not None and other.has_component(EntityTags)
+                else None
+            )
+            if not volume.matches_tags(tags):
                 return
-
-        # Add entity to trigger
-        trigger_volume.entities_inside.add(event.other_entity)
-
-        # Handle one-shot triggers
-        if trigger_volume.one_shot:
-            trigger_volume.active = False
+        volume.entities_inside.add(other_id)
+        if volume.one_shot:
+            volume.active = False
+        self._event_dispatcher.dispatch(OnVolumeEnter(volume_id, other_id, source=self))
 
     def _on_trigger_exit(self, event: OnTriggerExit) -> None:
-        """Handle entity exiting a trigger volume.
-
-        Args:
-            event: Trigger exit event from physics system.
-        """
-        # Get trigger entity
-        trigger_entity = self._entity_manager.get_entity(event.trigger_entity)
-        if not trigger_entity or not trigger_entity.has_component(TriggerVolume):
+        """Note an overlap that ended, active or not."""
+        self._touching.get(event.trigger_entity, {}).pop(event.other_entity, None)
+        volume = self._volume(event.trigger_entity)
+        if volume is None or event.other_entity not in volume.entities_inside:
             return
-
-        trigger_volume = trigger_entity.get_component(TriggerVolume)
-
-        # Remove entity from trigger (even if inactive)
-        trigger_volume.entities_inside.discard(event.other_entity)
+        volume.entities_inside.discard(event.other_entity)
+        self._event_dispatcher.dispatch(
+            OnVolumeExit(event.trigger_entity, event.other_entity, source=self)
+        )
 
     def clear_all_triggers(self) -> None:
         """Clear all entities from all trigger volumes.

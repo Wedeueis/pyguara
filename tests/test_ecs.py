@@ -615,7 +615,7 @@ def test_flush_pending_removals_cleans_up_the_index() -> None:
     manager.flush_pending_removals()
 
     assert entity.id not in manager._component_index[Position]
-    assert manager._pending_index_cleanup == []
+    assert manager._pending_index_cleanup == {}
 
 
 def test_entity_destroyed_dispatched_synchronously_with_components_readable() -> None:

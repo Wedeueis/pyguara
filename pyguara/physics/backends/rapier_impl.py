@@ -3,15 +3,13 @@
 `RapierEngine` keeps `IPhysicsEngine`'s contract over a Rapier world held
 in the native extension (`rust/src/physics.rs`).
 
-Segment and polygon shapes, and a `max_force` on a joint other than a
-motor, raise `NotImplementedError`. `docs/physics/simulation.md` has what
-else to know.
+A `max_force` on a joint other than a motor raises `NotImplementedError`.
+`docs/physics/simulation.md` has what else to know.
 """
 
 from __future__ import annotations
 
-import math
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pyguara.common.types import Rect, Vector2
 from pyguara.log import get_logger
@@ -25,6 +23,9 @@ from pyguara.physics.types import (
     RaycastHit,
     ShapeType,
 )
+
+if TYPE_CHECKING:
+    from pyguara.pyguara_core_rs import NativePhysicsWorld
 
 logger = get_logger(__name__)
 
@@ -75,13 +76,13 @@ class RapierBody:
 
     @property
     def rotation(self) -> float:
-        """Get the body's rotation in degrees."""
-        return math.degrees(self._engine._world().state(self._handle)[2])
+        """Get the body's rotation in radians."""
+        return float(self._engine._world().state(self._handle)[2])
 
     @rotation.setter
     def rotation(self, value: float) -> None:
-        """Set the body's rotation in degrees."""
-        self._engine._world().set_rotation(self._handle, math.radians(value))
+        """Set the body's rotation in radians."""
+        self._engine._world().set_rotation(self._handle, value)
 
     @property
     def velocity(self) -> Vector2:
@@ -93,6 +94,20 @@ class RapierBody:
     def velocity(self, value: Vector2) -> None:
         """Set the linear velocity."""
         self._engine._world().set_velocity(self._handle, value.x, value.y)
+
+    @property
+    def angular_velocity(self) -> float:
+        """Get the spin, in radians per second."""
+        return float(self._engine._world().angular_velocity(self._handle))
+
+    @angular_velocity.setter
+    def angular_velocity(self, value: float) -> None:
+        """Set the spin, in radians per second."""
+        self._engine._world().set_angular_velocity(self._handle, value)
+
+    def set_enabled(self, enabled: bool) -> None:
+        """Take the body out of the simulation and every query, or put it back."""
+        self._engine._world().set_body_enabled(self._handle, enabled)
 
     def apply_force(self, force: Vector2, point: Vector2 | None = None) -> None:
         """Apply a force at a point in the body's frame, for the next solver step."""
@@ -135,7 +150,7 @@ class RapierEngine:
         if substeps < 1:
             raise ValueError(f"substeps must be at least 1, got {substeps}")
         self._substeps = substeps
-        self._native: Any = None
+        self._native: NativePhysicsWorld | None = None
         self._collision_system: Any | None = None
         self._bodies: dict[int | str, RapierBody] = {}
         # Native owner slot <-> entity id. A slot, not the id itself,
@@ -144,6 +159,16 @@ class RapierEngine:
         self._slots: dict[int | str, int] = {}
         self._released: list[int] = []
         self._next_slot = 1
+        self._world_id = 0
+
+    @property
+    def world_id(self) -> int:
+        """Which world this is: changes each time `initialize()` replaces it."""
+        return self._world_id
+
+    def new_world(self) -> RapierEngine:
+        """Return another engine with these settings and a world of its own."""
+        return RapierEngine(substeps=self._substeps)
 
     def _world(self) -> Any:
         """Return the native world.
@@ -167,6 +192,7 @@ class RapierEngine:
 
     def initialize(self, gravity: Vector2) -> None:
         """Create the world with `gravity`, in pixels per second squared."""
+        self._world_id += 1
         extension = require_extension("RapierEngine")
         self._native = extension.NativePhysicsWorld(
             gravity.x, gravity.y, self._substeps
@@ -262,6 +288,9 @@ class RapierEngine:
         mass: float = 1.0,
         fixed_rotation: bool = False,
         gravity_scale: float = 1.0,
+        linear_damping: float = 0.0,
+        angular_damping: float = 0.0,
+        continuous: bool = False,
     ) -> IPhysicsBody:
         """Create and register a new physics body.
 
@@ -287,6 +316,16 @@ class RapierEngine:
         self._bodies[entity_id] = body
         self._owners[slot] = entity_id
         self._slots[entity_id] = slot
+        if linear_damping or angular_damping or continuous:
+            self.configure_body(
+                body,
+                body_type,
+                fixed_rotation,
+                gravity_scale,
+                linear_damping,
+                angular_damping,
+                continuous,
+            )
         return body
 
     def destroy_body(self, body: IPhysicsBody) -> None:
@@ -312,6 +351,54 @@ class RapierEngine:
             # name this slot, so the mapping outlives the body until then.
             self._released.append(slot)
 
+    @staticmethod
+    def _own(body: IPhysicsBody) -> RapierBody:
+        """Return `body` as this backend's own type.
+
+        Raises:
+            TypeError: If the handle is not one of this backend's bodies.
+        """
+        if not isinstance(body, RapierBody):
+            raise TypeError(
+                f"Invalid body handle for Rapier backend: expected RapierBody, "
+                f"got {type(body).__name__}"
+            )
+        return body
+
+    def configure_body(
+        self,
+        body: IPhysicsBody,
+        body_type: BodyType,
+        fixed_rotation: bool,
+        gravity_scale: float,
+        linear_damping: float = 0.0,
+        angular_damping: float = 0.0,
+        continuous: bool = False,
+    ) -> None:
+        """Change what a body is, keeping its position, velocity and joints."""
+        self._world().configure_body(
+            self._own(body)._handle,
+            _KINDS[body_type],
+            fixed_rotation,
+            gravity_scale,
+            linear_damping,
+            angular_damping,
+            continuous,
+        )
+
+    def clear_shapes(self, body: IPhysicsBody, mass: float) -> None:
+        """Remove a body's colliders; `mass` holds until it is given others."""
+        self._world().clear_colliders(self._own(body)._handle, mass)
+
+    def take_moved(self) -> list[tuple[int | str, Vector2, float]]:
+        """Return dynamic bodies that moved since the last call."""
+        owners = self._owners
+        return [
+            (owners[slot], Vector2(x, y), angle)
+            for slot, x, y, angle in self._world().take_moved()
+            if slot in owners
+        ]
+
     def add_shape(
         self,
         body: IPhysicsBody,
@@ -323,15 +410,17 @@ class RapierEngine:
         is_sensor: bool,
         one_way: bool = False,
         one_way_normal: Vector2 | None = None,
+        points: list[Vector2] | None = None,
     ) -> Any:
-        """Attach a circle or box collider, solid from every side or one.
+        """Attach a collider, solid from every side or one.
 
         A one-way collider drops each solver step's contacts whose normal
         does not leave its solid face.
 
         Raises:
             TypeError: If the handle is not one of this backend's bodies.
-            NotImplementedError: For a segment or polygon shape.
+            ValueError: For a polygon or segment with too few points, or a
+                polygon that encloses no area or crosses itself.
         """
         if not isinstance(body, RapierBody):
             raise TypeError(
@@ -342,18 +431,14 @@ class RapierEngine:
         if one_way:
             normal = one_way_normal if one_way_normal is not None else Vector2(0, -1)
             solid_face = (normal.x, normal.y)
+        first = second = 0.0
         if shape_type is ShapeType.CIRCLE:
-            kind, first, second = "circle", dimensions[0], 0.0
-        elif shape_type is ShapeType.BOX:
-            kind, first, second = "box", dimensions[0], dimensions[1]
-        else:
-            raise NotImplementedError(
-                f"{shape_type.name} colliders are not implemented by the Rapier "
-                f"backend. Supported: {ShapeType.CIRCLE.name}, {ShapeType.BOX.name}."
-            )
+            first = dimensions[0]
+        elif shape_type in (ShapeType.BOX, ShapeType.CAPSULE):
+            first, second = dimensions[0], dimensions[1]
         return self._world().add_collider(
             body._handle,
-            kind,
+            shape_type.name.lower(),
             first,
             second,
             offset.x,
@@ -366,6 +451,7 @@ class RapierEngine:
             collision_layer.group & _FULL_MASK,
             is_sensor,
             solid_face,
+            [(point.x, point.y) for point in points or ()],
         )
 
     def _entities(self, slots: list[int]) -> list[int | str]:
@@ -566,6 +652,23 @@ class RapierEngine:
                 half_extents.y,
                 mask & _FULL_MASK,
                 self._slot_of(ignore_entity_id),
+            )
+        )
+
+    def sensors_in_box(
+        self, centre: Vector2, half_extents: Vector2, layer: CollisionLayer
+    ) -> list[int | str]:
+        """Return every entity whose sensor overlaps a box on a layer."""
+        if self._native is None:
+            return []
+        return self._entities(
+            self._native.sensors_in_box(
+                centre.x,
+                centre.y,
+                half_extents.x,
+                half_extents.y,
+                layer.category & _FULL_MASK,
+                layer.mask & _FULL_MASK,
             )
         )
 

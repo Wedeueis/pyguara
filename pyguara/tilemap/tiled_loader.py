@@ -1,13 +1,13 @@
 """Load a Tiled (`.tmx`) map into a `Tilemap`.
 
-Reads embedded and external (`.tsx`) tilesets; tile layers encoded as
-CSV, as base64 (uncompressed, gzip or zlib) or as `<tile gid="...">`
-elements; layers nested inside `<group>`; and `<objectgroup>` object
-layers.
+Reads embedded and external (`.tsx`) tilesets with their images,
+animations and per-tile collision shapes; tile layers encoded as CSV, as
+base64 (uncompressed, gzip or zlib) or as `<tile gid="...">` elements,
+from finite and infinite maps; layers nested inside `<group>`; and
+`<objectgroup>` object layers.
 
 Refused, each with an error naming it: orientations other than
-orthogonal, `zstd` compression, and infinite maps (`<data>` split into
-`<chunk>` elements). Tiles may be rectangular.
+orthogonal, and `zstd` compression. Tiles may be rectangular.
 """
 
 from __future__ import annotations
@@ -18,16 +18,19 @@ import os
 import struct
 import zlib
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree
 
 from pyguara import assets
+from pyguara.common.grid import Cell
+from pyguara.common.types import Color, Rect, Vector2
 from pyguara.log import get_logger
-from pyguara.tilemap.layer import TileLayer
+from pyguara.tilemap.layer import EMPTY_GID, TileLayer
 from pyguara.tilemap.objects import MapObject, ObjectLayer, ObjectShape
 from pyguara.tilemap.tilemap import Tilemap
-from pyguara.tilemap.tileset import Tileset
+from pyguara.tilemap.tileset import TileFrame, Tileset, TilesetImage
 
 logger = get_logger(__name__)
 
@@ -38,16 +41,15 @@ _PROPERTY_CONVERTERS: dict[str, Callable[[str], Any]] = {
 }
 
 GID_FLAG_MASK = 0x1FFFFFFF
-"""Keeps the tile id and discards Tiled's three orientation flags.
+"""Keeps the tile id and drops the three orientation flags above it.
 
 Tiled packs horizontal (`0x80000000`), vertical (`0x40000000`) and
-diagonal (`0x20000000`) flips into a gid's top bits. Unmasked, a
-horizontally flipped tile 1 arrives as 2147483649, no `Tileset`'s range
-contains it, and `Tilemap.properties_for` returns `{}` -- so **a flipped
-wall silently stops being solid**, and only in the places the author
-happened to mirror a tile. The flags themselves are not yet exposed;
-masking them is what makes the tile id usable at all.
+diagonal (`0x20000000`) flips into a gid's top bits. Unmasked, a mirrored
+tile 1 is 2147483649, which no `Tileset`'s range contains.
 """
+
+_ORIENTATION_SHIFT = 29
+"""Moves those flags down to `TileLayer`'s `FLIP_*` bits."""
 
 _DECOMPRESSORS: dict[str, Callable[[bytes], bytes]] = {
     "gzip": gzip.decompress,
@@ -65,12 +67,11 @@ def load_tmx(path: str | Path) -> Tilemap:
     Returns:
         A `Tilemap` carrying every tileset, every tile layer (including
         those nested in `<group>`), and every `<objectgroup>`. Image
-        layers are still ignored -- they are decoration with no data a
-        game reads.
+        layers are ignored.
 
     Raises:
-        ValueError: The map is not orthogonal, uses an unsupported layer
-            encoding or compression, or is an infinite map.
+        ValueError: The map is not orthogonal, or uses an unsupported layer
+            encoding or compression.
         FileNotFoundError: An external tileset's `source` does not
             resolve.
     """
@@ -85,12 +86,6 @@ def load_tmx(path: str | Path) -> Tilemap:
             f"{orientation} maps are not supported, only orthogonal ones: a "
             f"Tilemap places cells on a rectangular grid"
         )
-    if root.attrib.get("infinite") == "1":
-        raise ValueError(
-            "infinite maps are not supported: their layer data is split into "
-            "<chunk> elements with no fixed extent, which a dense TileLayer "
-            "cannot hold. Re-export the map as a finite one."
-        )
 
     tilemap = Tilemap(
         tile_size=(tile_width, tile_height),
@@ -98,33 +93,78 @@ def load_tmx(path: str | Path) -> Tilemap:
             _parse_tileset(element, map_path.parent)
             for element in root.findall("tileset")
         ],
+        path=str(path),
+        background=_parse_color(root.attrib.get("backgroundcolor")),
     )
-    _collect_layers(root, tilemap)
+    _collect_layers(root, tilemap, _Group())
     return tilemap
 
 
-def _collect_layers(parent: ElementTree.Element, tilemap: Tilemap) -> None:
+@dataclass(frozen=True)
+class _Group:
+    """What the groups around a layer do to how it is drawn."""
+
+    visible: bool = True
+    opacity: float = 1.0
+    offset: Vector2 = Vector2(0, 0)
+    parallax: Vector2 = Vector2(1, 1)
+    tint: Color = field(default_factory=lambda: Color(255, 255, 255))
+
+    def with_layer(self, element: ElementTree.Element) -> _Group:
+        """Return this, with one layer's or group's own settings applied."""
+        read = element.attrib.get
+        tint = _parse_color(read("tintcolor")) or Color(255, 255, 255)
+        return _Group(
+            visible=self.visible and read("visible", "1") != "0",
+            opacity=self.opacity * float(read("opacity", 1.0)),
+            offset=self.offset
+            + Vector2(float(read("offsetx", 0.0)), float(read("offsety", 0.0))),
+            parallax=Vector2(
+                self.parallax.x * float(read("parallaxx", 1.0)),
+                self.parallax.y * float(read("parallaxy", 1.0)),
+            ),
+            tint=Color(
+                self.tint.r * tint.r // 255,
+                self.tint.g * tint.g // 255,
+                self.tint.b * tint.b // 255,
+                self.tint.a * tint.a // 255,
+            ),
+        )
+
+
+def _parse_color(raw: str | None) -> Color | None:
+    """Read Tiled's `#rrggbb` or `#aarrggbb`, or None if there is none."""
+    if not raw:
+        return None
+    digits = raw.lstrip("#")
+    alpha, digits = (digits[:2], digits[2:]) if len(digits) == 8 else ("ff", digits)
+    red, green, blue = (int(digits[i : i + 2], 16) for i in (0, 2, 4))
+    return Color(red, green, blue, int(alpha, 16))
+
+
+def _collect_layers(
+    parent: ElementTree.Element, tilemap: Tilemap, group: _Group
+) -> None:
     """Add every tile and object layer under `parent`, recursing into groups.
 
-    Tiled nests layers inside `<group>` whenever an author makes a folder
-    in the layer panel, and the loader only looked at the root's direct
-    children -- so organising a map made its layers disappear.
-
-    A grouped layer is added under its own name, not a path: `Tilemap`
-    keys layers by name in one flat dict, and inventing `"decor/grass"`
-    here would make the key depend on how the author filed it.
+    A grouped layer is added under its own name, not a path, so filing it
+    into a folder in the editor does not change what the game asks for.
 
     Args:
         parent: The element whose children to walk.
         tilemap: The map to add layers to.
+        group: How the groups around `parent` change its layers.
     """
     for element in parent:
         if element.tag == "layer":
-            tilemap.add_layer(element.attrib["name"], _parse_layer(element))
+            tilemap.add_layer(
+                element.attrib["name"],
+                _parse_layer(element, group.with_layer(element)),
+            )
         elif element.tag == "objectgroup":
             tilemap.add_object_layer(_parse_object_layer(element))
         elif element.tag == "group":
-            _collect_layers(element, tilemap)
+            _collect_layers(element, tilemap, group.with_layer(element))
 
 
 def _parse_tileset(element: ElementTree.Element, base_dir: Path) -> Tileset:
@@ -148,7 +188,7 @@ def _parse_tileset(element: ElementTree.Element, base_dir: Path) -> Tileset:
     first_gid = int(element.attrib["firstgid"])
     source = element.attrib.get("source")
     if source is None:
-        return _tileset_from(element, first_gid)
+        return _tileset_from(element, first_gid, base_dir)
 
     tileset_path = Path(os.path.normpath(base_dir / source))
     if not assets.is_file(tileset_path):
@@ -162,29 +202,97 @@ def _parse_tileset(element: ElementTree.Element, base_dir: Path) -> Tileset:
             f"'{source}' is not a tileset file: its root element is "
             f"<{external_root.tag}>, not <tileset>"
         )
-    return _tileset_from(external_root, first_gid)
+    return _tileset_from(external_root, first_gid, tileset_path.parent)
 
 
-def _tileset_from(element: ElementTree.Element, first_gid: int) -> Tileset:
-    """Read a tileset's name, size and per-tile properties.
+def _tileset_from(
+    element: ElementTree.Element, first_gid: int, base_dir: Path
+) -> Tileset:
+    """Read a tileset's name, size, pictures and what its tiles carry.
 
     Args:
         element: A `<tileset>` element, embedded or an external root.
         first_gid: The gid this tileset's tile 0 maps to.
+        base_dir: Where the file holding `element` is, which its images are
+            named relative to.
 
     Returns:
         The tileset.
     """
-    properties = {
-        int(tile_el.attrib["id"]): _parse_properties(tile_el)
-        for tile_el in element.findall("tile")
-        if tile_el.find("properties") is not None
-    }
+    properties: dict[int, dict[str, Any]] = {}
+    images: dict[int, tuple[str, Rect | None]] = {}
+    animations: dict[int, tuple[TileFrame, ...]] = {}
+    shapes: dict[int, tuple[MapObject, ...]] = {}
+    last_id = -1
+    for tile_el in element.findall("tile"):
+        local_id = int(tile_el.attrib["id"])
+        last_id = max(last_id, local_id)
+        if tile_el.find("properties") is not None:
+            properties[local_id] = _parse_properties(tile_el)
+        image_el = tile_el.find("image")
+        if image_el is not None:
+            images[local_id] = (_image_path(image_el, base_dir), _tile_part(tile_el))
+        frames = tile_el.findall("animation/frame")
+        if frames:
+            animations[local_id] = tuple(
+                TileFrame(
+                    int(frame.attrib["tileid"]), int(frame.attrib["duration"]) / 1000.0
+                )
+                for frame in frames
+            )
+        objects = tile_el.findall("objectgroup/object")
+        if objects:
+            shapes[local_id] = tuple(_parse_object(el) for el in objects)
+
+    # A tileset made of separate images may skip ids, so its count of tiles
+    # is less than the range they span.
+    tile_count = max(int(element.attrib.get("tilecount", 0)), last_id + 1)
     return Tileset(
         name=element.attrib.get("name", ""),
         first_gid=first_gid,
-        tile_count=int(element.attrib["tilecount"]),
+        tile_count=tile_count,
         properties=properties,
+        image=_sheet(element, base_dir),
+        tile_images=images,
+        animations=animations,
+        shapes=shapes,
+    )
+
+
+def _image_path(image: ElementTree.Element, base_dir: Path) -> str:
+    """Return an `<image>`'s file, resolved from the file that names it."""
+    return Path(os.path.normpath(base_dir / image.attrib["source"])).as_posix()
+
+
+def _tile_part(tile: ElementTree.Element) -> Rect | None:
+    """Return the part of its own image a tile uses, or None for all of it."""
+    if "width" not in tile.attrib or "height" not in tile.attrib:
+        return None
+    return Rect(
+        *(int(tile.attrib.get(name, 0)) for name in ("x", "y", "width", "height"))
+    )
+
+
+def _sheet(element: ElementTree.Element, base_dir: Path) -> TilesetImage | None:
+    """Read the one image a tileset's tiles are cut from, if it has one."""
+    image = element.find("image")
+    if image is None or "source" not in image.attrib:
+        return None
+    width, height = int(element.attrib["tilewidth"]), int(element.attrib["tileheight"])
+    margin = int(element.attrib.get("margin", 0))
+    spacing = int(element.attrib.get("spacing", 0))
+    columns = int(element.attrib.get("columns", 0))
+    if not columns:
+        # Files from before Tiled 0.15 leave it to be worked out.
+        across = int(image.attrib["width"]) - 2 * margin + spacing
+        columns = max(1, across // (width + spacing))
+    return TilesetImage(
+        path=_image_path(image, base_dir),
+        tile_width=width,
+        tile_height=height,
+        columns=columns,
+        margin=margin,
+        spacing=spacing,
     )
 
 
@@ -209,11 +317,15 @@ def _parse_properties(element: ElementTree.Element) -> dict[str, Any]:
     return result
 
 
-def _parse_layer(element: ElementTree.Element) -> TileLayer:
+def _parse_layer(element: ElementTree.Element, look: _Group) -> TileLayer:
     """Decode one `<layer>` into a dense grid of tile ids.
+
+    An infinite map's layer comes in chunks with no fixed extent; its grid
+    is the smallest that holds them all, and starts where they start.
 
     Args:
         element: The `<layer>` element.
+        look: How it is drawn, its groups' settings included.
 
     Returns:
         The layer.
@@ -222,39 +334,100 @@ def _parse_layer(element: ElementTree.Element) -> TileLayer:
         ValueError: The encoding or compression is not supported, or the
             decoded data is not `width * height` tiles.
     """
-    width = int(element.attrib["width"])
-    height = int(element.attrib["height"])
     name = element.attrib.get("name", "?")
-
     data_el = element.find("data")
     if data_el is None:
         raise ValueError(f"layer '{name}' has no <data> element")
-    if data_el.find("chunk") is not None:
-        raise ValueError(
-            f"layer '{name}' is chunked, which means an infinite map; "
-            f"re-export it as a finite one"
-        )
 
-    gids = _decode_layer_data(data_el, name)
-    if len(gids) != width * height:
-        raise ValueError(
-            f"layer '{name}' decoded to {len(gids)} tiles, but its size is "
-            f"{width}x{height} = {width * height}"
-        )
+    chunks = data_el.findall("chunk")
+    if chunks:
+        blocks = [_read_block(chunk, data_el, name) for chunk in chunks]
+    elif element.attrib.get("width", "0") == "0" or not (
+        data_el.text or data_el.findall("tile")
+    ):
+        blocks = []
+    else:
+        blocks = [_read_block(element, data_el, name, data_el)]
 
-    tiles = [gids[row * width : (row + 1) * width] for row in range(height)]
-    return TileLayer(width, height, tiles)
+    left = min((x for x, _, _, _ in blocks), default=0)
+    top = min((y for _, y, _, _ in blocks), default=0)
+    if chunks:
+        width = max(x + w for x, _, w, _ in blocks) - left
+        height = max(y + len(gids) // w for _, y, w, gids in blocks) - top
+    else:
+        width = int(element.attrib["width"])
+        height = int(element.attrib["height"])
+
+    tiles = [[EMPTY_GID] * width for _ in range(height)]
+    orientations: dict[Cell, int] = {}
+    for x, y, across, gids in blocks:
+        for row in range(len(gids) // across):
+            run = gids[row * across : (row + 1) * across]
+            at = y - top + row
+            tiles[at][x - left : x - left + across] = [
+                gid & GID_FLAG_MASK for gid in run
+            ]
+            for column, gid in enumerate(run):
+                if gid > GID_FLAG_MASK:
+                    orientations[x + column, y + row] = (gid >> _ORIENTATION_SHIFT) & 7
+
+    return TileLayer(
+        width,
+        height,
+        tiles,
+        orientations=orientations,
+        origin=(left, top),
+        visible=look.visible,
+        opacity=look.opacity,
+        offset=look.offset,
+        parallax=look.parallax,
+        tint=look.tint,
+        properties=_parse_properties(element),
+    )
 
 
-def _decode_layer_data(data_el: ElementTree.Element, layer_name: str) -> list[int]:
-    """Turn a `<data>` element into a flat list of tile ids.
+def _read_block(
+    extent: ElementTree.Element,
+    data_el: ElementTree.Element,
+    layer_name: str,
+    source: ElementTree.Element | None = None,
+) -> tuple[int, int, int, list[int]]:
+    """Decode a layer's only block of tiles, or one chunk of it.
 
     Args:
-        data_el: The `<data>` element.
+        extent: The element giving the block's place and size.
+        data_el: The `<data>` element, which says how it is encoded.
+        layer_name: Used only in error messages.
+        source: The element holding the tiles. Defaults to `extent`.
+
+    Returns:
+        The block's column, row, width and gids, orientation flags included.
+
+    Raises:
+        ValueError: The data is not `width * height` tiles.
+    """
+    width, height = int(extent.attrib["width"]), int(extent.attrib["height"])
+    gids = _decode_layer_data(extent if source is None else source, data_el, layer_name)
+    if len(gids) != width * height:
+        raise ValueError(
+            f"layer '{layer_name}' decoded to {len(gids)} tiles, but its size is "
+            f"{width}x{height} = {width * height}"
+        )
+    return int(extent.attrib.get("x", 0)), int(extent.attrib.get("y", 0)), width, gids
+
+
+def _decode_layer_data(
+    block: ElementTree.Element, data_el: ElementTree.Element, layer_name: str
+) -> list[int]:
+    """Turn a `<data>` or `<chunk>` element into a flat list of gids.
+
+    Args:
+        block: The element holding the tiles.
+        data_el: The `<data>` element, which carries the encoding.
         layer_name: Used only in error messages.
 
     Returns:
-        Tile ids in row-major order, with orientation flags masked off.
+        Gids in row-major order, orientation flags included.
 
     Raises:
         ValueError: The encoding or compression is not supported.
@@ -262,38 +435,37 @@ def _decode_layer_data(data_el: ElementTree.Element, layer_name: str) -> list[in
     encoding = data_el.attrib.get("encoding")
 
     if encoding == "csv":
-        raw = [int(value) for value in (data_el.text or "").split(",") if value.strip()]
-    elif encoding == "base64":
-        raw = _decode_base64(data_el, layer_name)
-    elif encoding is None:
+        return [int(value) for value in (block.text or "").split(",") if value.strip()]
+    if encoding == "base64":
+        return _decode_base64(
+            block.text or "", data_el.attrib.get("compression"), layer_name
+        )
+    if encoding is None:
         # Tiled's original format: one <tile> element per cell. Verbose,
         # still written by older tools, and trivial to read.
-        raw = [int(tile.attrib.get("gid", 0)) for tile in data_el.findall("tile")]
-    else:
-        raise ValueError(
-            f"layer '{layer_name}' uses encoding '{encoding}', which is not "
-            f"supported (use csv, base64, or no encoding)"
-        )
-
-    return [gid & GID_FLAG_MASK for gid in raw]
+        return [int(tile.attrib.get("gid", 0)) for tile in block.findall("tile")]
+    raise ValueError(
+        f"layer '{layer_name}' uses encoding '{encoding}', which is not "
+        f"supported (use csv, base64, or no encoding)"
+    )
 
 
-def _decode_base64(data_el: ElementTree.Element, layer_name: str) -> list[int]:
+def _decode_base64(text: str, compression: str | None, layer_name: str) -> list[int]:
     """Decode base64 layer data, decompressing it if Tiled compressed it.
 
     Args:
-        data_el: The `<data>` element, with `encoding="base64"`.
+        text: The encoded data.
+        compression: What Tiled compressed it with, if anything.
         layer_name: Used only in error messages.
 
     Returns:
-        The raw gids, flags included -- the caller masks them.
+        The gids, orientation flags included.
 
     Raises:
         ValueError: The compression is not supported, or the payload is
             not a whole number of 32-bit tile ids.
     """
-    payload = base64.b64decode((data_el.text or "").strip())
-    compression = data_el.attrib.get("compression")
+    payload = base64.b64decode(text.strip())
     if compression:
         decompress = _DECOMPRESSORS.get(compression)
         if decompress is None:
@@ -309,16 +481,7 @@ def _decode_base64(data_el: ElementTree.Element, layer_name: str) -> list[int]:
             f"layer '{layer_name}' decoded to {len(payload)} bytes, which is "
             f"not a whole number of 32-bit tile ids"
         )
-    # Little-endian, which the format specifies and which a big-endian
-    # reader gets visibly wrong -- tile 1 comes back as 16777216.
-    #
-    # `I` rather than `i` matches the spec but is not load-bearing:
-    # `GID_FLAG_MASK` is applied to the result, and Python's `&` on a
-    # negative uses two's complement with infinite sign extension, so a
-    # flipped tile masks to the same id read either way. Sabotage
-    # confirmed it -- swapping them changes nothing. Kept unsigned
-    # because that is what the value *is* before masking, and a reader
-    # debugging a raw gid should see 2147483649 rather than -2147483647.
+    # Little-endian and unsigned, as the format specifies.
     return list(struct.unpack(f"<{len(payload) // 4}I", payload))
 
 

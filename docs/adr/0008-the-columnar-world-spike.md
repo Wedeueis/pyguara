@@ -1,6 +1,6 @@
 # ADR 0008: The columnar world spike
 
-**Status:** Closed. Increments 1 and 2 measured, and criterion 1 met. Columns inside `EntityManager` are not pursued; hordes go to ADR 0013.
+**Status:** Closed. Increments 1 and 2 measured, and criterion 1 met. Columns inside `EntityManager` are not pursued; hordes go to ADR 0013. The spike's code was removed on 2026-12-22. Columns return as an opt-in store beside the ECS, for high counts of simple things with game-specific rules (the user's call, 2026-12-22); that work starts from this code, in the history up to v0.9.0.
 **Date:** 2026-11-10, closed 2026-11-24
 **Scope:** A spike beside the ECS, wired into nothing.
 

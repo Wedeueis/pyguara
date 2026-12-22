@@ -3,53 +3,77 @@
 from __future__ import annotations
 
 import math
-from abc import ABC, abstractmethod
 from collections.abc import Callable, Generator
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, TypeVar, overload
 
 from pyguara.ai.ai_system import AISystem
 from pyguara.ai.steering_system import SteeringSystem
 from pyguara.animation.tweener import TweenSystem
 from pyguara.audio.audio_source_system import AudioSourceSystem
 from pyguara.audio.audio_system import IAudioSystem
-from pyguara.common.components import Transform, set_parent
+from pyguara.common.components import Transform, render_pose, set_parent
+from pyguara.common.types import Vector2
 from pyguara.di.container import DIContainer, DIScope  # Import Container
 
 if TYPE_CHECKING:
     from pyguara.application.application import Application
     from pyguara.i18n import Translator
     from pyguara.input.manager import InputManager
+    from pyguara.physics.physics_system import PhysicsSystem
+    from pyguara.physics.protocols import IPhysicsEngine
     from pyguara.scene.manager import SceneManager
     from pyguara.scripting.coroutines import Coroutine
     from pyguara.ui.manager import UIManager
+from pyguara.di.exceptions import ServiceNotFoundException
 from pyguara.ecs.entity import Entity
 from pyguara.ecs.events import EntityDestroyed
 from pyguara.ecs.manager import EntityManager
 from pyguara.events.dispatcher import EventDispatcher
+from pyguara.events.resources import ResourceReloaded
 from pyguara.graphics.animation_system import AnimationSystem
 from pyguara.graphics.components.camera import Camera2D
 from pyguara.graphics.components.sprite import Sprite
+from pyguara.graphics.lighting.components import AmbientLight
+from pyguara.graphics.lighting.light_system import LightingSystem
+from pyguara.graphics.lighting.passes import ensure_light_passes
+from pyguara.graphics.pipeline.graph import RenderGraph
+from pyguara.graphics.pipeline.passes.light_pass import LightPass
 from pyguara.graphics.pipeline.render_system import RenderSystem
-from pyguara.graphics.protocols import IRenderer, UIRenderer
+from pyguara.graphics.protocols import IRenderer, TextureFactory, UIRenderer
 from pyguara.log import get_logger
 from pyguara.prefabs.factory import PrefabFactory
 from pyguara.prefabs.loader import PrefabCache
 from pyguara.prefabs.registry import ComponentRegistry
 from pyguara.resources.manager import ResourceManager
+from pyguara.resources.types import Resource, Texture
 from pyguara.systems.manager import SystemManager
+from pyguara.tilemap.components import TilemapView
+from pyguara.tilemap.renderer import TilemapRenderer
+from pyguara.tilemap.system import TilemapSystem
+from pyguara.tilemap.tilemap import Tilemap
 
 # Priority band reserved for engine-registered systems on a scene's
-# SystemManager (TweenSystem=120, SteeringSystem=150, AISystem=200,
-# AudioSourceSystem=250, AnimationSystem=300). Game/scene systems should
-# register at >=500.
+# SystemManager (TilemapSystem=110, TweenSystem=120, SteeringSystem=150,
+# AISystem=200, AudioSourceSystem=250, AnimationSystem=300). Game/scene
+# systems should register at >=500.
 ENGINE_SYSTEM_PRIORITY_MIN = 100
 ENGINE_SYSTEM_PRIORITY_MAX = 399
 GAME_SYSTEM_PRIORITY_MIN = 500
+
+# What `use_physics()` and `use_lighting()` register, after the game's own
+# systems so that this tick's decisions are in this tick's simulation, and a
+# light is where its carrier ends up. A system that reads the result of the
+# physics step goes between the last two.
+TRIGGER_SYSTEM_PRIORITY = 890
+JOINT_SYSTEM_PRIORITY = 895
+PHYSICS_SYSTEM_PRIORITY = 900
+LIGHTING_SYSTEM_PRIORITY = 950
 
 
 logger = get_logger(__name__)
 
 _T = TypeVar("_T")
+_R = TypeVar("_R", bound=Resource)
 
 
 class SceneNotReadyError(RuntimeError):
@@ -61,18 +85,30 @@ class SceneNotReadyError(RuntimeError):
     """
 
 
-class Scene(ABC):
-    """Abstract base class for all game scenes.
+class Scene:
+    """Base class for all game scenes. Every lifecycle hook is optional.
 
     Manages the lifecycle of a specific game state (Menu, Gameplay, etc).
 
     Owns its own world: `entity_manager` and `system_manager` are private to
     this scene, so a scene pushed over another (e.g. a pause menu) never sees
     or affects the entities/systems underneath it. `resolve_dependencies()`
-    populates `system_manager` with the five engine systems (Tween, Steering,
-    AI, AudioSource, Animation -- priority band 100-399) plus `camera` and
+    populates `system_manager` with `default_systems` plus `camera` and
     `render_system`, all live before `on_enter()` ever runs.
+
+    Attributes:
+        default_systems: The engine systems a scene starts with. A subclass
+            that does without some names the rest.
     """
+
+    default_systems: ClassVar[tuple[type[Any], ...]] = (
+        TilemapSystem,
+        TweenSystem,
+        SteeringSystem,
+        AISystem,
+        AudioSourceSystem,
+        AnimationSystem,
+    )
 
     def __init__(
         self,
@@ -129,6 +165,10 @@ class Scene(ABC):
         # Callbacks registered through `on_teardown()`, run by
         # `SceneManager._exit_scene()`.
         self._teardown_callbacks: list[Callable[[], None]] = []
+        # What `load()` holds until the scene exits.
+        self._held_assets: dict[str, ResourceManager] = {}
+        self._physics_engine: IPhysicsEngine | None = None
+        self._tilemaps: TilemapRenderer | None = None
         self._republishing_removals = False
 
     def resolve_dependencies(self, container: DIContainer) -> None:
@@ -157,41 +197,40 @@ class Scene(ABC):
             )
             self._republishing_removals = True
 
-        # First in the band: a tween driving `transform.position` must be
-        # applied before steering, AI or the scene's own update reads a
-        # position this tick, or every reader is one frame behind the
-        # animation they can see on screen.
-        self.system_manager.register(
-            TweenSystem(self.entity_manager),
-            priority=120,
-            system_type=TweenSystem,
-        )
-        self.system_manager.register(
-            SteeringSystem(self.entity_manager),
-            priority=150,
-            system_type=SteeringSystem,
-        )
-        self.system_manager.register(
-            AISystem(self.entity_manager), priority=200, system_type=AISystem
-        )
-        self.system_manager.register(
-            AudioSourceSystem(
-                self.entity_manager,
-                container.get(IAudioSystem),  # type: ignore[type-abstract]
-                container.get(ResourceManager),
+        for system_type, priority, build in (
+            (TilemapSystem, 110, lambda: TilemapSystem(self.entity_manager)),
+            # A tween driving `transform.position` must be applied before
+            # steering, AI or the scene's own update reads a position this
+            # tick, or every reader is one frame behind the animation they
+            # can see on screen.
+            (TweenSystem, 120, lambda: TweenSystem(self.entity_manager)),
+            (SteeringSystem, 150, lambda: SteeringSystem(self.entity_manager)),
+            (AISystem, 200, lambda: AISystem(self.entity_manager)),
+            (
+                AudioSourceSystem,
+                250,
+                lambda: AudioSourceSystem(
+                    self.entity_manager,
+                    container.get(IAudioSystem),  # type: ignore[type-abstract]
+                    container.get(ResourceManager),
+                ),
             ),
-            priority=250,
-            system_type=AudioSourceSystem,
-        )
-        self.system_manager.register(
-            AnimationSystem(self.entity_manager, self.event_dispatcher),
-            priority=300,
-            system_type=AnimationSystem,
-        )
+            (
+                AnimationSystem,
+                300,
+                lambda: AnimationSystem(self.entity_manager, self.event_dispatcher),
+            ),
+        ):
+            if system_type in self.default_systems:
+                self.system_manager.register(
+                    build(), priority=priority, system_type=system_type
+                )
         self.system_manager.initialize()
 
         backend = container.get(IRenderer)  # type: ignore[type-abstract]
+        # Until the game moves it, a world position is a screen position.
         self.camera = Camera2D(backend.width, backend.height)
+        self.camera.position = Vector2(backend.width / 2, backend.height / 2)
         self.render_system = RenderSystem(backend)
 
         self.prefab_factory = PrefabFactory(
@@ -199,6 +238,165 @@ class Scene(ABC):
             container.get(ComponentRegistry),
             prefab_resolver=container.get(PrefabCache).load,
         )
+        self.event_dispatcher.subscribe(ResourceReloaded, self._follow_map_reload)
+
+    def _follow_map_reload(self, event: ResourceReloaded) -> None:
+        """Show the new version of a map whose file changed."""
+        assert self.container is not None
+        for entity in self.entity_manager.get_entities_with(TilemapView):
+            view = entity.get_component(TilemapView)
+            if view.tilemap.path == event.key:
+                view.tilemap = self.container.get(ResourceManager).load(
+                    event.key, Tilemap
+                )
+
+    # -- What a scene switches on ------------------------------------------
+
+    @property
+    def physics_engine(self) -> IPhysicsEngine:
+        """This scene's own physics world, tuned as the configuration says.
+
+        Bodies in it meet only each other, and it goes when the scene exits.
+
+        Raises:
+            SceneNotReadyError: Before `resolve_dependencies()` has run.
+        """
+        if self._physics_engine is None:
+            from pyguara.physics.collision_system import CollisionSystem
+            from pyguara.physics.protocols import IPhysicsEngine
+
+            shared = self._service(IPhysicsEngine, "simulate physics")  # type: ignore[type-abstract]
+            self._physics_engine = shared.new_world()
+            self._physics_engine.set_collision_system(
+                CollisionSystem(self.event_dispatcher)
+            )
+        return self._physics_engine
+
+    @property
+    def has_physics(self) -> bool:
+        """Whether this scene has a physics world; `physics_engine` makes one."""
+        return self._physics_engine is not None
+
+    def use_physics(self, gravity: Vector2 | None = None) -> PhysicsSystem:
+        """Simulate this scene's `RigidBody` entities, their joints and triggers.
+
+        Call it in `on_enter()`. The systems run after the game's own, and
+        stop with the scene.
+
+        Args:
+            gravity: Pixels per second squared, y down. Defaults to the
+                configuration's `physics.gravity_x` and `gravity_y`.
+
+        Returns:
+            The physics system.
+
+        Raises:
+            SceneNotReadyError: Before `resolve_dependencies()` has run.
+        """
+        from pyguara.config.manager import ConfigManager
+        from pyguara.physics.joint_system import JointSystem
+        from pyguara.physics.physics_system import PhysicsSystem
+        from pyguara.physics.trigger_system import TriggerSystem
+
+        existing = self.system_manager.get_system(PhysicsSystem)
+        if existing is not None:
+            return existing
+        if gravity is None:
+            config = self._service(ConfigManager, "simulate physics").config.physics
+            gravity = Vector2(config.gravity_x, config.gravity_y)
+        entities, dispatcher = self.entity_manager, self.event_dispatcher
+        physics = PhysicsSystem(self.physics_engine, entities, dispatcher, gravity)
+        self.system_manager.register(
+            TriggerSystem(entities, dispatcher, self.physics_engine),
+            priority=TRIGGER_SYSTEM_PRIORITY,
+        )
+        self.system_manager.register(
+            JointSystem(self.physics_engine, entities, dispatcher),
+            priority=JOINT_SYSTEM_PRIORITY,
+        )
+        self.system_manager.register(physics, priority=PHYSICS_SYSTEM_PRIORITY)
+        return physics
+
+    def use_lighting(self, ambient: AmbientLight | None = None) -> LightingSystem:
+        """Light this scene by its `LightSource` entities.
+
+        Call it in `on_enter()`. The software renderer has no lights and
+        goes on drawing the scene fully lit.
+
+        Args:
+            ambient: The light where no source reaches. Defaults to an
+                `AmbientLight` in the scene, or a dim one.
+
+        Returns:
+            The lighting system.
+
+        Raises:
+            SceneNotReadyError: Before `resolve_dependencies()` has run.
+        """
+        lighting = self.system_manager.get_system(LightingSystem)
+        if lighting is None:
+            lighting = LightingSystem(self.entity_manager)
+            self.system_manager.register(lighting, priority=LIGHTING_SYSTEM_PRIORITY)
+        if ambient is not None:
+            self.entity_manager.create_entity().add_component(ambient)
+        # The first frame may be drawn before the first tick.
+        lighting.update(0.0)
+        graph = self._render_graph()
+        if graph is not None:
+            ensure_light_passes(graph)
+        return lighting
+
+    def _render_graph(self) -> RenderGraph | None:
+        """Return the application's render graph, or None if it draws without."""
+        if self.container is None:
+            return None
+        try:
+            return self.container.get(RenderGraph)
+        except ServiceNotFoundException:
+            return None
+
+    def release_world(self) -> None:
+        """Drop the physics world. Called by `SceneManager` when the scene exits."""
+        if self._physics_engine is not None:
+            self._physics_engine.cleanup()
+            self._physics_engine = None
+        self._tilemaps = None
+
+    @overload
+    def load(self, path: str) -> Texture: ...
+
+    @overload
+    def load(self, path: str, kind: type[_R]) -> _R: ...
+
+    def load(self, path: str, kind: Any = Texture) -> Any:
+        """Load an asset for as long as this scene is running.
+
+        It stays in memory until the scene exits, and is then freed unless
+        something else holds it. An asset the next scene loads too is not
+        read from disk again.
+
+        Args:
+            path: The file, or the name it is indexed under.
+            kind: What it is: `Texture`, `AudioClip`, `Tilemap`.
+
+        Returns:
+            The asset.
+
+        Raises:
+            SceneNotReadyError: Before `resolve_dependencies()` has run.
+            FileNotFoundError: If there is no such file.
+        """
+        resources = self._service(ResourceManager, "load an asset")
+        asset = resources.load(path, kind)
+        if path not in self._held_assets:
+            resources.acquire(path)
+            self._held_assets[path] = resources
+        return asset
+
+    def take_held_assets(self) -> dict[str, ResourceManager]:
+        """Hand over what `load()` holds, for `SceneManager` to release."""
+        held, self._held_assets = self._held_assets, {}
+        return held
 
     def on_teardown(self, callback: Callable[[], None]) -> None:
         """Register a callback to run when this scene exits.
@@ -256,10 +454,8 @@ class Scene(ABC):
                 set_parent(child, None)
         self.event_dispatcher.dispatch(EntityDestroyed(entity=entity, source=self))
 
-    @abstractmethod
     def on_enter(self) -> None:
         """Lifecycle hook: Called when scene becomes active."""
-        ...
 
     def start_coroutine(self, generator: Generator[Any, None, None]) -> Coroutine:
         """Start a scripted sequence owned by this scene.
@@ -402,10 +598,8 @@ class Scene(ABC):
             )
         return self.container.get(service_type)
 
-    @abstractmethod
     def on_exit(self) -> None:
         """Lifecycle hook: Called when scene is removed/swapped."""
-        ...
 
     def on_pause(self) -> None:
         """Lifecycle hook: Called when scene is covered by another scene.
@@ -444,7 +638,6 @@ class Scene(ABC):
         """
         pass  # Default: no fixed update logic
 
-    @abstractmethod
     def update(self, dt: float) -> None:
         """Variable-rate update for animations and visual effects.
 
@@ -459,17 +652,14 @@ class Scene(ABC):
         Args:
             dt: Variable delta time in seconds (frame time).
         """
-        ...
 
     def render(self, world_renderer: IRenderer, ui_renderer: UIRenderer) -> None:
         """Frame render logic.
 
-        The default submits every entity carrying a visible `Sprite` to
-        `self.render_system`, then flushes. With a `Transform`,
-        `Sprite.position` is an offset from it, lerped by `render_alpha`
-        when the `Transform` has `interpolate=True`. A sprite wholly outside
-        the camera's view is skipped unless `cull_sprites` is off; its box
-        is taken as large as any turn of it could be.
+        The default submits every `TilemapView` and every visible `Sprite`,
+        flushes, and then calls `light()`. A sprite is drawn at its entity's
+        `Transform`, as `render_pose` gives it, and skipped when wholly
+        outside the camera's view, unless `cull_sprites` is off.
 
         Override to add manual draws, calling
         `super().render(world_renderer, ui_renderer)` first.
@@ -485,36 +675,90 @@ class Scene(ABC):
         left, top = view.x - 1, view.y - 1
         right, bottom = view.x + view.width + 1, view.y + view.height + 1
 
+        alpha = self.render_alpha
+        self._submit_maps(self.render_system, alpha)
+        submit = self.render_system.submit
+
         for entity in self.entity_manager.get_entities_with(Sprite):
             sprite = entity.get_component(Sprite)
             if not sprite.visible:
                 continue
+            position = sprite.position
+            turn = 0.0
+            scale: Vector2 | None = None
             if entity.has_component(Transform):
-                transform = entity.get_component(Transform)
-                if transform.interpolate:
-                    base_position = transform.previous_position.lerp(
-                        transform.position, self.render_alpha
-                    )
-                else:
-                    base_position = transform.position
-                world_position = base_position + sprite.position
-            else:
-                world_position = sprite.position
+                place, turned, size = render_pose(
+                    entity.get_component(Transform), alpha
+                )
+                if size.x != 1.0 or size.y != 1.0:
+                    scale = size
+                    position = Vector2(position.x * size.x, position.y * size.y)
+                if turned:
+                    turn = math.degrees(turned)
+                    position = position.rotated(turned)
+                position = place + position
             if cull:
-                # The sprite's box starts at its position, so one starting
-                # inside the view is drawn without asking its size. Turned,
-                # the box bounds the turned image and is never wider than
-                # the diagonal, which is the bound for any turn.
-                x, y = world_position.x, world_position.y
-                if x > right or y > bottom:
-                    continue
-                if x < left or y < top:
-                    texture, scale = sprite.texture, sprite.scale
-                    extent = math.hypot(
-                        texture.width * scale.x, texture.height * scale.y
+                # The image reaches no further than its far corner is from
+                # its anchor, whichever way it is turned. Only a sprite whose
+                # anchor is out of view is measured.
+                x, y = position.x, position.y
+                if x < left or x > right or y < top or y > bottom:
+                    texture, own, anchor = sprite.texture, sprite.scale, sprite.anchor
+                    width, height = texture.width * own.x, texture.height * own.y
+                    if scale is not None:
+                        width, height = width * scale.x, height * scale.y
+                    reach = math.hypot(
+                        width * max(abs(anchor.x), abs(1.0 - anchor.x)),
+                        height * max(abs(anchor.y), abs(1.0 - anchor.y)),
                     )
-                    if x + extent < left or y + extent < top:
+                    if (
+                        x + reach < left
+                        or x - reach > right
+                        or y + reach < top
+                        or y - reach > bottom
+                    ):
                         continue
-            self.render_system.submit(sprite, position=world_position)
+            submit(sprite, position, turn, scale)
 
         self.render_system.flush(self.camera)
+        self.light(self.camera)
+
+    def _submit_maps(self, render_system: RenderSystem, alpha: float) -> None:
+        """Queue the scene's visible maps.
+
+        Raises:
+            ValueError: If the entity of one is turned or scaled.
+        """
+        for entity in self.entity_manager.get_entities_with(TilemapView):
+            view = entity.get_component(TilemapView)
+            if not view.visible:
+                continue
+            position = Vector2(0, 0)
+            if entity.has_component(Transform):
+                position, turned, scale = render_pose(
+                    entity.get_component(Transform), alpha
+                )
+                if turned or scale.x != 1.0 or scale.y != 1.0:
+                    raise ValueError(
+                        f"the map on entity '{entity.id}' is turned or scaled; "
+                        f"a tilemap is only ever moved"
+                    )
+            if self._tilemaps is None:
+                self._tilemaps = TilemapRenderer(
+                    self._service(ResourceManager, "draw a map"),
+                    self._service(TextureFactory, "draw a map"),  # type: ignore[type-abstract]
+                    hold=self.load,
+                )
+            self._tilemaps.submit(view, position, render_system)
+
+    def light(self, camera: Camera2D) -> None:
+        """Light what this frame drew with `camera`, if the scene uses lighting.
+
+        `render()` ends with it. A scene that draws without calling
+        `super().render()` calls it itself.
+        """
+        lighting = self.system_manager.get_system(LightingSystem)
+        graph = self._render_graph() if lighting is not None else None
+        light_pass = graph.get_pass("light") if graph is not None else None
+        if isinstance(light_pass, LightPass):
+            light_pass.set_camera(camera, alpha=self.render_alpha, lighting=lighting)

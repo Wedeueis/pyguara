@@ -1,12 +1,10 @@
 """Load an LDtk (`.ldtk`) project into the same `Tilemap` the Tiled loader builds.
 
-- An LDtk file holds many levels: `load_ldtk` returns one `Tilemap`
-  per level.
-- LDtk tile ids are per tileset. Global ids are synthesised by laying
-  the tilesets end to end, so `Tilemap.properties_for` works.
-- LDtk tile layers are sparse; the dense `TileLayer` grid is filled
-  from them, and an unplaced cell is `EMPTY_GID`.
-- An IntGrid layer gets a synthetic tileset.
+- A file holds many levels: `load_ldtk` returns one `Tilemap` for each.
+- Tile ids are per tileset there; here the tilesets are laid end to end.
+- Tiles stacked on one cell go to further layers, named with a number.
+- An IntGrid layer gets a synthetic tileset. The tiles its rules paint
+  are a layer of their own, `<name> tiles`.
 
 Level backgrounds and entity references between levels are not read.
 """
@@ -20,11 +18,18 @@ from pathlib import Path
 from typing import Any
 
 from pyguara import assets
+from pyguara.common.grid import Cell
+from pyguara.common.types import Color, Vector2
 from pyguara.log import get_logger
-from pyguara.tilemap.layer import EMPTY_GID, TileLayer
+from pyguara.tilemap.layer import (
+    EMPTY_GID,
+    FLIP_HORIZONTAL,
+    FLIP_VERTICAL,
+    TileLayer,
+)
 from pyguara.tilemap.objects import MapObject, ObjectLayer, ObjectShape
 from pyguara.tilemap.tilemap import Tilemap
-from pyguara.tilemap.tileset import Tileset
+from pyguara.tilemap.tileset import Tileset, TilesetImage
 
 logger = get_logger(__name__)
 
@@ -69,7 +74,7 @@ def load_ldtk(
             f"neither a 'levels' nor a 'worlds' key"
         )
 
-    tilesets, tileset_gids = _build_tilesets(project)
+    tilesets, tileset_gids = _build_tilesets(project, project_path.parent)
     int_grid_names = _int_grid_definitions(project)
     solid = set(solid_int_grid_values)
 
@@ -77,7 +82,12 @@ def load_ldtk(
     for level in _levels(project, project_path):
         identifier = level.get("identifier", f"Level_{len(maps)}")
         maps[identifier] = _build_level(
-            level, tilesets, tileset_gids, int_grid_names, solid
+            level,
+            tilesets,
+            tileset_gids,
+            int_grid_names,
+            solid,
+            f"{path}#{identifier}",
         )
     return maps
 
@@ -170,7 +180,7 @@ def _levels(project: Mapping[str, Any], project_path: Path) -> list[dict[str, An
 
 
 def _build_tilesets(
-    project: Mapping[str, Any],
+    project: Mapping[str, Any], base_dir: Path
 ) -> tuple[list[Tileset], dict[int, int]]:
     """Give every tileset definition a gid range, as Tiled would.
 
@@ -181,6 +191,7 @@ def _build_tilesets(
 
     Args:
         project: The parsed `.ldtk` contents.
+        base_dir: Where the project is, which images are named relative to.
 
     Returns:
         The tilesets, and a map from LDtk tileset uid to its `first_gid`.
@@ -203,10 +214,29 @@ def _build_tilesets(
                 first_gid=next_gid,
                 tile_count=count,
                 properties=_tile_custom_data(definition),
+                image=_sheet(definition, columns, base_dir),
             )
         )
         next_gid += count
     return tilesets, gids
+
+
+def _sheet(
+    definition: Mapping[str, Any], columns: int, base_dir: Path
+) -> TilesetImage | None:
+    """Read a tileset definition's image, or None for LDtk's built-in icons."""
+    source = definition.get("relPath")
+    if not source:
+        return None
+    size = int(definition.get("tileGridSize", 0))
+    return TilesetImage(
+        path=Path(os.path.normpath(base_dir / source)).as_posix(),
+        tile_width=size,
+        tile_height=size,
+        columns=columns,
+        margin=int(definition.get("padding", 0)),
+        spacing=int(definition.get("spacing", 0)),
+    )
 
 
 def _tile_custom_data(definition: Mapping[str, Any]) -> dict[int, dict[str, Any]]:
@@ -267,6 +297,7 @@ def _build_level(
     tileset_gids: dict[int, int],
     int_grid_names: dict[str, dict[int, str]],
     solid: set[str],
+    path: str,
 ) -> Tilemap:
     """Turn one LDtk level into a `Tilemap`.
 
@@ -276,6 +307,7 @@ def _build_level(
         tileset_gids: LDtk tileset uid to `first_gid`.
         int_grid_names: IntGrid layer identifier to value names.
         solid: IntGrid value identifiers that count as solid.
+        path: What the level is loaded by: the file, `#`, and its name.
 
     Returns:
         The level.
@@ -290,7 +322,12 @@ def _build_level(
     # LDtk orders layers front-to-back; reversing makes the iteration
     # order bottom-to-top, matching how Tiled writes a file and how
     # anything drawing them wants to walk them.
-    tilemap = Tilemap(tile_size=tile_size, tilesets=tilesets)
+    tilemap = Tilemap(
+        tile_size=tile_size,
+        tilesets=tilesets,
+        path=path,
+        background=_color(level.get("__bgColor")),
+    )
 
     # `tilemap.tilesets` and not a local list: `Tilemap.__init__` copies
     # what it is given, so a synthetic IntGrid tileset appended to the
@@ -302,12 +339,19 @@ def _build_level(
         if kind == "Entities":
             tilemap.add_object_layer(_entity_layer(instance))
         elif kind in _TILE_LAYER_TYPES:
-            layer, synthetic = _tile_layer(
-                instance, tileset_gids, int_grid_names, solid, tilemap.tilesets
-            )
-            if synthetic is not None:
+            painted = name
+            if instance.get("intGridCsv"):
+                layer, synthetic = _int_grid_layer(
+                    instance, int_grid_names, solid, tilemap.tilesets
+                )
                 tilemap.tilesets.append(synthetic)
-            tilemap.add_layer(name, layer)
+                tilemap.add_layer(name, layer)
+                painted = f"{name} tiles"
+            for depth, layer in enumerate(_tile_layers(instance, tileset_gids)):
+                if depth:
+                    tilemap.add_layer(f"{painted} #{depth + 1}", layer)
+                elif painted == name or _any_tile(layer):
+                    tilemap.add_layer(painted, layer)
         else:
             logger.debug(f"ignoring LDtk layer '{name}' of type '{kind}'")
     return tilemap
@@ -346,61 +390,114 @@ def _grid_size(level: Mapping[str, Any], instances: list[Mapping[str, Any]]) -> 
     return sizes.pop()
 
 
-def _tile_layer(
+def _color(raw: str | None) -> Color | None:
+    """Read LDtk's `#rrggbb`, or None if there is none."""
+    if not raw:
+        return None
+    red, green, blue = (int(raw[i : i + 2], 16) for i in (1, 3, 5))
+    return Color(red, green, blue)
+
+
+def _any_tile(layer: TileLayer) -> bool:
+    """Report whether a layer has a tile anywhere."""
+    return any(
+        layer.get_tile((x, y)) != EMPTY_GID
+        for y in range(layer.height)
+        for x in range(layer.width)
+    )
+
+
+def _int_grid_layer(
     instance: Mapping[str, Any],
-    tileset_gids: dict[int, int],
     int_grid_names: dict[str, dict[int, str]],
     solid: set[str],
     tilesets: list[Tileset],
-) -> tuple[TileLayer, Tileset | None]:
-    """Build a dense `TileLayer` from a tile or IntGrid layer instance.
+) -> tuple[TileLayer, Tileset]:
+    """Build a layer from an IntGrid's values, and the tileset naming them.
+
+    Args:
+        instance: The layer instance.
+        int_grid_names: IntGrid layer identifier to value names.
+        solid: IntGrid value identifiers that count as solid.
+        tilesets: Existing tilesets, used to place the synthetic one after.
+
+    Returns:
+        The layer and its synthetic tileset, which has no picture.
+    """
+    width, height = int(instance.get("__cWid", 0)), int(instance.get("__cHei", 0))
+    tiles = [[EMPTY_GID] * width for _ in range(height)]
+    synthetic = _int_grid_tileset(instance, int_grid_names, solid, tilesets)
+    for index, value in enumerate(instance["intGridCsv"]):
+        x, y = index % width, index // width
+        if value and y < height:
+            tiles[y][x] = synthetic.first_gid + int(value)
+    return TileLayer(width, height, tiles), synthetic
+
+
+def _tile_layers(
+    instance: Mapping[str, Any], tileset_gids: dict[int, int]
+) -> list[TileLayer]:
+    """Build the layers a layer instance's painted tiles fill.
 
     Args:
         instance: The layer instance.
         tileset_gids: LDtk tileset uid to `first_gid`.
-        int_grid_names: IntGrid layer identifier to value names.
-        solid: IntGrid value identifiers that count as solid.
-        tilesets: Existing tilesets, used to place a synthetic one after.
 
     Returns:
-        The layer, and a synthetic `Tileset` when the layer is an IntGrid
-        and therefore needs one.
+        One layer, and another for each further tile stacked on a cell.
     """
-    width = int(instance.get("__cWid", 0))
-    height = int(instance.get("__cHei", 0))
+    width, height = int(instance.get("__cWid", 0)), int(instance.get("__cHei", 0))
     grid = int(instance.get("__gridSize", 1)) or 1
-    tiles = [[EMPTY_GID] * width for _ in range(height)]
-
-    int_grid = instance.get("intGridCsv") or []
-    if int_grid:
-        synthetic = _int_grid_tileset(instance, int_grid_names, solid, tilesets)
-        for index, value in enumerate(int_grid):
-            if not value:
-                continue
-            x, y = index % width, index // width
-            if 0 <= y < height:
-                tiles[y][x] = synthetic.first_gid + int(value)
-        return TileLayer(width, height, tiles), synthetic
-
     first_gid = tileset_gids.get(int(instance.get("__tilesetDefUid") or -1))
-    # `gridTiles` for a hand-painted layer, `autoLayerTiles` for a
-    # generated one. A layer never has both populated, and reading each
-    # separately would mean the caller having to know which it is.
-    placed = list(instance.get("gridTiles") or []) + list(
-        instance.get("autoLayerTiles") or []
-    )
+    # `gridTiles` for what was painted by hand, `autoLayerTiles` for what the
+    # layer's rules generated.
+    placed = [
+        *(instance.get("gridTiles") or []),
+        *(instance.get("autoLayerTiles") or []),
+    ]
     if placed and first_gid is None:
         logger.warning(
             f"LDtk layer '{instance.get('__identifier')}' places tiles but "
             f"names no tileset; its tiles are dropped"
         )
-    elif first_gid is not None:
-        for tile in placed:
-            px, py = tile.get("px", (0, 0))
-            x, y = int(px) // grid, int(py) // grid
-            if 0 <= x < width and 0 <= y < height:
-                tiles[y][x] = first_gid + int(tile.get("t", 0))
-    return TileLayer(width, height, tiles), None
+        placed = []
+
+    grids: list[tuple[list[list[int]], dict[Cell, int]]] = [
+        ([[EMPTY_GID] * width for _ in range(height)], {})
+    ]
+    for tile in placed:
+        assert first_gid is not None
+        px, py = tile.get("px", (0, 0))
+        x, y = int(px) // grid, int(py) // grid
+        if not (0 <= x < width and 0 <= y < height):
+            continue
+        depth = 0
+        while grids[depth][0][y][x] != EMPTY_GID:
+            depth += 1
+            if depth == len(grids):
+                grids.append(([[EMPTY_GID] * width for _ in range(height)], {}))
+        tiles, orientations = grids[depth]
+        tiles[y][x] = first_gid + int(tile.get("t", 0))
+        flip = int(tile.get("f", 0))
+        if flip:
+            orientations[x, y] = (FLIP_HORIZONTAL if flip & 1 else 0) | (
+                FLIP_VERTICAL if flip & 2 else 0
+            )
+    return [
+        TileLayer(
+            width,
+            height,
+            tiles,
+            orientations=orientations,
+            visible=bool(instance.get("visible", True)),
+            opacity=float(instance.get("__opacity", 1.0)),
+            offset=Vector2(
+                int(instance.get("__pxTotalOffsetX", 0)),
+                int(instance.get("__pxTotalOffsetY", 0)),
+            ),
+        )
+        for tiles, orientations in grids
+    ]
 
 
 def _int_grid_tileset(

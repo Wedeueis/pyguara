@@ -11,6 +11,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
+from pyguara.common.components import Transform, render_position
 from pyguara.common.random import RandomStream
 from pyguara.common.types import Rect, Vector2
 
@@ -174,11 +175,15 @@ class Camera2D:
 
     There is one world-to-screen transform: ``screen = world * zoom +
     screen_offset(viewport)``. ``world_to_screen``, ``screen_to_world`` and
-    ``get_view_bounds`` are built on it. Rotation is not supported.
+    ``get_view_bounds`` are built on it. A `rotation` then turns the
+    picture about the viewport's centre.
 
     Attributes:
         position (Vector2): The center of the camera in World Coordinates.
         zoom (float): The scale factor (1.0 = 100%, 2.0 = 200%).
+        rotation (float): How far the camera is turned, in radians, clockwise
+            on screen; the world appears turned the other way. `bounds`
+            keeps the unturned view inside the level.
     """
 
     def __init__(self, width: int, height: int):
@@ -193,6 +198,7 @@ class Camera2D:
         self._position: Vector2 = Vector2.zero()
         self._default_viewport: Rect = Rect(0, 0, width, height)
         self._zoom: float = 1.0
+        self.rotation: float = 0.0
 
         # Set while an editor is driving the view. The game keeps writing
         # `position` and `zoom` -- its follow system does so every tick --
@@ -205,7 +211,7 @@ class Camera2D:
         # Camera effects
         self._shake: CameraShake | None = None
         self._zoom_transition: CameraZoomTransition | None = None
-        self._target_position: Vector2 | None = None
+        self._target: Vector2 | Transform | None = None
         self._follow_constraints: CameraFollowConstraints | None = None
         self._follow_velocity: Vector2 = Vector2.zero()
 
@@ -338,11 +344,16 @@ class Camera2D:
             )
         self._zoom = value
 
+    @property
+    def viewport_size(self) -> tuple[int, int]:
+        """The width and height used when no explicit viewport is passed."""
+        return int(self._default_viewport.width), int(self._default_viewport.height)
+
     def set_viewport_size(self, width: int, height: int) -> None:
         """Update the fallback viewport used when no explicit one is passed.
 
-        Call this when the window is resized. Render-path callers pass the
-        real viewport to ``screen_offset`` directly and are unaffected.
+        The scene manager does it for each scene's camera when the size of the
+        picture changes, unless the camera was given a size of its own.
 
         Args:
             width (int): New width in pixels.
@@ -369,12 +380,28 @@ class Camera2D:
         """
         return viewport.center_vec - (self.view_position * self.zoom)
 
+    def turn_about(self, screen: Vector2, viewport: Rect) -> Vector2:
+        """Turn an unrotated screen point as `rotation` turns the view.
+
+        Args:
+            screen: A point as `world * zoom + screen_offset(viewport)`.
+            viewport: The region being drawn into, whose centre is the pivot.
+
+        Returns:
+            Where that point is on the screen.
+        """
+        if not self.rotation:
+            return screen
+        pivot = viewport.center_vec
+        return pivot + (screen - pivot).rotated(-self.rotation)
+
     def world_to_screen(
         self, world_pos: Vector2, viewport: Rect | None = None
     ) -> Vector2:
         """Transform a point from World Space to Screen Space.
 
-        Formula: ``world_pos * zoom + screen_offset(viewport)``.
+        Formula: ``world_pos * zoom + screen_offset(viewport)``, then
+        turned about the viewport's centre if the camera has a rotation.
 
         Args:
             world_pos (Vector2): The coordinate in the game world.
@@ -389,6 +416,8 @@ class Camera2D:
         vp = viewport if viewport is not None else self._default_viewport
         zoom = self.zoom
         view = self.view_position
+        if self.rotation:
+            return self.turn_about(world_pos * zoom + self.screen_offset(vp), vp)
         if type(world_pos) is Vector2 and type(view) is Vector2:
             # The line below, component by component: the same operations
             # in the same order, so the same floats, without the four
@@ -416,6 +445,9 @@ class Camera2D:
             Vector2: The coordinate in the game world.
         """
         vp = viewport if viewport is not None else self._default_viewport
+        if self.rotation:
+            pivot = vp.center_vec
+            screen_pos = pivot + (screen_pos - pivot).rotated(self.rotation)
         # No zero guard needed: the zoom setter rejects non-positive values.
         return (screen_pos - self.screen_offset(vp)) * (1.0 / self.zoom)
 
@@ -434,6 +466,13 @@ class Camera2D:
         vp = viewport if viewport is not None else self._default_viewport
         view_width = vp.width / self.zoom
         view_height = vp.height / self.zoom
+        if self.rotation:
+            # The box around the turned view: a little more than is seen.
+            cos, sin = abs(math.cos(self.rotation)), abs(math.sin(self.rotation))
+            view_width, view_height = (
+                view_width * cos + view_height * sin,
+                view_width * sin + view_height * cos,
+            )
 
         left = self.view_position.x - (view_width / 2)
         top = self.view_position.y - (view_height / 2)
@@ -489,18 +528,23 @@ class Camera2D:
 
     def follow(
         self,
-        target: Vector2,
+        target: Vector2 | Transform,
         constraints: CameraFollowConstraints | None = None,
     ) -> None:
-        """Set the camera to follow a target position with optional constraints.
+        """Keep the camera on a target, from the next `update()` on.
+
+        A `Transform` is followed as it moves, at the place it is drawn, so
+        one call is enough. A position is a fixed point: call again as it
+        changes.
 
         Args:
-            target (Vector2): Target position to follow.
-            constraints (Optional[CameraFollowConstraints]): Follow behavior constraints.
+            target: What to follow.
+            constraints: How loosely to follow it. None keeps the camera
+                exactly on the target.
 
         Example:
             camera.follow(
-                player_pos,
+                player.get_component(Transform),
                 CameraFollowConstraints(
                     deadzone=Rect(-50, -50, 100, 100),
                     max_speed=500.0,
@@ -508,7 +552,7 @@ class Camera2D:
                 )
             )
         """
-        self._target_position = target
+        self._target = target
         self._follow_constraints = constraints
         # Framing decides `position` too; see `frame_targets()`.
         self._framing = None
@@ -579,7 +623,7 @@ class Camera2D:
                 f"range would be empty."
             )
 
-        self._target_position = None
+        self._target = None
         self._follow_constraints = None
         self._follow_last_target = None
         self._follow_target_velocity = Vector2.zero()
@@ -696,18 +740,16 @@ class Camera2D:
         )
         return target + self._follow_target_velocity * constraints.lookahead
 
-    def update(self, dt: float) -> None:
-        """Update all camera effects.
+    def update(self, dt: float, alpha: float = 1.0) -> None:
+        """Advance shake, zoom, follow and framing, then apply the bounds.
 
-        Call this every frame to apply shake, zoom transitions, and follow behavior.
+        The scene manager calls this for each scene's own camera, after the
+        scene's `update()`. Call it yourself only for a camera you made.
 
         Args:
-            dt (float): Delta time in seconds.
-
-        Example:
-            def update(self, dt: float):
-                camera.update(dt)
-                # ... rest of scene logic
+            dt: Delta time in seconds.
+            alpha: Progress through the current tick, for a followed
+                `Transform`.
         """
         # Update shake effect
         shake_offset = Vector2.zero()
@@ -731,8 +773,11 @@ class Camera2D:
             self._update_framing(self._framing, dt)
 
         # Update follow behavior
-        if self._target_position is not None:
-            aim = self._lead_target(self._target_position, self._follow_constraints, dt)
+        if self._target is not None:
+            target = self._target
+            if isinstance(target, Transform):
+                target = render_position(target, alpha)
+            aim = self._lead_target(target, self._follow_constraints, dt)
             if self._follow_constraints:
                 # Apply deadzone and smooth follow
                 constraints = self._follow_constraints
@@ -753,7 +798,7 @@ class Camera2D:
 
                     # Smooth damping
                     if constraints.smooth_time > 0:
-                        smooth_factor = dt / constraints.smooth_time
+                        smooth_factor = min(1.0, dt / constraints.smooth_time)
                         movement = desired_offset * smooth_factor
                     else:
                         movement = desired_offset

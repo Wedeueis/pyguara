@@ -45,10 +45,8 @@ class Joint(BaseComponent):
 
     ``JointSystem`` creates the backend constraint once both entities have a
     ``RigidBody`` whose body exists in the engine, retrying on later ticks
-    until then. It destroys the constraint when either entity is removed, or
-    when this ``Joint`` component is removed from its entity. Removing an
-    entity's ``RigidBody`` while keeping the ``Joint`` is not tracked -- drop
-    the ``Joint`` too.
+    until then. It destroys the constraint when either entity or its
+    ``RigidBody`` is removed, or when this component is.
 
     Attributes:
         joint_type: Type of constraint (PIN, DISTANCE, SPRING, SLIDER, GEAR, MOTOR).

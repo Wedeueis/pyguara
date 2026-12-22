@@ -30,11 +30,12 @@ class AudioSource(StrictComponent):
             other value needs `AudioCapability.PITCH` from the backend, and
             raises `UnsupportedAudioCapability` without it -- loudly, on the
             tick the source starts, rather than playing at the wrong speed.
-        spatial: Whether to use spatial audio (position-based).
+        spatial: Whether to use spatial audio (position-based). On an entity
+            without a `Transform` it plays flat.
         loop: Whether to loop the sound.
         auto_play: Whether to automatically play when component is added.
         priority: Audio priority for channel management.
-        max_distance: Maximum distance for spatial attenuation.
+        max_distance: How far off the sound falls silent, in world units.
         play_on_awake: Alias for auto_play (Unity-style naming).
     """
 

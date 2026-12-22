@@ -13,10 +13,13 @@ not, the result order among them.
 
 from __future__ import annotations
 
-from typing import Any, cast
+from typing import TYPE_CHECKING, cast
 
 from pyguara.common.types import Rect, Vector2
 from pyguara.native import require_extension
+
+if TYPE_CHECKING:
+    from pyguara.pyguara_core_rs import NativeSpatialHash
 
 DEFAULT_CELL_SIZE = 64.0
 _FULL_MASK = 0xFFFFFFFF
@@ -41,9 +44,9 @@ class SpatialHash[K]:
             RuntimeError: If the native extension cannot be imported.
         """
         self._cell_size = cell_size
-        self._native: Any = require_extension("SpatialHash").NativeSpatialHash(
-            cell_size
-        )
+        self._native: NativeSpatialHash = require_extension(
+            "SpatialHash"
+        ).NativeSpatialHash(cell_size)
 
     @property
     def cell_size(self) -> float:

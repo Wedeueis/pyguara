@@ -13,18 +13,25 @@ import numpy as np
 
 from pyguara.graphics.components.camera import Camera2D
 from pyguara.graphics.pipeline.buffers import LIGHT_FBO_NAME  # re-exported
-from pyguara.graphics.pipeline.device import Attribute, InstancedShader, Uniform
+from pyguara.graphics.pipeline.device import (
+    Attribute,
+    InstancedShader,
+    Pixels,
+    Uniform,
+)
 from pyguara.graphics.pipeline.render_pass import BaseRenderPass
 from pyguara.graphics.pipeline.viewport import Viewport
+from pyguara.native import require_extension
 
 if TYPE_CHECKING:
-    from pyguara.graphics.lighting.light_system import LightingSystem
+    from pyguara.graphics.lighting.light_system import LightData, LightingSystem
     from pyguara.graphics.pipeline.graph import RenderGraph
 
 LIGHTS = InstancedShader(
     "lights",
     # pos(2) + radius(1) + color(3) + intensity(1) + falloff(1) + kind(1)
-    # + spot_dir(1) + spot_cos_half(1) = 11 floats a light.
+    # + spot_dir(1) + spot_cos_half(1) + shadow(2) = 13 floats a light.
+    # shadow is its row in shadow_map, or -1, and how wide the light is.
     attributes=(
         Attribute("pos", "vec2"),
         Attribute("radius"),
@@ -34,8 +41,10 @@ LIGHTS = InstancedShader(
         Attribute("kind"),
         Attribute("spot_dir"),
         Attribute("spot_cos_half"),
+        Attribute("shadow", "vec2"),
     ),
     uniforms=(Uniform("u_projection", "mat4"),),
+    images=("shadow_map",),
     # A line-for-line port of light.vert and light.frag. The projection is
     # the same matrix, so a light lands on the same pixels; and the quad's
     # uv runs as in_uv does -- (0, 0) at the corner nearest the screen's
@@ -51,6 +60,8 @@ struct Varying {
     @location(4) @interpolate(flat) kind: f32,
     @location(5) spot_dir: f32,
     @location(6) spot_cos_half: f32,
+    @location(7) @interpolate(flat) shadow: vec2<f32>,
+    @location(8) @interpolate(flat) radius: f32,
 };
 
 @vertex
@@ -66,11 +77,35 @@ fn vertex(@builtin(vertex_index) index: u32, light: Instance) -> Varying {
     out.kind = light.kind;
     out.spot_dir = light.spot_dir;
     out.spot_cos_half = light.spot_cos_half;
+    out.shadow = light.shadow;
+    out.radius = light.radius;
     return out;
 }
 
 const TYPE_DIRECTIONAL: f32 = 2.0;
 const TYPE_SPOT: f32 = 3.0;
+
+const TAU: f32 = 6.283185307;
+const SHADOW_TAPS: i32 = 6;
+
+// How much of the light, as wide as `size` pixels, a pixel `dist` radii away
+// sees: the row says how far light goes at each angle, and a light with some
+// width looks from a little to either side.
+fn seen(offset: vec2<f32>, dist: f32, row: i32, size: f32, radius: f32) -> f32 {
+    let columns = i32(textureDimensions(shadow_map).x);
+    let turn = atan2(offset.y, offset.x) / TAU;
+    let spread = size / max(dist * radius, 1.0) / TAU * 0.5;
+    let half_width = max(spread * f32(columns), 0.5);
+    let middle = (turn + 1.0) * f32(columns);
+    var lit = 0.0;
+    for (var tap = -SHADOW_TAPS; tap <= SHADOW_TAPS; tap++) {
+        let at = middle + half_width * f32(tap) / f32(SHADOW_TAPS);
+        let texel = textureLoad(shadow_map, vec2<i32>(i32(floor(at)) % columns, row), 0);
+        let reach = (texel.r * 256.0 + texel.g) * 255.0 / 65535.0;
+        lit += step(dist, reach + 0.5 / radius);
+    }
+    return lit / f32(2 * SHADOW_TAPS + 1);
+}
 
 @fragment
 fn fragment(in: Varying) -> @location(0) vec4<f32> {
@@ -90,11 +125,20 @@ fn fragment(in: Varying) -> @location(0) vec4<f32> {
         let edge = (1.0 - in.spot_cos_half) * 0.15 + 0.0001;
         attenuation *= smoothstep(in.spot_cos_half - edge, in.spot_cos_half + edge, aligned);
     }
+    if (in.shadow.x >= 0.0 && dist < 1.0) {
+        attenuation *= seen(offset, dist, i32(in.shadow.x), in.shadow.y, in.radius);
+    }
     return vec4<f32>(in.color * (attenuation * in.intensity), 1.0);
 }
 """,
 )
 """A quad per light: radial falloff, an even directional fill, or a cone."""
+
+
+SHADOW_COLUMNS = 2048
+"""Directions a light looks in: at 650 pixels, one for every two."""
+
+_NO_SHADOWS = Pixels(1, 1, b"\xff\xff\x00\xff")
 
 
 def projection(width: int, height: int) -> tuple[float, ...]:
@@ -124,18 +168,19 @@ class LightPass(BaseRenderPass):
     light map, additively.
     """
 
-    INSTANCE_FLOATS = 11
+    INSTANCE_FLOATS = 13
 
     def __init__(
         self,
-        lighting_system: LightingSystem,
+        lighting_system: LightingSystem | None = None,
         *,
         enabled: bool = True,
     ) -> None:
         """Initialize the light pass.
 
         Args:
-            lighting_system: The system that provides light data.
+            lighting_system: Where the lights come from when `set_camera`
+                names no other. Without either the frame is fully lit.
             enabled: Whether this pass should execute.
         """
         super().__init__("light", enabled=enabled)
@@ -143,16 +188,29 @@ class LightPass(BaseRenderPass):
         # Current frame's camera (set before execute)
         self._camera: Camera2D | None = None
         self._viewport: Viewport | None = None
+        self._alpha = 1.0
+        self._frame_lighting: LightingSystem | None = None
 
-    def set_camera(self, camera: Camera2D, viewport: Viewport | None = None) -> None:
+    def set_camera(
+        self,
+        camera: Camera2D,
+        viewport: Viewport | None = None,
+        alpha: float = 1.0,
+        lighting: LightingSystem | None = None,
+    ) -> None:
         """Set the camera and viewport for this frame.
 
         Args:
             camera: The active camera.
             viewport: Optional viewport.
+            alpha: Progress through the current tick, the scene's
+                `render_alpha`, so a light stays on the moving body it is on.
+            lighting: The scene's lights, for a pass that scenes share.
         """
+        self._frame_lighting = lighting
         self._camera = camera
         self._viewport = viewport
+        self._alpha = alpha
 
     def execute(self, graph: RenderGraph) -> None:
         """Execute the light pass.
@@ -166,8 +224,13 @@ class LightPass(BaseRenderPass):
         light_fbo = graph.fbo_manager.get_or_create(LIGHT_FBO_NAME)
         viewport = self._viewport or Viewport(0, 0, light_fbo.width, light_fbo.height)
 
+        lighting = self._frame_lighting or self._lighting_system
+        self._frame_lighting = None
+        if lighting is None:
+            device.clear(light_fbo, (1.0, 1.0, 1.0, 1.0))
+            return
         # Ambient in floats: the light map is HDR, and ambient may exceed 1.
-        ambient = self._lighting_system.get_ambient_normalized()
+        ambient = lighting.get_ambient_normalized()
         device.clear(light_fbo, (ambient[0], ambient[1], ambient[2], 1.0))
         light_fbo.bind()
 
@@ -175,10 +238,16 @@ class LightPass(BaseRenderPass):
             return
         # World-to-screen offset -- the same definition the batcher and the
         # particle system use, so lit geometry lines up with drawn geometry.
-        lights = self._lighting_system.collect_lights_screen_space(
-            self._camera.zoom, self._camera.screen_offset(viewport)
+        camera = self._camera
+        lights = lighting.collect_lights_screen_space(
+            camera.zoom, camera.screen_offset(viewport), self._alpha
         )
+        if camera.rotation:
+            for light in lights:
+                light.position = camera.turn_about(light.position, viewport)
+                light.spot_direction -= camera.rotation
         if lights:
+            shadow_map, shadows = self._shadows(lighting, lights, camera, viewport)
             rows = np.array(
                 [
                     (
@@ -193,8 +262,10 @@ class LightPass(BaseRenderPass):
                         light.light_type,
                         light.spot_direction,
                         light.spot_cos_half_angle,
+                        shadow,
+                        light.shadow_softness or 0.0,
                     )
-                    for light in lights
+                    for light, shadow in zip(lights, shadows, strict=True)
                 ],
                 dtype="<f4",
             )
@@ -206,8 +277,54 @@ class LightPass(BaseRenderPass):
                 {"u_projection": projection(viewport.width, viewport.height)},
                 light_fbo,
                 blend="add",
+                images={"shadow_map": shadow_map},
             )
 
         # Clear camera for next frame
         self._camera = None
         self._viewport = None
+
+    def _shadows(
+        self,
+        lighting: LightingSystem,
+        lights: list[LightData],
+        camera: Camera2D,
+        viewport: Viewport,
+    ) -> tuple[Pixels, list[int]]:
+        """Work out how far each light reaches, and which row says so.
+
+        Returns:
+            The map, and for each light its row in it, or -1 when nothing
+            blocks it.
+        """
+        rows = [-1] * len(lights)
+        asking = [
+            i for i, light in enumerate(lights) if light.shadow_softness is not None
+        ]
+        occluders = (
+            lighting.occluders_on_screen(camera, viewport, self._alpha)
+            if asking
+            else None
+        )
+        if occluders is None:
+            return _NO_SHADOWS, rows
+        places = np.array(
+            [
+                (lights[i].position.x, lights[i].position.y, max(lights[i].radius, 1.0))
+                for i in asking
+            ],
+            dtype="<f4",
+        )
+        light_reach = require_extension("Shadows").light_reach
+        pixels, found = light_reach(
+            occluders.points.tobytes(),
+            occluders.outlines.tobytes(),
+            places.tobytes(),
+            SHADOW_COLUMNS,
+        )
+        for index, row in zip(asking, found, strict=True):
+            rows[index] = row
+        if not pixels:
+            return _NO_SHADOWS, rows
+        height = len(pixels) // (SHADOW_COLUMNS * 4)
+        return Pixels(SHADOW_COLUMNS, height, pixels), rows

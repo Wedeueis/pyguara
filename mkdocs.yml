@@ -39,6 +39,7 @@ nav:
       - Project Structure: guides/PROJECT_STRUCTURE.md
       - Visual Inspection (agents): guides/agent-visual-inspection.md
       - Agent Integration: guides/agent-integration.md
+      - Moving Many Things: guides/moving-many.md
       - Measured Limits: guides/performance.md
       - Testing a Network Path: guides/network-probe.md
       - Finding and Fixing Defects: guides/contributing.md

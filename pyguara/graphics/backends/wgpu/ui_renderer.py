@@ -6,16 +6,45 @@ instanced quads. A label costs one quad.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from pyguara.common.types import Color, Rect, Vector2
 from pyguara.graphics.backends.clipping import ClipStack
-from pyguara.graphics.backends.wgpu.frame import CIRCLE_SHRINK, GpuFrame, line_quad
+from pyguara.graphics.backends.wgpu.frame import GpuFrame
 from pyguara.graphics.backends.wgpu.polygon import polygon_mesh
 from pyguara.log import get_logger
 from pyguara.resources.font import Font
 
 logger = get_logger(__name__)
+
+
+@dataclass(frozen=True)
+class _View:
+    """Where the game's pixels land on the screen."""
+
+    area: Rect
+    scale_x: float
+    scale_y: float
+
+    def rect(self, rect: Rect) -> Rect:
+        """Place a rectangle, each edge on a whole pixel, so neighbours touch."""
+        left, top = self.point(rect.x, rect.y)
+        right, bottom = self.point(rect.x + rect.width, rect.y + rect.height)
+        return Rect(left, top, right - left, bottom - top)
+
+    def point(self, x: float, y: float) -> tuple[int, int]:
+        """Place a point on the nearest whole pixel."""
+        return (
+            round(self.area.x + x * self.scale_x),
+            round(self.area.y + y * self.scale_y),
+        )
+
+    def length(self, value: float) -> int:
+        """Scale a thickness, a radius or a font size; what was there stays."""
+        if value <= 0:
+            return 0
+        return max(1, round(value * min(self.scale_x, self.scale_y)))
 
 
 class WgpuUIRenderer:
@@ -31,6 +60,24 @@ class WgpuUIRenderer:
         self._gpu = frame.gpu
         self._clips = ClipStack()
         self._warned_about_clips = False
+        self._view: _View | None = None
+
+    def set_view(self, size: tuple[int, int], area: Rect | None) -> None:
+        """Draw a UI laid out in `size` pixels into `area` of the screen.
+
+        Everything is drawn at the screen's own resolution, text included,
+        and nothing outside the area. Sizes are still measured in the UI's
+        own pixels, so its layout does not depend on the window's.
+
+        Args:
+            size: The width and height the UI is laid out in.
+            area: Where it goes, or None to draw it as it is.
+        """
+        if area is None:
+            self._view = None
+        else:
+            self._view = _View(area, area.width / size[0], area.height / size[1])
+        self._apply_clip(self._clips.current)
 
     def draw_rect(
         self, rect: Rect, color: Color, width: int = 0, border_radius: int = 0
@@ -38,6 +85,9 @@ class WgpuUIRenderer:
         """Draw a filled or outlined rectangle, optionally with round corners."""
         if color.a == 0 or rect.width <= 0 or rect.height <= 0:
             return
+        if (view := self._view) is not None:
+            rect = view.rect(rect)
+            width, border_radius = view.length(width), view.length(border_radius)
         if border_radius > 0:
             self._gpu.rounded_rect(
                 rect.x, rect.y, rect.width, rect.height, border_radius, width,
@@ -58,15 +108,10 @@ class WgpuUIRenderer:
         self, center: Vector2, radius: float, color: Color, width: int = 0
     ) -> None:
         """Draw a filled or outlined circle."""
-        whole = int(radius)
-        if color.a == 0 or whole <= 0:
-            return
-        self._gpu.circle(
-            int(center.x), int(center.y),
-            whole - CIRCLE_SHRINK,
-            whole - width - CIRCLE_SHRINK if 0 < width < whole else 0,
-            color.r, color.g, color.b, color.a,
-        )  # fmt: skip
+        if (view := self._view) is not None:
+            center = Vector2(*view.point(center.x, center.y))
+            radius, width = view.length(radius), view.length(width)
+        self._frame.circle(center.x, center.y, radius, width, color)
 
     def draw_line(
         self, start: Vector2, end: Vector2, color: Color, width: int = 1
@@ -74,13 +119,11 @@ class WgpuUIRenderer:
         """Draw a line."""
         if color.a == 0 or width <= 0:
             return
-        from_x, from_y, to_x, to_y, thickness = line_quad(
-            start.x, start.y, end.x, end.y, width
-        )
-        self._gpu.line(
-            from_x, from_y, to_x, to_y, thickness,
-            color.r, color.g, color.b, color.a,
-        )  # fmt: skip
+        if (view := self._view) is not None:
+            start = Vector2(*view.point(start.x, start.y))
+            end = Vector2(*view.point(end.x, end.y))
+            width = view.length(width)
+        self._frame.line((start.x, start.y), (end.x, end.y), width, color)
 
     def draw_polygon(
         self, points: list[tuple[int, int]], color: Color, width: int = 0
@@ -93,6 +136,9 @@ class WgpuUIRenderer:
         """
         if color.a == 0 or len(points) < 3:
             return
+        if (view := self._view) is not None:
+            points = [view.point(x, y) for x, y in points]
+            width = view.length(width)
         vertices, indices, count = polygon_mesh(
             points, width, (color.r, color.g, color.b, color.a)
         )
@@ -100,7 +146,7 @@ class WgpuUIRenderer:
             return
         gpu = self._gpu
         width_px, height_px = gpu.current_size
-        clip = self._clips.current
+        clip = self._on_screen(self._clips.current)
         x, y, w, h = (
             (0, 0, width_px, height_px)
             if clip is None
@@ -128,13 +174,17 @@ class WgpuUIRenderer:
         """Draw a text string, in `font` or the default face."""
         if not text or color.a == 0:
             return
+        x, y = int(position.x), int(position.y)
+        if (view := self._view) is not None:
+            x, y = view.point(x, y)
+            size = view.length(size)
         run = self._frame.text(text, size, bold, italic, font)
         if run is None:
             return
         texture, width, height = run
         self._gpu.quad(
             texture,
-            int(position.x) + width / 2, int(position.y) + height / 2,
+            x + width / 2, y + height / 2,
             width / 2, height / 2,
             0, 0, width, height, 0.0,
             color.r, color.g, color.b, color.a,
@@ -158,6 +208,8 @@ class WgpuUIRenderer:
         region = whole if source_rect is None else source_rect.clip(whole)
         if region.width <= 0 or region.height <= 0:
             return
+        if self._view is not None:
+            rect = self._view.rect(rect)
         red, green, blue = (color.r, color.g, color.b) if color else (255, 255, 255)
         self._gpu.quad(
             uploaded,
@@ -192,7 +244,16 @@ class WgpuUIRenderer:
         """Undo the most recent `push_clip()`."""
         self._apply_clip(self._clips.pop())
 
-    def _apply_clip(self, rect: Rect | None) -> None:
+    def _on_screen(self, clip: Rect | None) -> Rect | None:
+        """Where a clip region is on the screen, never past the view's area."""
+        if self._view is None:
+            return clip
+        if clip is None:
+            return self._view.area
+        return self._view.rect(clip).clip(self._view.area)
+
+    def _apply_clip(self, clip: Rect | None) -> None:
+        rect = self._on_screen(clip)
         if rect is None:
             self._gpu.clear_scissor()
         else:

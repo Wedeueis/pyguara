@@ -53,6 +53,8 @@ class Scrim(UIElement):
     fill constraints so it covers the frame even before a layout pass.
     """
 
+    blocks_pointer = True
+
     def __init__(self, width: int, height: int, *, strength: float = 1.0) -> None:
         """Initialize the scrim.
 

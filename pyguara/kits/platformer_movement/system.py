@@ -121,7 +121,7 @@ class PlatformerSystem:
             centre, half_extents = collider_bounds(
                 transform, collider, _DEFAULT_HALF_EXTENTS
             )
-            collider_offset = collider.offset if collider else Vector2(0.0, 0.0)
+            collider_offset = centre - transform.position
 
             # Consume this tick's movement/jump intent
             if controller.pending_input.move < 0:
@@ -149,6 +149,7 @@ class PlatformerSystem:
             self._handle_jump(controller, body)
 
             self._move(
+                controller,
                 body,
                 transform,
                 centre,
@@ -470,6 +471,7 @@ class PlatformerSystem:
 
     def _move(
         self,
+        controller: PlatformerController,
         body: CharacterBody,
         transform: Transform,
         centre: Vector2,
@@ -481,6 +483,7 @@ class PlatformerSystem:
         """Sweep the character by this tick's velocity and write back the result.
 
         Args:
+            controller: PlatformerController giving the step height.
             body: CharacterBody providing velocity and the remainder
                 accumulator, and receiving the updated remainder.
             transform: Transform receiving the resulting position.
@@ -494,8 +497,10 @@ class PlatformerSystem:
         """
         origin = centre
         delta = body.velocity * delta_time
+        on_ground = controller.is_grounded and delta.y >= 0
+        step_height = controller.step_height if on_ground else 0
         result = self._mover.move(
-            origin, half_extents, delta, body._remainder, entity_id
+            origin, half_extents, delta, body._remainder, entity_id, step_height
         )
 
         if self._solid_mover is not None:
@@ -531,18 +536,17 @@ class PlatformerSystem:
                 # retry is enough, since a crate itself only moves once per
                 # push and cannot cascade further within this same tick.
                 result = self._mover.move(
-                    origin, half_extents, delta, body._remainder, entity_id
+                    origin, half_extents, delta, body._remainder, entity_id, step_height
                 )
 
         # A ceiling stops the rise. Without this the character keeps the
         # upward velocity it can no longer act on, and hangs against the
         # ceiling for the ~0.4s gravity needs to cancel it.
         #
-        # Upward blocks only. A downward block is a landing, and landings
-        # are already flush against the floor with their velocity left
-        # alone -- changing that would change how the character falls,
-        # which is not what this is about.
-        if result.hit_y and delta.y < 0 and body.velocity.y < 0:
+        # A floor stops the fall just the same: gravity went on adding up
+        # under a character standing still, and one walking off a ledge
+        # dropped at its top speed from the first tick.
+        if result.hit_y:
             body.velocity = Vector2(body.velocity.x, 0.0)
 
         # Back to origin space: the mover swept the collider's centre.

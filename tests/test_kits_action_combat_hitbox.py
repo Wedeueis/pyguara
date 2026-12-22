@@ -15,7 +15,7 @@ from pyguara.kits.action_combat import (
     Hurtbox,
 )
 from pyguara.kits.stats import DamageType, StatBlock
-from pyguara.physics.events import OnTriggerEnter
+from pyguara.physics.events import OnVolumeEnter
 
 # ========== Hitbox / Hurtbox: plain data ==========
 
@@ -58,7 +58,7 @@ def _make_target(
 
 def _enter(dispatcher: Any, trigger_entity: str, other_entity: str) -> None:
     dispatcher.dispatch(
-        OnTriggerEnter(trigger_entity=trigger_entity, other_entity=other_entity)
+        OnVolumeEnter(volume_entity=trigger_entity, other_entity=other_entity)
     )
 
 

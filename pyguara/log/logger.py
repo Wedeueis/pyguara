@@ -77,6 +77,24 @@ class _CurrentStdoutHandler(logging.StreamHandler):
         """Ignore an assigned stream; the current stdout always wins."""
 
 
+def _open_log(path: Path) -> logging.Handler | None:
+    """Open a log file, or return None where one cannot be written.
+
+    A game in a read-only folder still runs, and still logs to the console.
+    """
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handler = logging.FileHandler(path, encoding="utf-8")
+    except OSError:
+        return None
+    handler.setFormatter(
+        logging.Formatter(
+            "%(asctime)s [%(levelname)8s] %(name)s:%(lineno)d: %(message)s"
+        )
+    )
+    return handler
+
+
 class EngineLogger:
     """A `logging.Logger` wrapper adding categories, context and event output.
 
@@ -168,14 +186,9 @@ class EngineLogger:
             self._add_own_handler(console_handler)
 
         if log_file:
-            log_file.parent.mkdir(parents=True, exist_ok=True)
-            file_handler = logging.FileHandler(log_file)
-            file_handler.setFormatter(
-                logging.Formatter(
-                    "%(asctime)s [%(levelname)8s] %(name)s:%(lineno)d: %(message)s"
-                )
-            )
-            self._add_own_handler(file_handler)
+            file_handler = _open_log(log_file)
+            if file_handler is not None:
+                self._add_own_handler(file_handler)
 
         if event_dispatcher:
             self._add_own_handler(EventIntegratedHandler(event_dispatcher))

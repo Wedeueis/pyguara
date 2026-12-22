@@ -5,7 +5,8 @@ A batch's rows are already the instance layout the shape shader reads
 to the GPU as they are, one instanced draw for the whole batch.
 
 A batched line is a capsule with rounded ends, and a batched circle's
-edge is a signed distance at the pixel centre. The renderer's
+edge is a signed distance at the pixel centre, or spread over a pixel when
+the frame's shapes are smooth. The renderer's
 per-primitive `draw_line` and `draw_circle` match pygame instead.
 """
 
@@ -24,7 +25,7 @@ SHAPES = InstancedShader(
         # `shape_type` in the GLSL; `type` is reserved in WGSL.
         Attribute("kind"),
     ),
-    uniforms=(Uniform("u_projection", "mat4"),),
+    uniforms=(Uniform("u_projection", "mat4"), Uniform("u_smooth", "f32")),
     wgsl="""
 struct Varying {
     @builtin(position) position: vec4<f32>,
@@ -37,7 +38,8 @@ struct Varying {
 
 @vertex
 fn vertex(@builtin(vertex_index) index: u32, shape: Instance) -> Varying {
-    let local = quad_corner(index) * 2.0 * shape.size;
+    // A pixel larger when smooth, for the outer half of the edge.
+    let local = quad_corner(index) * 2.0 * (shape.size + vec2<f32>(params.u_smooth));
     let c = cos(shape.rotation);
     let s = sin(shape.rotation);
     // shape.vert's mat2(c, s, -s, c) * local: from +x towards +y.
@@ -77,6 +79,12 @@ fn fragment(in: Varying) -> @location(0) vec4<f32> {
     var alpha = step(d, 0.0);
     if (in.width > 0.0) {
         alpha = step(-in.width, d) * step(d, 0.0);
+    }
+    if (params.u_smooth > 0.0) {
+        alpha = clamp(0.5 - d, 0.0, 1.0);
+        if (in.width > 0.0) {
+            alpha *= clamp(0.5 + d + in.width, 0.0, 1.0);
+        }
     }
     if (alpha <= 0.0) {
         discard;

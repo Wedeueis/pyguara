@@ -16,6 +16,8 @@ def _configure(config: GameConfig) -> None:
     config.display.title = "Module 5: Physics Integration"
     config.display.screen_width = 800
     config.display.screen_height = 600
+    # Pixels per second squared, down. The default is none, for top-down games.
+    config.physics.gravity_y = 900.0
 
 
 def configure_game_container() -> DIContainer:

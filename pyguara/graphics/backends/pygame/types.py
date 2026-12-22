@@ -37,6 +37,10 @@ class PygameTexture(Texture):
         """Returns the internal pygame.Surface."""
         return self._surface
 
+    def read_rgba(self) -> bytes:
+        """Return the image as RGBA bytes, top row first."""
+        return pygame.image.tobytes(self._surface, "RGBA")
+
 
 class PygameTextureFactory:
     """Factory for creating PygameTexture instances from raw image data."""

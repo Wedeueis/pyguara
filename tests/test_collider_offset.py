@@ -135,21 +135,17 @@ def test_a_box_keeps_its_size_when_offset(engine: RapierEngine) -> None:
 
 
 @pytest.mark.parametrize("shape_type", [ShapeType.SEGMENT, ShapeType.POLYGON])
-def test_an_unimplemented_shape_raises_instead_of_vanishing(
+def test_a_shape_without_its_points_raises_instead_of_vanishing(
     engine: RapierEngine, shape_type: ShapeType
 ) -> None:
-    """These are in `ShapeType` and unhandled. They used to fall through
-    with `shape` still None, so `add_shape` returned None having attached
-    nothing -- a collider that silently does not exist, on a body that
-    still moves and still reports as physical."""
     handle = engine.create_body(
-        entity_id="unsupported",
+        entity_id="shapeless",
         body_type=BodyType.DYNAMIC,
         position=Vector2(0.0, 0.0),
         mass=1.0,
     )
 
-    with pytest.raises(NotImplementedError, match=shape_type.name):
+    with pytest.raises(ValueError, match="points"):
         engine.add_shape(
             handle,
             shape_type=shape_type,

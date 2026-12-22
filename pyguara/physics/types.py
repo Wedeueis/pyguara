@@ -21,12 +21,22 @@ class BodyType(Enum):
 
 
 class ShapeType(Enum):
-    """Available geometric shapes for colliders."""
+    """Available geometric shapes for colliders.
+
+    Attributes:
+        CIRCLE: `dimensions` is `[radius]`.
+        BOX: `dimensions` is `[width, height]`.
+        SEGMENT: An open line through `points`, with no thickness: terrain.
+        POLYGON: A solid outline through `points`, convex or not.
+        CAPSULE: `dimensions` is `[width, height]`, rounded at both ends of
+            the longer side. Slides over seams a box catches on.
+    """
 
     CIRCLE = auto()
     BOX = auto()
     SEGMENT = auto()
     POLYGON = auto()
+    CAPSULE = auto()
 
 
 class JointType(Enum):

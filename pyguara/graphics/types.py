@@ -67,6 +67,9 @@ class RenderCommand:
     # the sheet into separate textures forces a batch break per region.
     source_rect: Rect | None = None
 
+    # Add to what is drawn already instead of covering it.
+    additive: bool = False
+
     @property
     def material_id(self) -> int:
         """Get the material ID for sorting (0 if no material)."""
@@ -113,6 +116,18 @@ class RenderBatch:
 
     # Optional material for custom shaders/uniforms
     material: Material | None = None
+
+    # What a destination names: the centre of the sprite's image, or the
+    # top-left corner of its box. The render system's batches are centred.
+    centered: bool = False
+
+    # The camera's scale and turn, applied to every sprite on top of its
+    # own. The destinations already have both. `turn` is in degrees.
+    zoom: float = 1.0
+    turn: float = 0.0
+
+    # Add to what is drawn already instead of covering it: light, fire.
+    additive: bool = False
 
 
 class ShapeKind(IntEnum):

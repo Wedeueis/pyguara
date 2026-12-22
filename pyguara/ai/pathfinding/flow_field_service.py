@@ -12,12 +12,15 @@ as plain functions over any `Graph[Node]`.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import Any, cast
+from typing import TYPE_CHECKING
 
 from pyguara.ai.pathfinding.grid import GridGraph, GridNode
 from pyguara.common.grid import world_to_cell
 from pyguara.common.types import Vector2
 from pyguara.native import require_extension
+
+if TYPE_CHECKING:
+    from pyguara.pyguara_core_rs import NativeFlowField
 
 # Dimensions, topology and the mutable content: see `_graph_key`.
 _GraphKey = tuple[
@@ -61,7 +64,9 @@ class FlowFieldService:
         """
         self._graph = graph
         self._computed_for: _FieldKey | None = None
-        self._native: Any = require_extension("FlowFieldService").NativeFlowField()
+        self._native: NativeFlowField = require_extension(
+            "FlowFieldService"
+        ).NativeFlowField()
         self._uploaded: _GraphKey | None = None
         self._reached = 0
 
@@ -187,7 +192,7 @@ class FlowFieldService:
             `math.inf` if `cell` was unreached by the last `recompute()` --
             useful for "has the prey escaped the reachable area" checks.
         """
-        return cast(float, self._native.cost_at(cell[0], cell[1]))
+        return self._native.cost_at(cell[0], cell[1])
 
     @property
     def is_computed(self) -> bool:

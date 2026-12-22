@@ -25,7 +25,7 @@ from pyguara.events.input import (
     TextInputEvent,
 )
 from pyguara.events.lifecycle import QuitEvent
-from pyguara.events.window import WindowResizeEvent
+from pyguara.events.window import WindowFocusEvent, WindowResizeEvent
 from pyguara.graphics.backends.wgpu import window as window_module
 from pyguara.graphics.backends.wgpu.window import (
     WgpuWindow,
@@ -80,8 +80,13 @@ class TestTranslate:
         resize = translate(("resize", 800, 600))
         assert same(resize, WindowResizeEvent(width=800, height=600))
 
+    def test_losing_and_gaining_focus(self) -> None:
+        for focused in (True, False):
+            event = translate(("focus", focused))
+            assert same(event, WindowFocusEvent(focused=focused))
+
     def test_an_event_the_engine_has_no_class_for_is_dropped(self) -> None:
-        assert translate(("focus", True)) is None
+        assert translate(("moved", 3, 4)) is None
 
 
 @needs_extension

@@ -18,7 +18,7 @@ import sys
 import threading
 from collections.abc import Iterable, Mapping
 from types import FrameType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pyguara import native
 from pyguara.common.types import Color
@@ -32,9 +32,12 @@ from pyguara.events.input import (
     TextInputEvent,
 )
 from pyguara.events.lifecycle import QuitEvent
-from pyguara.events.window import WindowResizeEvent
+from pyguara.events.window import WindowFocusEvent, WindowResizeEvent
 from pyguara.graphics.backends.wgpu.frame import GpuFrame
 from pyguara.log import get_logger
+
+if TYPE_CHECKING:
+    from pyguara.pyguara_core_rs import NativeWindow
 
 logger = get_logger(__name__)
 
@@ -123,6 +126,8 @@ def translate(raw: tuple[Any, ...]) -> object | None:
         return MouseWheelEvent(x=float(raw[1]), y=float(raw[2]))
     if kind == "resize":
         return WindowResizeEvent(width=raw[1], height=raw[2])
+    if kind == "focus":
+        return WindowFocusEvent(focused=raw[1])
     return None
 
 
@@ -136,7 +141,7 @@ class WgpuWindow:
     def __init__(self) -> None:
         """Initialise with no window and no device."""
         self.frame: GpuFrame | None = None
-        self._window: Any = None
+        self._window: NativeWindow | None = None
         self._default_color = Color(0, 0, 0)
         self._is_open = False
         self._posted: list[object] = []
@@ -214,7 +219,13 @@ class WgpuWindow:
                 width, height = self._window.size
                 handles = self._window.native_handles()
         self._size = (width, height)
-        self.frame = GpuFrame(width, height, handles, config.vsync)
+        self.frame = GpuFrame(
+            width,
+            height,
+            handles,
+            config.vsync,
+            getattr(config, "smooth_shapes", False),
+        )
         self._is_open = True
         return True
 
@@ -238,6 +249,38 @@ class WgpuWindow:
         if self._window is not None:
             self._window.set_title(title)
 
+    @property
+    def fullscreen(self) -> bool:
+        """Whether the window covers its monitor. An offscreen target does not."""
+        return self._window is not None and bool(self._window.is_fullscreen)
+
+    @property
+    def monitor_size(self) -> tuple[int, int] | None:
+        """The size in pixels of the window's monitor, or None if unknown."""
+        return None if self._window is None else self._window.monitor_size
+
+    def set_fullscreen(self, fullscreen: bool) -> None:
+        """Cover the monitor, borderless, or go back to a window."""
+        if self._window is not None:
+            self._window.set_fullscreen(fullscreen)
+
+    def set_size(self, width: int, height: int) -> None:
+        """Ask for a drawable size in pixels; an offscreen target takes it."""
+        if self._window is not None:
+            self._window.set_size(width, height)
+        else:
+            self.post_event(WindowResizeEvent(width=width, height=height))
+
+    def set_vsync(self, vsync: bool) -> None:
+        """Wait for the display's refresh when presenting, or do not."""
+        if self.frame is not None:
+            self.frame.gpu.set_vsync(vsync)
+
+    def set_cursor_visible(self, visible: bool) -> None:
+        """Show the pointer over the window, or hide it."""
+        if self._window is not None:
+            self._window.set_cursor_visible(visible)
+
     def poll_events(self) -> Iterable[Any]:
         """Pump the window and return this frame's engine events.
 
@@ -246,6 +289,10 @@ class WgpuWindow:
         if not self._is_open:
             return []
         events, self._posted = self._posted, []
+        if self._window is None:
+            for event in events:
+                if isinstance(event, WindowResizeEvent):
+                    self._size = (event.width, event.height)
         if self._window is not None:
             for raw in self._window.pump():
                 event = translate(raw)

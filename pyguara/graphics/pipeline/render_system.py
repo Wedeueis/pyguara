@@ -1,11 +1,12 @@
 """The core Rendering System that orchestrates the pipeline."""
 
+import math
 from bisect import bisect_right
 from collections.abc import Callable, Iterable
 
 from pyguara.common.types import Vector2
 from pyguara.graphics.components.camera import Camera2D
-from pyguara.graphics.pipeline.batch import Batcher
+from pyguara.graphics.pipeline.batch import Batcher, turn_with_camera
 from pyguara.graphics.pipeline.queue import RenderQueue
 from pyguara.graphics.pipeline.viewport import Viewport
 from pyguara.graphics.protocols import IRenderer, Renderable
@@ -38,7 +39,13 @@ class RenderSystem:
         # Ready-made batches, as (layer, sort group, depth, order, source).
         self._sources: list[tuple[int, int, float, int, BatchSource]] = []
 
-    def submit(self, item: Renderable, position: Vector2 | None = None) -> None:
+    def submit(
+        self,
+        item: Renderable,
+        position: Vector2 | None = None,
+        rotation: float = 0.0,
+        scale: Vector2 | None = None,
+    ) -> None:
         """Add a renderable object to the current frame's queue.
 
         Args:
@@ -47,6 +54,8 @@ class RenderSystem:
                 Lets a caller combine a separate position source (e.g. an
                 entity's `Transform`) without mutating `item` itself. Defaults
                 to `item.position` when omitted.
+            rotation: Degrees to turn it by on top of `item.rotation`.
+            scale: A factor on top of `item.scale`.
         """
         # Direct access - protocol guarantees these attributes exist
         world_position = position if position is not None else item.position
@@ -61,11 +70,25 @@ class RenderSystem:
 
         # A flip is a negative scale on that axis, which every backend
         # draws as a mirror inside the same box.
-        scale = item.scale
+        size = item.scale
+        if scale is not None:
+            size = Vector2(size.x * scale.x, size.y * scale.y)
+        turn = item.rotation + rotation
+        anchor = item.anchor
+        if anchor.x != 0.5 or anchor.y != 0.5:
+            # Commands name the image's centre; find it from the anchor.
+            texture = item.texture
+            to_centre = Vector2(
+                (0.5 - anchor.x) * texture.width * abs(size.x),
+                (0.5 - anchor.y) * texture.height * abs(size.y),
+            )
+            if turn:
+                to_centre = to_centre.rotated(math.radians(turn))
+            world_position = world_position + to_centre
         if item.flip_x or item.flip_y:
-            scale = Vector2(
-                -scale.x if item.flip_x else scale.x,
-                -scale.y if item.flip_y else scale.y,
+            size = Vector2(
+                -size.x if item.flip_x else size.x,
+                -size.y if item.flip_y else size.y,
             )
 
         self._queue.push(
@@ -75,10 +98,11 @@ class RenderSystem:
                 layer=item.layer,
                 z_index=depth,
                 sort_group=item.sort_group,
-                rotation=item.rotation,
-                scale=scale,
+                rotation=turn,
+                scale=size,
                 material=item.material,
                 color=item.color,
+                additive=item.additive,
             )
         )
 
@@ -145,6 +169,7 @@ class RenderSystem:
 
         # 4. Execute
         self._backend.begin_frame()
+        turn_with_camera(batches, camera, viewport)
         for batch in batches:
             self._backend.render_batch(batch)
         self._backend.end_frame()

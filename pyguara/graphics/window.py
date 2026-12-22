@@ -5,7 +5,11 @@ from typing import Any
 
 from pyguara.common.types import Color
 from pyguara.config.types import WindowConfig
-from pyguara.graphics.protocols import IWindowBackend, IWindowChrome
+from pyguara.graphics.protocols import (
+    IDisplayControl,
+    IWindowBackend,
+    IWindowChrome,
+)
 from pyguara.log import get_logger
 
 logger = get_logger(__name__)
@@ -108,6 +112,66 @@ class Window:
         """Update the window title dynamically."""
         self._config.title = title
         self._backend.set_caption(title)
+
+    @property
+    def fullscreen(self) -> bool:
+        """Whether the window covers its monitor."""
+        if isinstance(self._backend, IDisplayControl) and self._is_open:
+            return self._backend.fullscreen
+        return self._config.fullscreen
+
+    @property
+    def monitor_size(self) -> tuple[int, int] | None:
+        """The size in pixels of the window's monitor, or None if unknown."""
+        display = self._display("monitor_size")
+        return None if display is None else display.monitor_size
+
+    def set_fullscreen(self, fullscreen: bool) -> None:
+        """Cover the monitor, borderless, or go back to a window.
+
+        A `WindowResizeEvent` follows, as it does for `set_size`. Like the
+        others here this changes the open window, not the saved settings:
+        write those through `ConfigManager`.
+        """
+        if (display := self._display("set_fullscreen")) is not None:
+            display.set_fullscreen(fullscreen)
+
+    def set_size(self, width: int, height: int) -> None:
+        """Ask for a drawable size in pixels.
+
+        The window system has the last word, and a fullscreen window keeps
+        its monitor's size.
+
+        Raises:
+            ValueError: If either is not positive.
+        """
+        if width <= 0 or height <= 0:
+            raise ValueError(f"a window cannot be {width}x{height}")
+        if (display := self._display("set_size")) is not None:
+            display.set_size(width, height)
+
+    def set_vsync(self, vsync: bool) -> None:
+        """Wait for the display's refresh when presenting, or do not."""
+        if (display := self._display("set_vsync")) is not None:
+            display.set_vsync(vsync)
+
+    def set_cursor_visible(self, visible: bool) -> None:
+        """Show the pointer over the window, or hide it."""
+        if (display := self._display("set_cursor_visible")) is not None:
+            display.set_cursor_visible(visible)
+
+    def _display(self, asked: str) -> IDisplayControl | None:
+        """The backend's display controls, or None, logged, where there are none.
+
+        Raises:
+            RuntimeError: If the window is not open.
+        """
+        if not self._is_open:
+            raise RuntimeError(f"Window.{asked} needs an open window")
+        if isinstance(self._backend, IDisplayControl):
+            return self._backend
+        logger.warning(f"This window backend has no {asked}; ignored.")
+        return None
 
     @property
     def native_handle(self) -> Any:

@@ -2,7 +2,7 @@
 
 Welcome to the **Zero to Hero** tutorial series for the **PyGuara Game Engine**! This guide takes you step-by-step through the structure and concepts of PyGuara using the tutorial modules under the `examples/` folder of the repository.
 
-By the end of this guide, you will understand how the engine boots up, how to design code around the Entity-Component-System (ECS) mindset, how to hook up input maps and handle events, how to integrate physical simulation via Pymunk, how to construct constraint-based UI scene graphs, and finally, how to compile and distribute your game as a standalone binary.
+By the end of this guide, you will understand how the engine boots up, how to design code around the Entity-Component-System (ECS) mindset, how to hook up input maps and handle events, how to integrate physical simulation via Rapier, how to construct constraint-based UI scene graphs, and finally, how to compile and distribute your game as a standalone binary.
 
 ---
 

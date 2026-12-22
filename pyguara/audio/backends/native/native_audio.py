@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING
 
 from pyguara import assets, native
 from pyguara.audio.audio_system import require_capability, resolve_loop_points
@@ -26,6 +26,9 @@ from pyguara.resources.meta import AudioMeta
 from pyguara.resources.types import AudioClip
 
 from .types import NativeAudioClip
+
+if TYPE_CHECKING:
+    from pyguara.pyguara_core_rs import NativeMixer
 
 logger = get_logger(__name__)
 
@@ -101,7 +104,7 @@ class NativeAudioSystem:
             RuntimeError: If the extension cannot be imported.
         """
         extension = native.require_extension("the native audio backend")
-        self.mixer: Any = extension.NativeMixer(frequency, output)
+        self.mixer: NativeMixer = extension.NativeMixer(frequency, output)
         self._num_channels = num_channels
         self._bus_manager = AudioBusManager()
         self._master_volume = 1.0

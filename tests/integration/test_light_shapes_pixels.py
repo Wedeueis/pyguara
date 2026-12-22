@@ -269,3 +269,48 @@ class TestLightsAccumulate:
             abs(int(pair[_CENTRE, _CENTRE, 0]) - int(whole[_CENTRE, _CENTRE, 0])) <= 2
         )
         assert abs(at_angle(pair, 0, 20) - at_angle(whole, 0, 20)) <= 2
+
+
+class TestAMovingLight:
+    """The light map lines up with a frame drawn between ticks, or turned."""
+
+    @staticmethod
+    def _brightest(wgpu_frame: Any, camera: Camera2D, alpha: float) -> tuple[int, int]:
+        entities = EntityManager()
+        torch = entities.create_entity()
+        place = torch.add_component(
+            Transform(position=Vector2(84, 64), interpolate=True)
+        )
+        place.previous_position = Vector2(64, 64)
+        torch.add_component(LightSource(radius=20.0, intensity=1.0))
+        lighting = LightingSystem(entities)
+        lighting.update(0.0)
+
+        frame = wgpu_frame(_SIZE, _SIZE)
+        buffers = FramebufferManager(WgpuDevice(frame), _SIZE, _SIZE)
+        light_pass = LightPass(lighting)
+        light_pass.set_camera(camera, Viewport(0, 0, _SIZE, _SIZE), alpha)
+        try:
+            light_pass.execute(_Graph(buffers))
+            frame.gpu.end_frame()
+            raw = buffers.get_or_create(LIGHT_FBO_NAME).read_rgba()
+        finally:
+            buffers.release_all()
+        red = np.frombuffer(raw, np.uint8).reshape(_SIZE, _SIZE, 4)[..., 0]
+        ys, xs = np.nonzero(red > 200)
+        return round(float(xs.mean())), round(float(ys.mean()))
+
+    def _camera(self) -> Camera2D:
+        camera = Camera2D(_SIZE, _SIZE)
+        camera.position = Vector2(_CENTRE, _CENTRE)
+        return camera
+
+    def test_it_is_drawn_between_two_ticks(self, wgpu_frame: Any) -> None:
+        x, y = self._brightest(wgpu_frame, self._camera(), 0.5)
+        assert (x, y) == pytest.approx((74, 64), abs=1)
+
+    def test_it_turns_with_the_camera(self, wgpu_frame: Any) -> None:
+        camera = self._camera()
+        camera.rotation = math.pi / 2
+        x, y = self._brightest(wgpu_frame, camera, 1.0)
+        assert (x, y) == pytest.approx((64, 44), abs=1)

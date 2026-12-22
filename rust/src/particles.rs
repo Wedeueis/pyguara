@@ -21,8 +21,10 @@ use pyo3::prelude::*;
 
 use crate::Rgba;
 
-/// One texture's packed draw data: id, screen positions, tints, any tinted.
-type TextureBatch = (u32, Vec<(f32, f32)>, Vec<Rgba>, bool);
+/// One texture's packed draw data: id, screen positions, tints, rotations
+/// in degrees and scales. A column none of the texture's particles needs
+/// (all white, all unturned at their own size) comes back empty.
+type TextureBatch = (u32, Vec<(f32, f32)>, Vec<Rgba>, Vec<f32>, Vec<(f32, f32)>);
 
 const WHITE: Rgba = (255, 255, 255, 255);
 
@@ -217,15 +219,11 @@ impl NativeParticlePool {
         });
     }
 
-    /// Group live particles by texture, transformed to screen space.
+    /// Group live particles by texture, placed in screen space.
     ///
-    /// Does what `ParticleSystem.render`'s loop did -- world-to-screen, the
-    /// colour lerp and the per-texture grouping -- and hands back one entry
-    /// per texture rather than per particle.
-    ///
-    /// The lists come back as Python lists because `RenderBatch` wants
-    /// `list[tuple[float, float]]`. Handing over a buffer instead needs the
-    /// renderer to accept one, which is RFC-0003's Marco 2, not this.
+    /// One entry per texture: positions as `world * zoom + offset`, tints,
+    /// rotations and scales. The scale is the particle's own; the camera's
+    /// zoom is the batch's, not multiplied in here.
     fn pack_for_render(
         &self,
         py: Python<'_>,
@@ -236,6 +234,8 @@ impl NativeParticlePool {
         py.detach(|| {
             let mut order: Vec<u32> = Vec::new();
             let mut batches: Vec<TextureBatch> = Vec::new();
+            let mut tinted: Vec<bool> = Vec::new();
+            let mut shaped: Vec<bool> = Vec::new();
 
             for i in 0..self.capacity {
                 if !self.active[i] {
@@ -246,19 +246,34 @@ impl NativeParticlePool {
                     Some(found) => found,
                     None => {
                         order.push(id);
-                        batches.push((id, Vec::new(), Vec::new(), false));
+                        batches.push((id, Vec::new(), Vec::new(), Vec::new(), Vec::new()));
+                        tinted.push(false);
+                        shaped.push(false);
                         order.len() - 1
                     }
                 };
                 let tint = self.tint(i);
+                let turn = self.rotation[i];
+                // A scale that has shrunk past zero is gone, not mirrored.
+                let scale = (self.scale_x[i].max(0.0), self.scale_y[i].max(0.0));
                 let entry = &mut batches[slot];
                 entry.1.push((
                     self.pos_x[i] * zoom + offset_x,
                     self.pos_y[i] * zoom + offset_y,
                 ));
                 entry.2.push(tint);
-                if tint != WHITE {
-                    entry.3 = true;
+                entry.3.push(turn);
+                entry.4.push(scale);
+                tinted[slot] |= tint != WHITE;
+                shaped[slot] |= turn != 0.0 || scale != (1.0, 1.0);
+            }
+            for (slot, batch) in batches.iter_mut().enumerate() {
+                if !tinted[slot] {
+                    batch.2.clear();
+                }
+                if !shaped[slot] {
+                    batch.3.clear();
+                    batch.4.clear();
                 }
             }
             batches

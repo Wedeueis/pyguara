@@ -27,7 +27,7 @@ from pyguara.log import get_logger
 from pyguara.persistence.manager import PersistenceManager
 from pyguara.physics.types import BodyType, ShapeType
 from pyguara.prefabs.registry import ComponentRegistry
-from pyguara.resources.types import Resource, Texture
+from pyguara.resources.types import Resource
 from pyguara.scene.base import Scene
 
 logger = get_logger(__name__)
@@ -40,8 +40,8 @@ under their own names, and a component with a genuine `path: str` field
 would otherwise be indistinguishable from a resource handle.
 """
 
-TextureResolver = Callable[[str], Texture | None]
-"""Turns a stored resource path back into a live texture, or None."""
+TextureResolver = Callable[[str], Resource | None]
+"""Turns a stored resource path back into a live resource, or None."""
 
 
 @cache
@@ -339,10 +339,10 @@ class SceneSerializer:
                 continue
 
             path = value[RESOURCE_KEY]
-            texture = (
+            resource = (
                 None if self._texture_resolver is None else self._texture_resolver(path)
             )
-            if texture is None:
+            if resource is None:
                 logger.warning(
                     f"Component '{comp_name}' references the resource "
                     f"'{path}', which could not be resolved, so the "
@@ -350,7 +350,7 @@ class SceneSerializer:
                     f"resource would fail later, in the renderer."
                 )
                 return None
-            resolved[key] = texture
+            resolved[key] = resource
 
         return resolved
 
@@ -388,7 +388,7 @@ class SceneSerializer:
             hints = _resolved_hints(cls)
             filtered = {}
             for field in dataclasses.fields(cls):
-                if field.name in data and not field.name.startswith("_"):
+                if field.name in data and field.init and field.name[0] != "_":
                     value = self._deserialize_value(
                         data[field.name], hints.get(field.name, field.type)
                     )
@@ -491,8 +491,9 @@ class SceneSerializer:
             result: dict[str, Any] = {}
             for field in dataclasses.fields(component):
                 value = getattr(component, field.name)
-                # Skip private/internal fields
-                if field.name.startswith("_"):
+                # Skip private fields, and state a system keeps, which no
+                # constructor takes.
+                if field.name.startswith("_") or not field.init:
                     continue
                 result[field.name] = self._serialize_value(value)
             return result
@@ -567,8 +568,11 @@ class SceneSerializer:
         # surface rather than the path needed to load it again.
         if isinstance(value, Resource):
             return {RESOURCE_KEY: value.path}
-        if isinstance(value, list):
+        if isinstance(value, (list, tuple)):
             return [self._serialize_value(v) for v in value]
+        if isinstance(value, (set, frozenset)):
+            # Sorted, so the same scene writes the same file.
+            return sorted((self._serialize_value(v) for v in value), key=repr)
         if isinstance(value, dict):
             return {k: self._serialize_value(v) for k, v in value.items()}
         if dataclasses.is_dataclass(value) and not isinstance(value, type):

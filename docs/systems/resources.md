@@ -63,9 +63,18 @@ does not change that.
 
 `acquire()` / `release()` on an unloaded name raise `KeyError`.
 
-So the pattern for an asset a scene must hold for its whole life is
-`load()` then `acquire()` in `on_enter()`, and `release()` (or a blanket
-`unload_unused()`) in `on_exit()`.
+A scene does not need any of it. `Scene.load()` holds what it loads until the
+scene exits, together with what that loaded, such as a map's images:
+
+```python
+def on_enter(self) -> None:
+    hero = self.load("assets/chars/hero.png")            # a Texture
+    level = self.load("assets/levels/cave.tmx", Tilemap)
+```
+
+What the next scene also loads this way is kept, not read again. An asset
+loaded straight from the `ResourceManager`, by a prefab or by an
+`AudioSource`, stays cached until `unload_unused()`.
 
 ## Dependencies
 

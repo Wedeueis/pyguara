@@ -21,7 +21,7 @@ import numpy as np
 import pytest
 
 from pyguara.application.bootstrap import create_headless_application
-from pyguara.common.types import Color, Rect
+from pyguara.common.types import Color, Rect, Vector2
 from pyguara.events.input import MouseButtonEvent, MouseMotionEvent
 
 _DESIGN = (64, 48)
@@ -104,6 +104,63 @@ class TestTheUiIsLetterboxed:
 
         assert (rows[0], rows[-1]) == (0, 95)
         assert (columns[0], columns[-1]) == (0, 127)
+
+    def test_text_is_drawn_at_the_windows_resolution(self, app) -> None:
+        """Doubled, a glyph is rasterised at twice the size, not its pixels
+        doubled -- which would make every 2x2 block one colour."""
+        application, frame = app
+        window = (128, 96)
+        application._resize_render_output(*window)
+        application._ui_manager.render = lambda ui: ui.draw_text(  # type: ignore[method-assign]
+            "Sag", Vector2(4, 4), _RED, 24
+        )
+
+        application._render_with_graph(1.0)
+        frame.gpu.end_frame()
+        pixels = np.frombuffer(frame.gpu.read_pixels(), dtype=np.uint8)
+        red = pixels.reshape(96, 128, 4)[..., 0].astype(int)
+        doubled = red[::2, ::2].repeat(2, axis=0).repeat(2, axis=1)
+
+        assert red.max() > 200
+        assert (red != doubled).any()
+
+    def test_the_ui_does_not_draw_on_the_bars(self, app) -> None:
+        application, frame = app
+        window = (128, 192)
+        application._resize_render_output(*window)
+        application._ui_manager.render = lambda ui: ui.draw_rect(  # type: ignore[method-assign]
+            Rect(-20, -20, 200, 200), _RED
+        )
+
+        application._render_with_graph(1.0)
+        rows, columns = self._red_rows_and_columns(frame, window)
+
+        assert (rows[0], rows[-1]) == (48, 143)
+        assert (columns[0], columns[-1]) == (0, 127)
+
+    def test_a_clip_is_scaled_too(self, app) -> None:
+        application, frame = app
+        window = (128, 96)
+        application._resize_render_output(*window)
+
+        def render(ui: Any) -> None:
+            ui.push_clip(Rect(10, 5, 20, 10))
+            ui.draw_rect(Rect(0, 0, *_DESIGN), _RED)
+            ui.pop_clip()
+
+        application._ui_manager.render = render  # type: ignore[method-assign]
+        application._render_with_graph(1.0)
+        rows, columns = self._red_rows_and_columns(frame, window)
+
+        assert (rows[0], rows[-1]) == (10, 29)
+        assert (columns[0], columns[-1]) == (20, 59)
+
+    def test_menus_are_laid_out_at_the_size_the_game_renders_at(self, app) -> None:
+        application, _ = app
+        application._resize_render_output(192, 120)
+
+        screen = application._ui_manager._screen_rect
+        assert (screen.width, screen.height) == _DESIGN
 
 
 @pytest.mark.integration

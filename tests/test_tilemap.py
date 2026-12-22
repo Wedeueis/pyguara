@@ -99,7 +99,7 @@ def test_collision_rects_cache_is_invalidated_by_set_tile() -> None:
         calls.append(gid)
         return {"solid": gid != EMPTY_GID}
 
-    layer = TileLayer(width=1, height=1, tiles=[[1]])
+    layer = TileLayer(width=2, height=1, tiles=[[1, 2]])
     layer.collision_rects(properties_for, tile_size=16)
     first_call_count = len(calls)
 
@@ -109,7 +109,7 @@ def test_collision_rects_cache_is_invalidated_by_set_tile() -> None:
 
     layer.set_tile((0, 0), EMPTY_GID)
     rects = layer.collision_rects(properties_for, tile_size=16)
-    assert rects == []
+    assert rects == [Rect(16, 0, 16, 16)]
     assert len(calls) > first_call_count
 
 

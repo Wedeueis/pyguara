@@ -854,8 +854,8 @@ impl NativeSwarm {
 
     /// One kind's visible agents, ready to draw: per frame that any agent
     /// shows, `(frame, destinations, rotations)` in slot order, frames
-    /// rising. Destinations are screen positions of each box's top-left
-    /// corner, `world * zoom + offset`; rotations are degrees, empty when
+    /// rising. Destinations are screen positions of each image's centre,
+    /// `world * zoom + offset`; rotations are degrees, empty when
     /// the kind does not face its heading. An agent whose box lies wholly
     /// outside `left, top, right, bottom` is skipped, by `Scene.render`'s
     /// rule. A kind with no look draws nothing.
@@ -882,10 +882,8 @@ impl NativeSwarm {
             }
             let x = self.x[slot] + look.offset_x;
             let y = self.y[slot] + look.offset_y;
-            if x > right || y > bottom {
-                continue;
-            }
-            if (x < left || y < top) && (x + look.extent < left || y + look.extent < top) {
+            let reach = look.extent / 2.0;
+            if x - reach > right || y - reach > bottom || x + reach < left || y + reach < top {
                 continue;
             }
             let frame = if look.frames == 1 || look.frame_rate == 0.0 {

@@ -80,7 +80,15 @@ def _draw(swarm: Swarm, camera: Camera2D) -> list[RenderBatch]:
 
 def _rows(batches: list[RenderBatch]) -> list[tuple[object, ...]]:
     return [
-        (b.texture, b.destinations, b.rotations, b.scales, b.transforms_enabled)
+        (
+            b.texture,
+            b.destinations,
+            b.rotations,
+            b.scales,
+            b.transforms_enabled,
+            b.centered,
+            b.zoom,
+        )
         for b in batches
     ]
 
@@ -99,11 +107,10 @@ def _expected(
         ids, swarm.positions(ids), swarm.velocities(ids), strict=True
     ):
         at = position + look.offset
-        extent = math.hypot(16 * look.scale.x, 12 * look.scale.y)
-        if at.x > right or at.y > bottom:
-            continue
-        if (at.x < left or at.y < top) and (
-            at.x + extent < left or at.y + extent < top
+        reach = math.hypot(16 * look.scale.x, 12 * look.scale.y) / 2
+        if not (
+            left - reach <= at.x <= right + reach
+            and top - reach <= at.y <= bottom + reach
         ):
             continue
         frame = _frame_of(swarm, agent, look)
@@ -184,13 +191,13 @@ def test_agents_off_screen_are_culled_and_ones_that_could_reach_it_are_not() -> 
     swarm.set_look(kind, look)
     camera = _camera()
     view = camera.get_view_bounds()
-    # 20 px diagonal: a box starting 19 px left of the view can turn into it.
+    # 20 px diagonal: an image 9 px left of the view can turn into it.
     reaching, gone, past = swarm.spawn(
         kind,
         [
-            Vector2(view.x - 1 - 19, view.y + 10),
-            Vector2(view.x - 1 - 21, view.y + 10),
-            Vector2(view.x + view.width + 2, view.y + 10),
+            Vector2(view.x - 1 - 9, view.y + 10),
+            Vector2(view.x - 1 - 11, view.y + 10),
+            Vector2(view.x + view.width + 12, view.y + 10),
         ],
         [Vector2(1, 0)] * 3,
     )

@@ -17,11 +17,16 @@ if TYPE_CHECKING:
 class Sprite(BaseComponent):
     """A visual component representing a 2D image in the world.
 
-    Implements the Renderable protocol, allowing it to be submitted directly
-    to the RenderSystem. The position can be:
-    - Absolute world position for standalone sprites
-    - Relative offset when attached to an entity with Transform
-    - Combined with entity Transform for final rendering position
+    `Scene.render` draws it at its entity's `Transform`, turned and scaled
+    as the transform is in the world, with `position`, `rotation` (degrees)
+    and `scale` applied on top. Without a `Transform` those three are the
+    sprite's own place in the world.
+
+    Attributes:
+        anchor: The point of the image that sits on that place, and that it
+            turns about: `(0.5, 0.5)` is the centre, as for a collider,
+            `(0.5, 1)` the feet, `(0, 0)` the top-left corner.
+        additive: Add to what is drawn already instead of covering it.
     """
 
     texture: Texture
@@ -68,6 +73,9 @@ class Sprite(BaseComponent):
     # a copied surface per sprite, while the GL path carries the colour as
     # a per-instance vertex attribute it packs either way.
     color: Color = field(default_factory=lambda: Color(255, 255, 255, 255))
+
+    anchor: Vector2 = field(default_factory=lambda: Vector2(0.5, 0.5))
+    additive: bool = False
 
     def __post_init__(self) -> None:
         """Initialize the BaseComponent portion (entity backref)."""

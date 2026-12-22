@@ -13,7 +13,7 @@ points to under `docs/`.
 
 PyGuara is a code-first 2D game engine for Python 3.12+, with a Rust
 extension for the platform layer and the hot paths. **Alpha, version
-0.8.0**: it runs a real game (Reclaimer), and its APIs still change.
+0.9.0**: it runs a real game (Reclaimer), and its APIs still change.
 
 The rebuilt renderer, platform layer and networking were developed in a
 temporary fork, `pyguara-next`, merged back on 2026-11-14 (#404) and
@@ -99,7 +99,6 @@ Reasons and the full procedure: `docs/agents/branching.md`.
 | `pyguara/physics/`, `audio/`, `input/`, `ui/`, `ai/`, `animation/`, `tilemap/`, `resources/`, `persistence/`, `replay/`, `prefabs/` | Subsystems, each behind a protocol |
 | `pyguara/common/`, `config/`, `log/`, `scripting/`, `random/`, `spatial/` | Shared types, configuration, logging, coroutines, seeded randomness, non-physics spatial queries |
 | `pyguara/cli/`, `tools/`, `dev/` | The `pyguara` command, the in-game diagnostic overlay, asset hot reload |
-| `pyguara/columnar/` | A spike, not the ECS. See ADR 0008 |
 | `pyguara/net/` | Opt-in multiplayer: transport, replication, prediction |
 | `pyguara/kits/` | Gameplay building blocks: combat, movement, loot, procgen |
 | `pyguara/studio/` | The editor and the agent operation surface |
@@ -175,15 +174,25 @@ PyGuara is a code-first 2D game engine for Python 3.12+: an Entity-Component-Sys
   A direct `import pygame` in game code is a layering break.
 - **Query through the manager.** `entity_manager.get_entities_with(Transform, Sprite)`
   is an indexed lookup; iterating every entity and testing is not.
-- **Mutating a component needs a notification.** After writing a
-  field, call `entity_manager.notify_component_changed(entity_id, ComponentType)`,
-  or anything mirroring it -- physics bodies, render batches, the
-  spatial index -- keeps the old value.
+- **Some components need a notification when they change.** After
+  writing a field of a `RigidBody`, `Collider` or `LightOccluder`
+  already in use, call `entity_manager.notify_component_changed(entity_id, Type)`,
+  or the physics body or the shadow keeps the old value. A
+  `Transform` needs none: a new position, rotation or scale is
+  seen by whatever follows it.
+- **A scene has what it asks for.** `self.use_physics()`,
+  `self.use_lighting()` and `self.load(path)` in `on_enter()`; add
+  `TilemapView`, `TileCollision` and `Sprite` components, and call
+  `super().render(...)` if you override `render`. Do not build a
+  `PhysicsSystem` or draw a map by hand.
 - **One component of each type per entity.** Replacing one is a
   remove followed by an add.
 - **Two kinds of parent.** `Transform` parenting is spatial;
   `ChildOf` is ownership and cascades on destroy. Set `ChildOf`
   through `entity_manager.set_parent()`, never `add_component`.
+- **Pixels, radians, centres.** Angles are radians, clockwise on
+  screen. A sprite, a collider and a light sit centred on their
+  entity's position.
 - **Fixed vs variable update.** Physics and game logic run in
   `fixed_update` at a constant rate; rendering and animation run
   in `update` at the display rate.

@@ -125,11 +125,14 @@ does this space fit — use the read-only queries on `IPhysicsEngine`
 ## Trigger volumes
 
 A `TriggerVolume` component is the high-level way to use a sensor: it keeps a
-live `entities_inside` set and supports tag filtering and one-shot
-deactivation. It needs **three** systems running -- `PhysicsSystem`,
-`CollisionSystem`, and `TriggerSystem` (the last is opt-in; create one and
-tick it each frame). `TriggerSystem` gives the entity the pieces it needs to
-enter the simulation:
+live `entities_inside` set, supports tag filtering and one-shot
+deactivation, and dispatches `OnVolumeEnter` and `OnVolumeExit`. Switched on
+(`active = True`) with something already inside, it is entered then.
+
+`Scene.use_physics()` runs `TriggerSystem`, which does all of it. It sees
+physics bodies and also characters moved by `CharacterMover`, which have a
+`Collider` and no `RigidBody`. It gives the volume's entity the pieces it
+needs to enter the simulation:
 
 *   a sensor `Collider` matching the volume's shape, and
 *   a static `RigidBody`, if the entity has none -- `PhysicsSystem` only

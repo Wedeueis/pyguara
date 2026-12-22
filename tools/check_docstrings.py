@@ -106,7 +106,7 @@ _TEST_NAME = re.compile(r"\btest_[a-z0-9]+_[a-z0-9_]+\b")
 _PROCESS = re.compile(
     r"\b(the audit(?! (?:log|trail|record))|audit (?:finding|item|remediation)|remediation"
     r"|pyguara-next|the fork\b|the user's call|the owner's call"
-    r"|the roadmap|workstream \d|the (?:columnar |native )?spike)\b",
+    r"|the roadmap|workstream \d|the (?:native )?spike)\b",
     re.IGNORECASE,
 )
 

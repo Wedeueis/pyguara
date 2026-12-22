@@ -14,6 +14,7 @@ from pyguara.ecs.entity import Entity
 from pyguara.ecs.manager import EntityManager
 from pyguara.events.dispatcher import EventDispatcher
 from pyguara.graphics.components.camera import Camera2D
+from pyguara.graphics.pipeline.batch import turn_with_camera
 from pyguara.graphics.pipeline.viewport import Viewport
 from pyguara.graphics.protocols import IRenderer
 from pyguara.graphics.types import RenderBatch
@@ -316,23 +317,31 @@ class ProjectileSystem:
     def render(
         self, backend: IRenderer, camera: Camera2D, viewport: Viewport | None = None
     ) -> None:
-        """Draw every active, textured projectile, batched by texture."""
+        """Draw every active, textured projectile, batched by texture.
+
+        Each is centred on its position, at its own rotation and scale.
+        """
         if viewport is None:
             viewport = Viewport(0, 0, backend.width, backend.height)
 
-        batches: dict[Texture, list[tuple[float, float]]] = {}
+        batches: dict[Texture, RenderBatch] = {}
         zoom = camera.zoom
         offset = camera.screen_offset(viewport)
 
         for projectile in self._pool:
-            if not projectile.active or projectile.texture is None:
+            texture = projectile.texture
+            if not projectile.active or texture is None:
                 continue
-            batches.setdefault(projectile.texture, []).append(
-                (
-                    projectile.position.x * zoom + offset.x,
-                    projectile.position.y * zoom + offset.y,
+            batch = batches.get(texture)
+            if batch is None:
+                batch = batches[texture] = RenderBatch(
+                    texture, [], transforms_enabled=True, centered=True, zoom=zoom
                 )
-            )
+            x, y = projectile.position.x, projectile.position.y
+            batch.destinations.append((x * zoom + offset.x, y * zoom + offset.y))
+            batch.rotations.append(projectile.rotation)
+            batch.scales.append((projectile.scale.x, projectile.scale.y))
 
-        for texture, destinations in batches.items():
-            backend.render_batch(RenderBatch(texture, destinations))
+        turn_with_camera(batches.values(), camera, viewport)
+        for batch in batches.values():
+            backend.render_batch(batch)

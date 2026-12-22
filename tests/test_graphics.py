@@ -1,3 +1,7 @@
+import math
+
+import pytest
+
 from pyguara.common.types import Vector2
 from pyguara.graphics.components.camera import Camera2D
 from pyguara.graphics.pipeline.batch import Batcher
@@ -114,11 +118,26 @@ def test_world_to_screen_round_trips_with_an_explicit_viewport():
     assert abs(restored.y - point.y) < 1e-6
 
 
-def test_camera_has_no_rotation():
-    """Regression guard for #23: `rotation` was a public attribute the render
-    path ignored, so setting it silently did nothing. It is gone."""
+def test_a_turned_camera_turns_the_world_the_other_way():
     camera = Camera2D(800, 600)
-    assert not hasattr(camera, "rotation")
+    camera.position = Vector2(100, 100)
+    camera.rotation = math.pi / 2
+
+    # A quarter turn clockwise: what was to the right is now above.
+    on_screen = camera.world_to_screen(Vector2(150, 100))
+    assert (on_screen.x, on_screen.y) == pytest.approx((400, 250))
+    back = camera.screen_to_world(on_screen)
+    assert (back.x, back.y) == pytest.approx((150, 100))
+
+
+def test_a_turned_cameras_view_bounds_hold_every_corner():
+    camera = Camera2D(800, 600)
+    camera.rotation = 0.7
+    view = camera.get_view_bounds()
+    for corner in ((0, 0), (800, 0), (0, 600), (800, 600)):
+        point = camera.screen_to_world(Vector2(*corner))
+        assert view.x - 1 <= point.x <= view.x + view.width + 1
+        assert view.y - 1 <= point.y <= view.y + view.height + 1
 
 
 def test_get_view_bounds_honours_an_explicit_viewport():

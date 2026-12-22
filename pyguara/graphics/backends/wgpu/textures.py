@@ -70,6 +70,10 @@ class ImageTexture(Texture):
         """The texture itself: its pixels are what a renderer reads."""
         return self
 
+    def read_rgba(self) -> bytes:
+        """Return the image as RGBA bytes, top row first."""
+        return self.pixels
+
 
 class NativeImageLoader:
     """Decode image files into `ImageTexture`s, in Rust.
