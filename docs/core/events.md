@@ -79,7 +79,7 @@ subscribes or unsubscribes affects the *next* dispatch, not the one in flight.
 
 ## Threading
 
-Only `queue_event()` is thread-safe. `dispatch()`, `subscribe()`,
+Only `queue_event()`, `has_subscribers()` and `is_delivering()` are thread-safe. `dispatch()`, `subscribe()`,
 `unsubscribe()` and `clear_subscribers()` must run on the main thread.
 
 Background work — resource loaders, network callbacks — queues, and the main

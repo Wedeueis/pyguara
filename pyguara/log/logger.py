@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import logging
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pyguara.log.events import OnExceptionEvent
-from pyguara.log.handlers import EventIntegratedHandler
+from pyguara.log.handlers import EventIntegratedHandler, OnceMixin, wants
 from pyguara.log.types import LogCategory, LogLevel
 
 if TYPE_CHECKING:
@@ -54,7 +55,7 @@ _LOG_CALL_KWARGS = frozenset({"exc_info", "stack_info", "stacklevel"})
 _WRAPPER_FRAMES = 2
 
 
-class _CurrentStdoutHandler(logging.StreamHandler):
+class _CurrentStdoutHandler(OnceMixin, logging.StreamHandler):
     """Writes to whatever `sys.stdout` is when a record is emitted.
 
     `logging.StreamHandler(sys.stdout)` keeps the stream it was given. A
@@ -77,6 +78,10 @@ class _CurrentStdoutHandler(logging.StreamHandler):
         """Ignore an assigned stream; the current stdout always wins."""
 
 
+class _LogFileHandler(OnceMixin, logging.FileHandler):
+    """The log file."""
+
+
 def _open_log(path: Path) -> logging.Handler | None:
     """Open a log file, or return None where one cannot be written.
 
@@ -84,7 +89,7 @@ def _open_log(path: Path) -> logging.Handler | None:
     """
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        handler = logging.FileHandler(path, encoding="utf-8")
+        handler = _LogFileHandler(path, encoding="utf-8")
     except OSError:
         return None
     handler.setFormatter(
@@ -93,6 +98,39 @@ def _open_log(path: Path) -> logging.Handler | None:
         )
     )
     return handler
+
+
+def build_handlers(
+    event_dispatcher: EventDispatcher | None,
+    log_file: Path | None,
+    console_output: bool,
+) -> list[logging.Handler]:
+    """Make the handlers that settings ask for, one of each kind.
+
+    Any number of loggers may share them, and each record is still written once.
+
+    Args:
+        event_dispatcher: If given, records are also queued as `OnLogEvent`.
+        log_file: If given, records are written there.
+        console_output: Write records to stdout.
+    """
+    handlers: list[logging.Handler] = []
+    if console_output:
+        console_handler = _CurrentStdoutHandler()
+        console_handler.setFormatter(
+            logging.Formatter(
+                "%(asctime)s [%(levelname)8s] %(name)s: %(message)s",
+                datefmt="%H:%M:%S",
+            )
+        )
+        handlers.append(console_handler)
+    if log_file:
+        file_handler = _open_log(log_file)
+        if file_handler is not None:
+            handlers.append(file_handler)
+    if event_dispatcher:
+        handlers.append(EventIntegratedHandler(event_dispatcher))
+    return handlers
 
 
 class EngineLogger:
@@ -116,13 +154,14 @@ class EngineLogger:
         log_file: Path | None,
         console_output: bool,
         propagate: bool = True,
+        handlers: Sequence[logging.Handler] | None = None,
     ) -> None:
         """Create a logger and install its handlers.
 
         Args:
             name: Logger name, conventionally the module's `__name__`.
             level: Minimum level to emit.
-            event_dispatcher: If given, records are also dispatched as
+            event_dispatcher: If given, records are also queued as
                 `OnLogEvent`.
             log_file: If given, records are written there. Parent directories
                 are created.
@@ -131,13 +170,17 @@ class EngineLogger:
                 Leave enabled so an application's own logging configuration
                 can capture engine output; disable it if that configuration
                 also prints, to avoid every record appearing twice.
+            handlers: Handlers shared with other loggers, to use in place of
+                making some for `log_file`, `console_output` and the events.
+                Whoever made them closes them.
         """
         self.name = name
         self._logger = logging.getLogger(name)
         # Only handlers in here are removed on reconfigure, so a handler added
         # by the application -- or by another LogManager sharing this stdlib
-        # logger -- survives.
+        # logger -- survives. `_made_handlers` are those of them to close too.
         self._own_handlers: list[logging.Handler] = []
+        self._made_handlers: list[logging.Handler] = []
         self._event_dispatcher: EventDispatcher | None = None
         self.reconfigure(
             level=level,
@@ -145,6 +188,7 @@ class EngineLogger:
             log_file=log_file,
             console_output=console_output,
             propagate=propagate,
+            handlers=handlers,
         )
 
     def reconfigure(
@@ -154,6 +198,7 @@ class EngineLogger:
         log_file: Path | None,
         console_output: bool,
         propagate: bool = True,
+        handlers: Sequence[logging.Handler] | None = None,
     ) -> None:
         """Rebuild this logger's own handlers for new settings.
 
@@ -163,11 +208,12 @@ class EngineLogger:
 
         Args:
             level: Minimum level to emit.
-            event_dispatcher: If given, records are also dispatched as
+            event_dispatcher: If given, records are also queued as
                 `OnLogEvent`.
             log_file: If given, records are written there.
             console_output: Write records to stdout.
             propagate: Let records reach ancestor loggers.
+            handlers: Shared handlers to use instead; see the constructor.
         """
         self._event_dispatcher = event_dispatcher
 
@@ -175,26 +221,15 @@ class EngineLogger:
         self._logger.setLevel(level.value)
         self._logger.propagate = propagate
 
-        if console_output:
-            console_handler = _CurrentStdoutHandler()
-            console_handler.setFormatter(
-                logging.Formatter(
-                    "%(asctime)s [%(levelname)8s] %(name)s: %(message)s",
-                    datefmt="%H:%M:%S",
-                )
-            )
-            self._add_own_handler(console_handler)
-
-        if log_file:
-            file_handler = _open_log(log_file)
-            if file_handler is not None:
-                self._add_own_handler(file_handler)
-
-        if event_dispatcher:
-            self._add_own_handler(EventIntegratedHandler(event_dispatcher))
+        if handlers is None:
+            handlers = build_handlers(event_dispatcher, log_file, console_output)
+            self._made_handlers = list(handlers)
+        for handler in handlers:
+            self._logger.addHandler(handler)
+            self._own_handlers.append(handler)
 
     def detach_handlers(self) -> None:
-        """Close and remove every handler this logger installed.
+        """Remove every handler this logger installed, closing those it made.
 
         Detaching as well as closing is what makes teardown stick: a closed
         `FileHandler` that is still attached silently reopens its file on the
@@ -202,8 +237,10 @@ class EngineLogger:
         """
         for handler in self._own_handlers:
             self._logger.removeHandler(handler)
-            handler.close()
         self._own_handlers.clear()
+        for handler in self._made_handlers:
+            handler.close()
+        self._made_handlers.clear()
 
     def debug(
         self,
@@ -292,7 +329,7 @@ class EngineLogger:
         self._log(LogLevel.CRITICAL, msg, category, *args, **kwargs)
 
     def exception(self, ex: Exception, msg: str | None = None, **kwargs: Any) -> None:
-        """Log an exception with its traceback, and dispatch `OnExceptionEvent`.
+        """Log an exception with its traceback, and queue `OnExceptionEvent`.
 
         Unlike `logging.Logger.exception`, this takes the exception itself
         rather than reading the ambient one, so it works outside an `except`
@@ -315,8 +352,8 @@ class EngineLogger:
             **kwargs,
         )
 
-        if self._event_dispatcher:
-            self._event_dispatcher.dispatch(
+        if self._event_dispatcher and wants(self._event_dispatcher, OnExceptionEvent):
+            self._event_dispatcher.queue_event(
                 OnExceptionEvent(
                     exception=ex, context=kwargs, category=LogCategory.SYSTEM
                 )
@@ -357,6 +394,8 @@ class EngineLogger:
             **kwargs: `exc_info`, `stack_info` and `stacklevel` are forwarded
                 to the stdlib logger; everything else becomes `extra`.
         """
+        if not self._logger.isEnabledFor(level.value):
+            return
         log_kwargs = {key: kwargs.pop(key) for key in _LOG_CALL_KWARGS if key in kwargs}
         # Skip past this method and the level method, so the record points at
         # the code that actually logged rather than at this module.
@@ -375,12 +414,3 @@ class EngineLogger:
         }
 
         self._logger.log(level.value, message, *args, extra=safe_extra, **log_kwargs)
-
-    def _add_own_handler(self, handler: logging.Handler) -> None:
-        """Attach a handler and record it as this logger's to remove later.
-
-        Args:
-            handler: The handler to install.
-        """
-        self._logger.addHandler(handler)
-        self._own_handlers.append(handler)

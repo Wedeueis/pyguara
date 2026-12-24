@@ -57,7 +57,7 @@ def test_create_application_boots_runs_and_shuts_down_cleanly():
     assert ticks == 30
     assert app._is_running is False
     assert app._window.is_open is False
-    assert app._log_manager._loggers == {}
+    assert app._log_manager._handlers == []
 
 
 def test_create_sandbox_application_boots_runs_and_shuts_down_cleanly():
@@ -68,7 +68,7 @@ def test_create_sandbox_application_boots_runs_and_shuts_down_cleanly():
     assert ticks == 30
     assert app._is_running is False
     assert app._window.is_open is False
-    assert app._log_manager._loggers == {}
+    assert app._log_manager._handlers == []
 
 
 def test_bootstrap_requires_the_native_extension(monkeypatch):
