@@ -1104,3 +1104,107 @@ class TestFrameAndFixedWaits:
     def test_the_convenience_functions_build_the_instructions(self) -> None:
         assert isinstance(wait_for_frames(2), WaitForFrames)
         assert isinstance(wait_for_fixed_update(), WaitForFixedUpdate)
+
+
+class TestElapsedTime:
+    """A bare yield returns the seconds the next update brings."""
+
+    def test_a_bare_yield_returns_the_updates_seconds(self):
+        seen = []
+
+        def script():
+            while True:
+                seen.append((yield))
+
+        coroutine = Coroutine(script())
+        for dt in (0.1, 0.2, 0.3):
+            coroutine.update(dt)
+        assert seen == [0.2, 0.3]
+
+    def test_a_wait_returns_nothing(self):
+        seen = []
+
+        def script():
+            seen.append((yield WaitForSeconds(0.1)))
+            seen.append((yield))
+
+        coroutine = Coroutine(script())
+        for _ in range(3):
+            coroutine.update(0.2)
+        assert seen == [None, 0.2]
+
+    def test_it_reaches_a_sequence_inside_another(self):
+        moved = []
+
+        def move():
+            moved.append((yield))
+
+        def script():
+            yield from move()
+            yield move()
+
+        coroutine = Coroutine(script())
+        for dt in (0.1, 0.2, 0.3):
+            coroutine.update(dt)
+        assert moved == [0.2, 0.3]
+
+    def test_an_iterator_that_is_no_generator_still_runs(self):
+        coroutine = Coroutine(iter([None, None]))
+        assert [coroutine.update(0.1) for _ in range(3)] == [True, True, False]
+
+
+class TestFinish:
+    """Skipping to the end does the rest instead of dropping it."""
+
+    def test_everything_left_is_done_at_once(self):
+        done = []
+
+        def inner():
+            yield wait_for_frames(3)
+            done.append("inner")
+
+        def script():
+            yield wait_for_seconds(5.0)
+            done.append("waited")
+            yield inner()
+            passed = 0.0
+            while passed < 2.0:
+                passed += yield
+            done.append("moved")
+            return "result"
+
+        coroutine = Coroutine(script())
+        coroutine.update(0.1)
+        assert coroutine.finish()
+        assert done == ["waited", "inner", "moved"]
+        assert coroutine.done and coroutine.result == "result"
+
+    def test_a_condition_that_does_not_hold_is_not_passed(self):
+        door = {"open": False}
+        done = []
+
+        def script():
+            yield wait_for_seconds(5.0)
+            yield wait_until(lambda: door["open"])
+            done.append("through")
+
+        coroutine = Coroutine(script())
+        assert not coroutine.finish(max_steps=20)
+        assert not coroutine.done and done == []
+        door["open"] = True
+        assert coroutine.finish()
+        assert done == ["through"]
+
+    def test_a_finished_sequence_leaves_the_manager(self):
+        manager = CoroutineManager()
+        heard = []
+
+        def script():
+            yield wait_for_seconds(5.0)
+
+        coroutine = manager.start_coroutine(script())
+        coroutine.on_complete(heard.append)
+        assert coroutine.finish() and coroutine.finish()
+        manager.update(0.1)
+        assert heard == [coroutine]
+        assert manager.active_count == 0

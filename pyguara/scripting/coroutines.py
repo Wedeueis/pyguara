@@ -207,15 +207,21 @@ class WaitWhile(WaitInstruction):
         return not self.condition()
 
 
+_FINISH_STEP = 1e9
+"""The seconds each step of `Coroutine.finish` is told have passed."""
+
+
 class Coroutine:
     """Wrapper for a coroutine generator.
 
-    Manages the execution state of a generator-based coroutine.
+    Manages the execution state of a generator-based coroutine. A bare
+    `yield` in it returns the seconds the next update brings, so that a
+    sequence can move something as it goes: `elapsed += yield`.
     """
 
     def __init__(
         self,
-        generator: Generator[Any, None, None],
+        generator: Generator[Any, Any, Any],
         owner: Any = None,
     ):
         """Initialize coroutine.
@@ -230,6 +236,7 @@ class Coroutine:
         self._generator = generator
         self._current_instruction: WaitInstruction | None = None
         self._is_complete = False
+        self._awaits_time = False
         self._nested_coroutine: Coroutine | None = None
         self.owner = owner
         self._result: Any = None
@@ -312,7 +319,11 @@ class Coroutine:
         # Resume generator (may execute multiple times in one frame)
         while True:
             try:
-                yielded = next(self._generator)
+                if self._awaits_time:
+                    self._awaits_time = False
+                    yielded = self._generator.send(dt)
+                else:
+                    yielded = next(self._generator)
 
                 # Handle what was yielded
                 if isinstance(yielded, WaitInstruction):
@@ -336,7 +347,9 @@ class Coroutine:
                     # Nested completed immediately, continue loop
                     self._nested_coroutine = None
                 else:
-                    # None or other values: pause until next frame
+                    # None or other values: pause until next frame. An
+                    # iterator that is not a generator has no `send`.
+                    self._awaits_time = isinstance(self._generator, Generator)
                     return True
 
             except StopIteration as stop:
@@ -344,6 +357,26 @@ class Coroutine:
                 # result.
                 self._finish(stop.value)
                 return False
+
+    def finish(self, max_steps: int = 10_000) -> bool:
+        """Run the rest of the sequence now, as when a player skips a scene.
+
+        Unlike `stop`, everything it would still do is done. Waits for time
+        or frames are over at once, and a bare `yield` returns a very long
+        time. A wait for a condition is passed only if the condition holds,
+        so a sequence that needs one that does not stays where it is, still
+        running.
+
+        Args:
+            max_steps: How many updates to try before giving up.
+
+        Returns:
+            True if it finished, False if it is still waiting for something.
+        """
+        for _ in range(max_steps):
+            if not self.update(_FINISH_STEP):
+                return True
+        return self._is_complete
 
     def stop(self) -> None:
         """Stop the coroutine immediately.
@@ -419,7 +452,7 @@ class CoroutineManager:
 
     def start_coroutine(
         self,
-        generator: Generator[Any, None, None],
+        generator: Generator[Any, Any, Any],
         owner: Any = None,
     ) -> Coroutine:
         """Start a new coroutine.
