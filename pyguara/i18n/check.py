@@ -1,11 +1,11 @@
 """Hold every locale's strings against the source's.
 
-What `pyguara i18n check` runs. It reports, per locale:
+What `pyguara i18n check` runs. It reports, per locale, the source included:
 
-- a key the source has and the locale lacks (it would show English);
-- a key the locale has and the source lacks (a typo, or a removed string);
-- placeholders that differ from the source's, form by form;
-- plural forms the locale's language needs and the entry lacks;
+- a key only one of the two has;
+- placeholders that differ from the source's, form by form. A form for a
+  single number, as English `one`, may leave `{count}` out;
+- plural forms the language needs and lacks, or the source does not have;
 - a file that will not load, or names a language with no plural rules;
 
 and, as a warning, a file not yet reviewed by a native speaker.
@@ -16,7 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from pyguara.i18n.plurals import required_plural_forms
+from pyguara.i18n.plurals import names_one_number, required_plural_forms
 from pyguara.i18n.table import Entry, LocaleTable, locale_files, placeholders
 
 __all__ = ["CheckReport", "check_directory"]
@@ -66,9 +66,7 @@ def check_directory(directory: str | Path, *, source: str = "en") -> CheckReport
 
     reference = tables[source].entries
     for locale, table in sorted(tables.items()):
-        if locale == source:
-            continue
-        if not table.reviewed:
+        if not table.reviewed and locale != source:
             report.warnings.append(f"{locale}: not reviewed by a native speaker")
         for key in reference:
             if key not in table.entries:
@@ -97,7 +95,8 @@ def _compare(locale: str, key: str, source: Entry, entry: Entry) -> list[str]:
     texts = entry.items() if isinstance(entry, dict) else [("", entry)]
     for form, text in texts:
         got = placeholders(text)
-        if got != expected:
+        optional = {"count"} if form and names_one_number(locale, form) else set()
+        if got | optional != expected | optional:
             where = f"[{form!r}]" if form else ""
             errors.append(
                 f"{locale}: {key!r}{where} has placeholders "
@@ -111,6 +110,11 @@ def _compare(locale: str, key: str, source: Entry, entry: Entry) -> list[str]:
                 f"plural forms {', '.join(sorted(needed))}"
             )
     elif isinstance(entry, dict):
+        if not isinstance(source, dict) and "count" not in expected:
+            errors.append(
+                f"{locale}: {key!r} has plural forms and the source does not, "
+                "so nothing gives it a count"
+            )
         missing = needed - set(entry)
         if missing:
             errors.append(

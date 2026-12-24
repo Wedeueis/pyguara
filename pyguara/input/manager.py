@@ -627,7 +627,9 @@ class InputManager:
     def _on_gamepad_axis(self, event: GamepadAxisEvent) -> None:
         """Translate a GamepadManager axis-state change into bound Actions."""
         self._handle_axis(
-            event.axis.value, event.value, controller_id=event.controller_id
+            event.axis.value,
+            0.0 if event.consumed else event.value,
+            controller_id=event.controller_id,
         )
         if self._recorder is not None and self._recorder.is_recording:
             self._recorder.record_gamepad_axis(

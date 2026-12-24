@@ -31,5 +31,6 @@ class NavBar(BoxContainer):
 
     def render(self, renderer: UIRenderer) -> None:
         """Render the background and then children."""
+        self.background.rect = self.rect
         self.background.render(renderer)
         super().render(renderer)

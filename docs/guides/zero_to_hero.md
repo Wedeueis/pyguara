@@ -438,6 +438,21 @@ button.on_click = on_click
 panel.add_child(button)
 ```
 
+### 2. Rows, grids and scrolling lists
+A `BoxContainer`, `GridContainer` or `ScrollContainer` places its own
+children inside its `padding`. A child's `constraints` still give its size
+and margin there; its `anchor` is ignored, since the container says where it
+goes. `keep_aspect_ratio=True` keeps a picture's shape whatever sizes it.
+
+### 3. Who gets a click
+The front-most widget with a use for it: one that takes the focus, has an
+`on_click`, or keeps the pointer from the game (`blocks_pointer`, as a panel
+does). A label or a layout box lets it through to what is behind, and what is
+scrolled out of view, hidden or disabled gets nothing.
+
+A dialog goes on `UILayer.OVERLAY`. While that layer has something to focus
+it is modal: nothing below it can be hovered, clicked or typed into.
+
 > If you mutate something a layout depends on after the first frame -- a
 > label's text, an element's `visible` flag -- call
 > `ui_manager.invalidate_layout()` so the next render re-runs the pass.

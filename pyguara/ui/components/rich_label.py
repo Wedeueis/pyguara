@@ -81,9 +81,12 @@ class RichLabel(Widget):
 
     @text.setter
     def text(self, value: str) -> None:
+        if value == self._text:
+            return
         self._spans = parse_markup(value)
         self._text = value
         self._wrap_key = None
+        self.invalidate_layout()
 
     @property
     def plain_text(self) -> str:

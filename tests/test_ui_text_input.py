@@ -264,8 +264,8 @@ class TestInputManagerForwarding:
         assert len(seen) == 1
 
 
-SHIFT = frozenset({keys.L_SHIFT})
-CTRL = frozenset({keys.L_CTRL})
+SHIFT = frozenset({keys.MOD_SHIFT})
+CTRL = frozenset({keys.MOD_CTRL})
 
 
 def _field(text: str = "", cursor: int | None = None, **kwargs: object) -> TextInput:
@@ -584,7 +584,7 @@ class TestTheModifiersActuallyArrive:
         field.insert_text("abcdef")
 
         manager._on_key_event(
-            OnRawKeyEvent(key_code=keys.LEFT, is_down=True, modifiers={keys.L_SHIFT})
+            OnRawKeyEvent(key_code=keys.LEFT, is_down=True, modifiers={keys.MOD_SHIFT})
         )
 
         assert field.selected_text == "f"
@@ -748,7 +748,7 @@ class TestClickingPositionsTheCaret:
         _drawn(field)
 
         # "c" spans 20-30 px, so 24 is in its left half.
-        field.handle_event(UIEventType.MOUSE_DOWN, Vector2(PADDING + 24, 10))
+        field.handle_event(UIEventType.MOUSE_DOWN, Vector2(PADDING + 24, 10), 1)
 
         assert field.cursor == 2
 
@@ -758,7 +758,7 @@ class TestClickingPositionsTheCaret:
         field = _field("abcdef")
         _drawn(field)
 
-        field.handle_event(UIEventType.MOUSE_DOWN, Vector2(PADDING + 26, 10))
+        field.handle_event(UIEventType.MOUSE_DOWN, Vector2(PADDING + 26, 10), 1)
 
         assert field.cursor == 3
 
@@ -766,7 +766,7 @@ class TestClickingPositionsTheCaret:
         field = _field("abc")
         _drawn(field)
 
-        field.handle_event(UIEventType.MOUSE_DOWN, Vector2(190, 10))
+        field.handle_event(UIEventType.MOUSE_DOWN, Vector2(190, 10), 1)
 
         assert field.cursor == 3
 
@@ -775,7 +775,7 @@ class TestClickingPositionsTheCaret:
         _drawn(field)
         field.handle_key(keys.A, CTRL)
 
-        field.handle_event(UIEventType.MOUSE_DOWN, Vector2(10, 10))
+        field.handle_event(UIEventType.MOUSE_DOWN, Vector2(10, 10), 1)
 
         assert not field.has_selection
 
@@ -783,7 +783,7 @@ class TestClickingPositionsTheCaret:
         field = _field("abc")
         _drawn(field)
 
-        field.handle_event(UIEventType.MOUSE_DOWN, Vector2(1000, 1000))
+        field.handle_event(UIEventType.MOUSE_DOWN, Vector2(1000, 1000), 1)
 
         assert field.active is False
 
@@ -792,7 +792,7 @@ class TestClickingPositionsTheCaret:
         one to draw this field. There has not been one yet."""
         field = _field("abcdef")
 
-        field.handle_event(UIEventType.MOUSE_DOWN, Vector2(10, 10))
+        field.handle_event(UIEventType.MOUSE_DOWN, Vector2(10, 10), 1)
 
         assert field.cursor == 6
 
@@ -805,7 +805,7 @@ class TestDraggingSelects:
         field = _field("abcdef")
         _drawn(field)
 
-        field.handle_event(UIEventType.MOUSE_DOWN, Vector2(PADDING + 5, 10))
+        field.handle_event(UIEventType.MOUSE_DOWN, Vector2(PADDING + 5, 10), 1)
         field.handle_event(UIEventType.MOUSE_MOVE, Vector2(PADDING + 35, 10))
 
         assert field.selected_text == "bcd"
@@ -816,7 +816,7 @@ class TestDraggingSelects:
         field = _field("abcdef")
         _drawn(field)
 
-        field.handle_event(UIEventType.MOUSE_DOWN, Vector2(PADDING + 5, 10))
+        field.handle_event(UIEventType.MOUSE_DOWN, Vector2(PADDING + 5, 10), 1)
         field.handle_event(UIEventType.MOUSE_MOVE, Vector2(5000, 900))
 
         assert field.selected_text == "bcdef"
@@ -833,7 +833,7 @@ class TestDraggingSelects:
     def test_releasing_ends_the_drag(self) -> None:
         field = _field("abcdef")
         _drawn(field)
-        field.handle_event(UIEventType.MOUSE_DOWN, Vector2(10, 10))
+        field.handle_event(UIEventType.MOUSE_DOWN, Vector2(10, 10), 1)
         field.handle_event(UIEventType.MOUSE_UP, Vector2(10, 10))
 
         field.handle_event(UIEventType.MOUSE_MOVE, Vector2(60, 10))

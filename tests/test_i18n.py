@@ -3,17 +3,25 @@
 from __future__ import annotations
 
 import json
+from datetime import date, datetime
 from pathlib import Path
 
 import pytest
 
 from pyguara.i18n import (
+    PLURAL_FORMS,
     LocaleTable,
     MissingStringError,
     Translator,
     UnsafePlaceholderError,
+    best_locale,
+    locales,
+    placeholders,
     plural_category,
+    plurals,
+    register_plural_rule,
     required_plural_forms,
+    supported_languages,
 )
 
 # --------------------------------------------------------------------------- #
@@ -50,6 +58,12 @@ from pyguara.i18n import (
                 122: "few",
             },
         ),  # fmt: skip
+        ("pt-PT", {0: "other", 1: "one", 2: "other", 1_000_000: "many"}),
+        ("uk", {1: "one", 3: "few", 5: "many", 11: "many", 21: "one"}),
+        ("pl", {0: "many", 1: "one", 2: "few", 12: "many", 21: "many", 22: "few"}),
+        ("cs", {0: "other", 1: "one", 4: "few", 5: "other", 22: "other"}),
+        ("ro", {0: "few", 1: "one", 19: "few", 20: "other", 101: "few"}),
+        ("ar", {0: "zero", 1: "one", 2: "two", 3: "few", 11: "many", 100: "other"}),
         ("zh-Hans", {0: "other", 1: "other", 2: "other"}),
         ("ja", {1: "other", 100: "other"}),
         ("ko", {1: "other"}),
@@ -72,7 +86,7 @@ def test_a_language_without_rules_is_refused_by_name() -> None:
 
 def test_the_forms_a_translation_must_give() -> None:
     assert required_plural_forms("en") == {"one", "other"}
-    assert required_plural_forms("ru") == {"one", "few", "many", "other"}
+    assert required_plural_forms("ru") == {"one", "few", "many"}
     assert required_plural_forms("ja") == {"other"}
     # `many` in Spanish, French and Portuguese is for exact millions;
     # without it they fall back to `other`, which reads correctly.
@@ -128,6 +142,119 @@ def test_placeholders_are_filled_by_name() -> None:
 def test_count_picks_the_plural_form(count: int, text: str) -> None:
     tr = Translator(_tables(en=EN, ru=RU), locale="ru")
     assert tr("hud.salvage", count=count) == text
+
+
+def test_every_language_steam_names_has_plural_rules() -> None:
+    for tag in locales._STEAM.values():
+        assert required_plural_forms(tag) <= set(PLURAL_FORMS), tag
+
+
+@pytest.mark.parametrize("locale", supported_languages())
+def test_a_language_requires_only_forms_it_can_reach(locale: str) -> None:
+    """And reaches no other, but the optional one for exact millions."""
+    reached = {plural_category(locale, n) for n in range(1001)}
+    assert required_plural_forms(locale) == reached
+
+
+def test_a_translation_without_a_form_its_language_never_uses_loads() -> None:
+    forms = {"one": "{count} лом", "few": "{count} лома", "many": "{count} ломов"}
+    table = LocaleTable.from_mapping("ru", {"scrap": forms})
+    tr = Translator({"ru": table}, locale="ru", source="ru")
+    assert [tr("scrap", count=n) for n in (1, 2, 5)] == ["1 лом", "2 лома", "5 ломов"]
+
+    del forms["few"]
+    with pytest.raises(ValueError, match="'other' form to stand in for 'few'"):
+        LocaleTable.from_mapping("ru", {"scrap": forms})
+
+
+@pytest.fixture
+def plural_rules(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(plurals, "_RULES", dict(plurals._RULES))
+
+
+def test_a_game_can_add_a_language(plural_rules: None) -> None:
+    def welsh(n: int) -> str:
+        return {0: "zero", 1: "one", 2: "two", 3: "few", 6: "many"}.get(n, "other")
+
+    register_plural_rule("cy", welsh, PLURAL_FORMS)
+
+    assert plural_category("cy-GB", 6) == "many"
+    assert required_plural_forms("cy") == set(PLURAL_FORMS)
+    assert "cy" in supported_languages()
+
+
+@pytest.mark.parametrize("required", [(), ("one", "lots")])
+def test_a_rule_must_require_real_forms(
+    plural_rules: None, required: tuple[str, ...]
+) -> None:
+    with pytest.raises(ValueError, match="must require some of"):
+        register_plural_rule("cy", lambda n: "other", required)
+
+
+@pytest.mark.parametrize(
+    "spec",
+    ["999999999", "100", ".999999999f", "0100d", "%999999999d", "nonsense", "<<<"],
+)
+def test_a_format_that_is_not_one_or_is_too_wide_is_refused(spec: str) -> None:
+    with pytest.raises(UnsafePlaceholderError, match="format"):
+        placeholders(f"{{count:{spec}}}")
+
+
+@pytest.mark.parametrize(
+    ("spec", "value"),
+    [
+        (".0%", 0.5),
+        (",", 1234567),
+        ("*>8", "x"),
+        ("+08.2f", 1.5),
+        ("%d/%m/%Y", date(2026, 12, 24)),
+        ("%H h %M", datetime(2026, 12, 24, 9, 30)),
+    ],
+)
+def test_a_format_python_takes_is_taken(spec: str, value: object) -> None:
+    text = f"{{v:{spec}}}"
+    table = LocaleTable.from_mapping("en", {"k": text})
+    assert Translator({"en": table}, locale="en")("k", v=value) == format(value, spec)
+
+
+def test_a_listener_can_stop_listening() -> None:
+    tables = {code: LocaleTable.from_mapping(code, {}) for code in ("en", "de")}
+    tr = Translator(tables, locale="en")
+    heard: list[str] = []
+    tr.on_change(heard.append)
+    tr.locale = "de"
+    tr.off_change(heard.append)
+    tr.off_change(heard.append)
+    tr.locale = "en"
+    assert heard == ["de"]
+
+
+@pytest.mark.parametrize(
+    ("wanted", "chosen"),
+    [
+        ("Portuguese_Brazil", "pt-BR"),
+        ("Portuguese_Brazil.1252", "pt-BR"),
+        ("Portuguese_Portugal.1252", "pt-PT"),
+        ("Chinese (Simplified)_China.936", "zh-Hans"),
+        ("Chinese (Traditional)_Taiwan.950", "zh-Hant"),
+        ("Chinese_Taiwan", "zh-Hant"),
+        ("German_Germany.1252", "de"),
+        ("Korean_Korea.949", "ko"),
+        ("nb_NO.UTF-8", "no"),
+        ("C.UTF-8", "en"),
+        ("Klingon_Kronos", "en"),
+    ],
+)
+def test_a_windows_locale_name_is_matched(wanted: str, chosen: str) -> None:
+    available = ("de", "en", "ko", "no", "pt-BR", "pt-PT", "zh-Hans", "zh-Hant")
+    assert best_locale(wanted, available, source="en") == chosen
+
+
+def test_the_c_locale_names_no_language(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LC_ALL", "C.UTF-8")
+    monkeypatch.setenv("LC_MESSAGES", "")
+    monkeypatch.setenv("LANG", "pl_PL.UTF-8")
+    assert locales.system_locale() == "pl-PL"
 
 
 def test_a_plural_entry_needs_a_count() -> None:
@@ -294,7 +421,8 @@ def test_the_best_available_locale_is_chosen(wanted: str, chosen: str) -> None:
         ("schinese", "zh-Hans"),
         ("russian", "ru"),
         ("spanish", "es"),
-        ("latam", "es"),
+        ("latam", "es-419"),
+        ("portuguese", "pt-PT"),
         ("brazilian", "pt-BR"),
         ("german", "de"),
         ("japanese", "ja"),

@@ -144,6 +144,6 @@ uv run python tools/agent_view.py guara_falcao --gl --frames 40 --shot 39
 
 It is also where the pieces that are *not* colour get exercised —
 `UILayer.HUD` under `UILayer.OVERLAY`, the focus ring scoped to the topmost
-layer so Tab cannot leave an open modal, `LayoutConstraints` anchoring the
+layer so neither Tab nor the pointer can leave an open modal, `LayoutConstraints` anchoring the
 HUD to the corners, and the options panel's theme row calling `set_theme()`
 live, which re-skins the panel the switch is sitting in.

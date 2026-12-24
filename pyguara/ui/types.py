@@ -44,7 +44,10 @@ class UILayer(IntEnum):
     game while no menu is open."""
 
     OVERLAY = 300
-    """Modals: a pause menu, an options panel, a dialog."""
+    """Modals: a pause menu, an options panel, a dialog.
+
+    While this band, or one above it, shows something that takes the focus,
+    whatever is below it can be neither pointed at nor typed into."""
 
 
 class UIAnchor(Enum):
