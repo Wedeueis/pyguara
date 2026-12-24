@@ -48,6 +48,7 @@ from pyguara.prefabs.registry import ComponentRegistry
 from pyguara.resources.manager import ResourceManager
 from pyguara.resources.types import Resource, Texture
 from pyguara.systems.manager import SystemManager
+from pyguara.systems.phases import Phase
 from pyguara.tilemap.components import TilemapView
 from pyguara.tilemap.renderer import TilemapRenderer
 from pyguara.tilemap.system import TilemapSystem
@@ -56,19 +57,19 @@ from pyguara.tilemap.tilemap import Tilemap
 # Priority band reserved for engine-registered systems on a scene's
 # SystemManager (TilemapSystem=110, TweenSystem=120, SteeringSystem=150,
 # AISystem=200, AudioSourceSystem=250, AnimationSystem=300). Game/scene
-# systems should register at >=500.
+# systems should register at `Phase.LOGIC` or later.
 ENGINE_SYSTEM_PRIORITY_MIN = 100
 ENGINE_SYSTEM_PRIORITY_MAX = 399
-GAME_SYSTEM_PRIORITY_MIN = 500
+GAME_SYSTEM_PRIORITY_MIN = Phase.LOGIC
 
 # What `use_physics()` and `use_lighting()` register, after the game's own
 # systems so that this tick's decisions are in this tick's simulation, and a
 # light is where its carrier ends up. A system that reads the result of the
-# physics step goes between the last two.
-TRIGGER_SYSTEM_PRIORITY = 890
-JOINT_SYSTEM_PRIORITY = 895
-PHYSICS_SYSTEM_PRIORITY = 900
-LIGHTING_SYSTEM_PRIORITY = 950
+# physics step goes between the last two, at `Phase.POST`.
+TRIGGER_SYSTEM_PRIORITY = Phase.PHYSICS - 10
+JOINT_SYSTEM_PRIORITY = Phase.PHYSICS - 5
+PHYSICS_SYSTEM_PRIORITY = Phase.PHYSICS
+LIGHTING_SYSTEM_PRIORITY = Phase.PRESENTATION
 
 
 logger = get_logger(__name__)
@@ -319,11 +320,11 @@ class Scene:
         entities, dispatcher = self.entity_manager, self.event_dispatcher
         physics = PhysicsSystem(self.physics_engine, entities, dispatcher, gravity)
         self.system_manager.register(
-            TriggerSystem(entities, dispatcher, self.physics_engine),
+            TriggerSystem(entities, dispatcher, self.physics_engine, physics),
             priority=TRIGGER_SYSTEM_PRIORITY,
         )
         self.system_manager.register(
-            JointSystem(self.physics_engine, entities, dispatcher),
+            JointSystem(self.physics_engine, entities, dispatcher, physics),
             priority=JOINT_SYSTEM_PRIORITY,
         )
         self.system_manager.register(physics, priority=PHYSICS_SYSTEM_PRIORITY)

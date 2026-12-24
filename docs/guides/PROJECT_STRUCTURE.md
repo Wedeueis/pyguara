@@ -178,7 +178,8 @@ class GameplayScene(Scene):
 ```
 
 - The engine's own systems take priorities 100 to 399. Use **500 or above**
-  for game systems; lower numbers run earlier.
+  for game systems; lower numbers run earlier. Physics runs at 900, so a
+  system that reads its result goes at `Phase.POST` (1000).
 - **A scene has no container until the engine has resolved it**, so reach
   for `self.container` in `on_enter()` or later, never in `__init__`.
 - Game logic that must be reproducible (physics, AI decisions) belongs in
