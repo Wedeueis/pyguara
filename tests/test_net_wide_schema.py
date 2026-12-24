@@ -14,7 +14,7 @@ import pytest
 
 from pyguara.common.components import Transform
 from pyguara.common.types import Vector2
-from pyguara.ecs.component import StrictComponent
+from pyguara.ecs.component import BaseComponent
 from pyguara.ecs.entity import Entity
 from pyguara.ecs.manager import EntityManager
 from pyguara.net import (
@@ -36,14 +36,14 @@ DT = 1 / 60
 VERSIONS = Versions("test", "test")
 
 
-def _part(number: int) -> type[StrictComponent]:
+def _part(number: int) -> type[BaseComponent]:
     """A component type of its own, holding one number."""
 
-    def init(self: StrictComponent) -> None:
-        StrictComponent.__init__(self)
+    def init(self: BaseComponent) -> None:
+        BaseComponent.__init__(self)
 
     namespace = {"__annotations__": {"value": int}, "value": 0, "__post_init__": init}
-    return dataclass(slots=True)(type(f"Part{number}", (StrictComponent,), namespace))
+    return dataclass(slots=True)(type(f"Part{number}", (BaseComponent,), namespace))
 
 
 PARTS = [_part(n) for n in range(31)]

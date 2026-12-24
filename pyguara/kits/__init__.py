@@ -8,3 +8,5 @@ and shallow; prefer core events at the seams.
 
 This package imports nothing: a game imports `pyguara.kits.<name>`.
 """
+
+__all__: list[str] = []

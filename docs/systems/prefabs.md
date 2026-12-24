@@ -12,10 +12,11 @@ loaded from `.prefab` / `.prefab.json` / `.prefab.yaml` files.
    `extends` path, an optional `children` list, `tags`, and a `version`.
 2. **`ComponentRegistry`** (`pyguara.prefabs.registry`) — maps a component
    *name* to its class so `{"Transform": {...}}` can be turned into a
-   `Transform` instance. The bootstrap registers every core engine component
-   (`Transform`, `Tag`, `RigidBody`, `Collider`, the AI/animation/audio
-   components, `PrefabInstance`, …) on a process-global registry, exposed
-   through DI as `ComponentRegistry`.
+   `Transform` instance. Each application has its own, exposed through DI as
+   `ComponentRegistry`, with every core engine component registered on it. It
+   is a `child()` of the process-wide registry that `register_component` and
+   `get_component_registry()` write to: it has what that one has, now or
+   later, and adds to it without changing it.
 3. **`PrefabLoader`** / **`PrefabCache`** (`pyguara.prefabs.loader`) — read a
    file into `PrefabData`. `PrefabLoader` is also registered with the
    `ResourceManager` for the `.prefab` extension. `PrefabCache` adds a
@@ -47,17 +48,22 @@ entity = self.prefab_factory.create(goblin)
 `registry.create(name, data)` builds one component:
 
 - **Dataclass components** are filled field by field, converting by the
-  field's type. A field typed `X | None` converts as `X`.
+  field's type, as `pyguara.common.codec` does for scene files, the
+  configuration and Studio too. A field typed `X | None` converts as `X`,
+  and the items of a list, a tuple, a set or a dictionary as what it is
+  declared to hold.
   - **`Vector2`:** `{"x": ..., "y": ...}` or `[x, y]`.
   - **`Color`:** `{"r", "g", "b"}` with an optional `"a"`, `[r, g, b]` or
     `[r, g, b, a]`, or `"#rrggbb"` / `"#rrggbbaa"`.
   - **`Rect`:** `{"x", "y", "width", "height"}` or `[x, y, width, height]`.
   - **`Enum`:** a member name (case-insensitive) or a raw member value.
+  - **Another dataclass:** an object of its fields. One left out keeps its
+    default.
   - **Anything else** is taken as written, as a copy: two entities from one
     prefab share nothing but resources.
-- **Data that does not fit its type raises `ValueError`**, naming the type:
-  a vector missing `"y"`, a colour with two channels, a channel that is a
-  string. Nothing falls back to zero or keeps the raw dict.
+- **Data that does not fit its type raises `ValueError`**, naming the field
+  and the type: a vector missing `"y"`, a colour with two channels, a channel
+  that is a string. Nothing falls back to zero or keeps the raw dict.
 - **A field whose annotation names a type imported only for type
   checking** cannot be converted. Its other fields still work, and data
   that sets it raises, naming the field.
@@ -162,8 +168,8 @@ the prefab is built:
   every component of the prefab and its children, with each child's
   overrides. Run them as a game loads, to fail on a missing texture then
   rather than mid-level; the resources stay cached for the real spawn.
-- **The registry is process-wide**, so in a process that builds several
-  applications, the most recent one's resource manager serves it.
+- **Each application loads with its own `ResourceManager`**, so two in one
+  process do not serve each other's files.
 
 ## File format
 

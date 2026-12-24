@@ -132,23 +132,16 @@ class Scene:
         self.entity_manager = EntityManager()
         self.system_manager = SystemManager()
 
-        # Built in resolve_dependencies(), which needs the DI container for
-        # AudioSourceSystem's dependencies and the active IRenderer backend.
-        #
-        # **The camera this scene renders with.** Not "a camera the base
-        # class happens to provide": everything that has to turn a world
-        # position into a screen one from outside the frame reads this --
-        # Studio's viewport, its picking, and the transform gizmo. A scene
-        # that overrides `render()` and draws with a camera of its own must
-        # assign it here, or those draw in the wrong place while the frame
-        # itself looks right, which is a confusing way to find out.
-        self.camera: Camera2D | None = None
-        self.render_system: RenderSystem | None = None
+        # Built in resolve_dependencies() from the active renderer, and read
+        # through the properties below. Their names leave `_camera` and the
+        # like to the game's own scenes.
+        self._scene_camera: Camera2D | None = None
+        self._scene_render_system: RenderSystem | None = None
+        self._scene_prefab_factory: PrefabFactory | None = None
 
         # Whether `render()` skips sprites wholly outside the camera's view.
         # Off for a scene whose materials draw beyond a sprite's own box.
         self.cull_sprites = True
-        self.prefab_factory: PrefabFactory | None = None
 
         # New: Application will set this before on_enter
         self.container: DIContainer | None = None
@@ -270,6 +263,62 @@ class Scene:
                 view.tilemap = self.container.get(ResourceManager).load(
                     event.key, Tilemap
                 )
+
+    # -- What a scene draws and spawns with --------------------------------
+
+    @property
+    def camera(self) -> Camera2D:
+        """The camera this scene is drawn with.
+
+        Whatever turns a world position into a screen one from outside the
+        frame reads this, as the editor's viewport does. A scene that draws
+        with a camera of its own assigns it here.
+
+        Raises:
+            SceneNotReadyError: Before `resolve_dependencies()` has run.
+        """
+        if self._scene_camera is None:
+            raise self._not_ready("use its camera")
+        return self._scene_camera
+
+    @camera.setter
+    def camera(self, camera: Camera2D) -> None:
+        self._scene_camera = camera
+
+    @property
+    def has_camera(self) -> bool:
+        """Whether there is a camera yet; `camera` raises while there is not."""
+        return self._scene_camera is not None
+
+    @property
+    def render_system(self) -> RenderSystem:
+        """What `render()` submits the scene's sprites, maps and tables to.
+
+        Raises:
+            SceneNotReadyError: Before `resolve_dependencies()` has run.
+        """
+        if self._scene_render_system is None:
+            raise self._not_ready("draw")
+        return self._scene_render_system
+
+    @render_system.setter
+    def render_system(self, render_system: RenderSystem) -> None:
+        self._scene_render_system = render_system
+
+    @property
+    def prefab_factory(self) -> PrefabFactory:
+        """Creates this scene's entities from prefabs.
+
+        Raises:
+            SceneNotReadyError: Before `resolve_dependencies()` has run.
+        """
+        if self._scene_prefab_factory is None:
+            raise self._not_ready("create a prefab")
+        return self._scene_prefab_factory
+
+    @prefab_factory.setter
+    def prefab_factory(self, prefab_factory: PrefabFactory) -> None:
+        self._scene_prefab_factory = prefab_factory
 
     # -- What a scene switches on ------------------------------------------
 
@@ -612,12 +661,16 @@ class Scene:
             SceneNotReadyError: If the scene has no container yet.
         """
         if self.container is None:
-            raise SceneNotReadyError(
-                f"Scene {self.name!r} cannot {purpose} before "
-                "resolve_dependencies() has run -- there is no container yet. "
-                "Ask in on_enter() or later."
-            )
+            raise self._not_ready(purpose)
         return self.container.get(service_type)
+
+    def _not_ready(self, purpose: str) -> SceneNotReadyError:
+        """Return the error for asking before `resolve_dependencies()` has run."""
+        return SceneNotReadyError(
+            f"Scene {self.name!r} cannot {purpose} before "
+            "resolve_dependencies() has run -- there is no container yet. "
+            "Ask in on_enter() or later."
+        )
 
     def on_exit(self) -> None:
         """Lifecycle hook: Called when scene is removed/swapped."""
@@ -685,21 +738,17 @@ class Scene:
         Override to add manual draws, calling
         `super().render(world_renderer, ui_renderer)` first.
         """
-        assert self.render_system is not None and self.camera is not None, (
-            "Scene.render() called before resolve_dependencies() built "
-            "render_system/camera"
-        )
-
+        camera, render_system = self.camera, self.render_system
         cull = self.cull_sprites
-        view = self.camera.get_view_bounds()
+        view = camera.get_view_bounds()
         # A pixel of slack: the bounds are whole pixels, the camera is not.
         left, top = view.x - 1, view.y - 1
         right, bottom = view.x + view.width + 1, view.y + view.height + 1
 
         alpha = self.render_alpha
-        self._submit_maps(self.render_system, alpha)
-        self._submit_tables(self.render_system, alpha)
-        submit = self.render_system.submit
+        self._submit_maps(render_system, alpha)
+        self._submit_tables(render_system, alpha)
+        submit = render_system.submit
 
         for entity in self.entity_manager.get_entities_with(Sprite):
             sprite = entity.get_component(Sprite)
@@ -742,8 +791,8 @@ class Scene:
                         continue
             submit(sprite, position, turn, scale)
 
-        self.render_system.flush(self.camera)
-        self.light(self.camera)
+        render_system.flush(camera)
+        self.light(camera)
 
     def _submit_maps(self, render_system: RenderSystem, alpha: float) -> None:
         """Queue the scene's visible maps.

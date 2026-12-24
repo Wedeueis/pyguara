@@ -9,9 +9,10 @@ from pathlib import Path
 
 import pytest
 
+from pyguara.common.codec import decode
 from pyguara.common.types import Color
 from pyguara.config.manager import ConfigManager
-from pyguara.config.types import GameConfig, RenderingBackend, coerce_value
+from pyguara.config.types import GameConfig, RenderingBackend
 from pyguara.log import get_logger
 from pyguara.log.types import LogLevel
 
@@ -119,7 +120,7 @@ class TestAValueFromAFile:
     def test_a_value_is_read_as_its_declared_type(
         self, declared: object, value: object, read: object
     ) -> None:
-        assert coerce_value(declared, value) == read
+        assert decode(value, declared) == read
 
     @pytest.mark.parametrize(
         ("declared", "value"),
@@ -129,7 +130,7 @@ class TestAValueFromAFile:
         self, declared: object, value: object
     ) -> None:
         with pytest.raises(ValueError, match="expected"):
-            coerce_value(declared, value)
+            decode(value, declared)
 
 
 @dataclass

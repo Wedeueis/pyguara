@@ -248,9 +248,7 @@ class LevelBuilder:
             )
         )
         entity.add_component(RigidBody(body_type=BodyType.STATIC))
-        entity.add_component(
-            Collider(dimensions=[float(rect.width), float(rect.height)])
-        )
+        entity.add_component(Collider.box(rect.width, rect.height))
 
     def _create_moving_platform(
         self, entity_manager: EntityManager, spec: dict[str, Any]
@@ -297,7 +295,7 @@ class LevelBuilder:
 
         entity.add_component(Transform(position=Vector2(world_x, world_y)))
         entity.add_component(RigidBody(body_type=BodyType.KINEMATIC))
-        entity.add_component(Collider(dimensions=[float(TILE_SIZE), float(TILE_SIZE)]))
+        entity.add_component(Collider.box(TILE_SIZE, TILE_SIZE))
         entity.add_component(MovingSolid())
         entity.add_component(Pushable())
         entity.add_component(
@@ -315,9 +313,7 @@ class LevelBuilder:
 
         entity.add_component(Transform(position=Vector2(world_x, world_y)))
         entity.add_component(RigidBody(body_type=BodyType.STATIC))
-        entity.add_component(
-            Collider(dimensions=[TILE_SIZE, TILE_SIZE], is_sensor=True)
-        )
+        entity.add_component(Collider.box(TILE_SIZE, TILE_SIZE, is_sensor=True))
         entity.add_component(Hazard(damage=999, knockback_force=0.0))  # Instant kill
         entity.add_component(
             PlatformSprite(color=Color(200, 50, 50), size=Vector2(TILE_SIZE, TILE_SIZE))
@@ -405,7 +401,7 @@ class LevelBuilder:
         # CharacterMover, not simulated by Chipmunk. See
         # docs/physics/character-movement.md.
         player.add_component(CharacterBody())
-        player.add_component(Collider(dimensions=[24, 40]))
+        player.add_component(Collider.box(24, 40))
 
         # Platformer controller with game-feel tuning.
         # wall_check_distance is a clearance beyond the character's own

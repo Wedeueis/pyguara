@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from pyguara.common.types import Vector2
-from pyguara.ecs.component import BaseComponent, StrictComponent
+from pyguara.ecs.component import BaseComponent
 
 
 @dataclass(slots=True)
@@ -24,16 +24,6 @@ class Tag(BaseComponent):
 
     name: str = "Entity"
 
-    def __post_init__(self) -> None:
-        """Initialise the BaseComponent state the dataclass __init__ skips.
-
-        Calls the base explicitly rather than via `super()`: with
-        `slots=True` the decorator returns a *new* class, and a zero-argument
-        `super()` still resolves against the discarded original, raising
-        TypeError on every instantiation.
-        """
-        BaseComponent.__init__(self)
-
 
 @dataclass(slots=True)
 class ResourceLink(BaseComponent):
@@ -45,18 +35,8 @@ class ResourceLink(BaseComponent):
 
     resource_path: str
 
-    def __post_init__(self) -> None:
-        """Initialise the BaseComponent state the dataclass __init__ skips.
 
-        Calls the base explicitly rather than via `super()`: with
-        `slots=True` the decorator returns a *new* class, and a zero-argument
-        `super()` still resolves against the discarded original, raising
-        TypeError on every instantiation.
-        """
-        BaseComponent.__init__(self)
-
-
-class Transform(StrictComponent):
+class Transform(BaseComponent):
     """Position, rotation and scale in 2D space, with optional parenting.
 
     A transform may be parented to another, in which case its stored values
@@ -337,7 +317,7 @@ class Transform(StrictComponent):
 # `position`/`rotation`/`scale`, the cached `world_*` trio and its dirty
 # propagation, and the direction vectors. Those are reads of the
 # component's own state, they are what the other 100-odd call sites in
-# this repository use, and `StrictComponent` permits properties -- so
+# this repository use, and `BaseComponent` permits properties -- so
 # moving them would have been a migration with no rule behind it.
 #
 # These functions touch `Transform`'s private fields (`_parent`,

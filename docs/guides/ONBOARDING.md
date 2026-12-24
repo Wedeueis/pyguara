@@ -193,7 +193,7 @@ Before diving into individual systems, it's crucial to understand the three core
     box = self.entity_manager.create_entity()
     box.add_component(Transform(position=Vector2(200, 0)))
     box.add_component(RigidBody())
-    box.add_component(Collider(dimensions=[32, 32]))
+    box.add_component(Collider.box(32, 32))
     ```
 
 ---

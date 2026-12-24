@@ -40,7 +40,7 @@ def world_digest(world: EntityManager) -> dict[str, object]:
     parent links.
 
     Field values via `repr`, because the component types here are a mix of
-    dataclasses and `StrictComponent`s built from properties -- `Transform`
+    dataclasses and `BaseComponent`s built from properties -- `Transform`
     is not a dataclass, so `dataclasses.fields` would skip it entirely and
     a field write on it would be invisible to this digest. Both kinds have
     a field-sensitive `repr`.

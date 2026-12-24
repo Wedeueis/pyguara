@@ -1,16 +1,39 @@
 """ECS components for physics."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from typing import Self, TypedDict, Unpack
 
 from pyguara.common.types import Vector2
 from pyguara.ecs.component import BaseComponent
 from pyguara.physics.protocols import IPhysicsBody
-from pyguara.physics.types import BodyType, CollisionLayer, PhysicsMaterial, ShapeType
+from pyguara.physics.types import (
+    BodyType,
+    CollisionLayer,
+    PhysicsMaterial,
+    ShapeType,
+    checked_sizes,
+)
+
+
+class ColliderOptions(TypedDict, total=False):
+    """What every shape of `Collider` can be given, by keyword."""
+
+    offset: Vector2
+    material: PhysicsMaterial
+    layer: CollisionLayer
+    is_sensor: bool
+    one_way: bool
+    one_way_normal: Vector2
 
 
 @dataclass
 class Collider(BaseComponent):
     """Component defining the collision shape.
+
+    Make one with `Collider.box(32, 48)`, `circle()`, `capsule()`,
+    `polygon()` or `segment()`, which take what their shape needs and every
+    other field by keyword.
 
     Attributes:
         shape_type: Geometric shape.
@@ -38,9 +61,75 @@ class Collider(BaseComponent):
     one_way_normal: Vector2 = field(default_factory=lambda: Vector2(0, -1))
     points: list[Vector2] = field(default_factory=list)
 
-    def __post_init__(self) -> None:
-        """Initialize base component state."""
-        super().__init__()
+    @classmethod
+    def box(
+        cls, width: float, height: float, **options: Unpack[ColliderOptions]
+    ) -> Self:
+        """Make a rectangle, centred on the entity.
+
+        Raises:
+            ValueError: If a side is not a finite number above 0.
+        """
+        sides = checked_sizes(width=width, height=height)
+        return cls(shape_type=ShapeType.BOX, dimensions=sides, **options)
+
+    @classmethod
+    def circle(cls, radius: float, **options: Unpack[ColliderOptions]) -> Self:
+        """Make a circle, centred on the entity.
+
+        Raises:
+            ValueError: If the radius is not a finite number above 0.
+        """
+        return cls(
+            shape_type=ShapeType.CIRCLE,
+            dimensions=checked_sizes(radius=radius),
+            **options,
+        )
+
+    @classmethod
+    def capsule(
+        cls, width: float, height: float, **options: Unpack[ColliderOptions]
+    ) -> Self:
+        """Make a box whose shorter sides are half circles.
+
+        Args:
+            width: From side to side.
+            height: From end to end, the round parts included.
+            **options: Any other field of a collider.
+
+        Raises:
+            ValueError: If a side is not a finite number above 0.
+        """
+        sides = checked_sizes(width=width, height=height)
+        return cls(shape_type=ShapeType.CAPSULE, dimensions=sides, **options)
+
+    @classmethod
+    def polygon(
+        cls, points: Iterable[Vector2], **options: Unpack[ColliderOptions]
+    ) -> Self:
+        """Make a solid outline, convex or not, around the entity.
+
+        Raises:
+            ValueError: If there are fewer than three points.
+        """
+        outline = list(points)
+        if len(outline) < 3:
+            raise ValueError(f"a polygon needs three points, got {len(outline)}")
+        return cls(shape_type=ShapeType.POLYGON, points=outline, **options)
+
+    @classmethod
+    def segment(
+        cls, points: Iterable[Vector2], **options: Unpack[ColliderOptions]
+    ) -> Self:
+        """Make an open line with no thickness, such as terrain.
+
+        Raises:
+            ValueError: If there are fewer than two points.
+        """
+        line = list(points)
+        if len(line) < 2:
+            raise ValueError(f"a segment needs two points, got {len(line)}")
+        return cls(shape_type=ShapeType.SEGMENT, points=line, **options)
 
 
 @dataclass
@@ -55,10 +144,6 @@ class ExtraColliders(BaseComponent):
     """
 
     colliders: list[Collider] = field(default_factory=list)
-
-    def __post_init__(self) -> None:
-        """Initialize base component state."""
-        super().__init__()
 
 
 @dataclass
@@ -95,10 +180,6 @@ class RigidBody(BaseComponent):
     # What the body starts with, set before the system has made it.
     _start_velocity: Vector2 | None = field(default=None, init=False, repr=False)
     _start_spin: float = field(default=0.0, init=False, repr=False)
-
-    def __post_init__(self) -> None:
-        """Initialize base component state."""
-        super().__init__()
 
     @property
     def velocity(self) -> Vector2:
@@ -177,13 +258,19 @@ class CharacterBody(BaseComponent):
     )
     external_velocity_timer: float = field(default=0.0, init=False)
 
-    # Celeste-style sub-pixel accumulator, round-tripped through
-    # CharacterMover.move() every tick. Never read by game code.
     _remainder: Vector2 = field(default_factory=lambda: Vector2(0, 0), repr=False)
 
-    def __post_init__(self) -> None:
-        """Initialize base component state."""
-        super().__init__()
+    @property
+    def remainder(self) -> Vector2:
+        """The part of a pixel it has moved by but not been moved to yet.
+
+        Give it to `CharacterMover.move()`, and keep the one it returns.
+        """
+        return self._remainder
+
+    @remainder.setter
+    def remainder(self, remainder: Vector2) -> None:
+        self._remainder = remainder
 
 
 @dataclass
@@ -197,10 +284,6 @@ class MovingSolid(BaseComponent):
     each tick it moves, using `SolidMover`.
     """
 
-    def __post_init__(self) -> None:
-        """Initialize base component state."""
-        super().__init__()
-
 
 @dataclass
 class Pushable(BaseComponent):
@@ -211,7 +294,3 @@ class Pushable(BaseComponent):
     if the pushable can move, the character continues behind it; if the
     pushable is itself blocked, the character stops too.
     """
-
-    def __post_init__(self) -> None:
-        """Initialize base component state."""
-        super().__init__()

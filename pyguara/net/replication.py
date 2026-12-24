@@ -23,7 +23,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from pyguara.ecs.component import StrictComponent
+from pyguara.ecs.component import BaseComponent
 from pyguara.ecs.entity import Entity
 from pyguara.ecs.manager import EntityManager
 from pyguara.log import get_logger
@@ -70,7 +70,7 @@ _CLOCK_CORRECTION_PER_SECOND = 2.0
 
 
 @dataclass(slots=True)
-class Replicated(StrictComponent):
+class Replicated(BaseComponent):
     """Marks an entity for the host to replicate.
 
     Attributes:
@@ -86,10 +86,6 @@ class Replicated(StrictComponent):
     prefab: str = ""
     owner: int | None = None
     controller: int | None = None
-
-    def __post_init__(self) -> None:
-        """Initialise the StrictComponent state the dataclass __init__ skips."""
-        StrictComponent.__init__(self)
 
 
 @dataclass(slots=True)

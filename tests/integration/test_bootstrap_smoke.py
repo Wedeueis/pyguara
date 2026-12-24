@@ -82,7 +82,7 @@ def test_bootstrap_requires_the_native_extension(monkeypatch):
 
     from pyguara import native
 
-    monkeypatch.setitem(sys.modules, native._MODULE_NAME, None)
+    monkeypatch.setitem(sys.modules, native.MODULE_NAME, None)
     monkeypatch.setattr(native, "_candidate_paths", list)
     native.reset_lookup()
     try:

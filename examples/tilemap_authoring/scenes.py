@@ -98,7 +98,7 @@ class TilemapScene(Scene):
         player = self.entity_manager.create_entity("player")
         player.add_component(Transform(position=position))
         player.add_component(RigidBody(body_type=BodyType.DYNAMIC, mass=1.0))
-        player.add_component(Collider(dimensions=[PLAYER_SIZE, PLAYER_SIZE]))
+        player.add_component(Collider.box(PLAYER_SIZE, PLAYER_SIZE))
         player.add_component(Sprite(texture=texture))
         self._player = player
 

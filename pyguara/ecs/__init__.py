@@ -2,8 +2,8 @@
 
 - `Entity`: a uniquely identified container for components.
 - `Component`: the structural protocol every component satisfies.
-- `BaseComponent`: the base class; rejects logic methods when a
-  subclass is defined. `StrictComponent` is an alias for it.
+- `BaseComponent`: the base class; rejects logic methods, except those
+  marked `pure_query`.
 - `EntityManager`: registration, lifecycle and querying for one world.
 - `ChildOf`: ownership, so destruction cascades. `Transform`
   parenting is the spatial relation.
@@ -15,6 +15,7 @@ from pyguara.ecs.component import (
     BaseComponent,
     Component,
     StrictComponent,
+    pure_query,
 )
 from pyguara.ecs.entity import Entity
 from pyguara.ecs.manager import EntityManager
@@ -31,4 +32,5 @@ __all__ = [
     "EntityPool",
     "Poolable",
     "StrictComponent",
+    "pure_query",
 ]

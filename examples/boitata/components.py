@@ -41,10 +41,6 @@ class Ember(BaseComponent):
     life: float = 12.0
     phase: float = 0.0
 
-    def __post_init__(self) -> None:
-        """Initialize base component state."""
-        super().__init__()
-
 
 @dataclass
 class Toad(BaseComponent):
@@ -66,10 +62,6 @@ class Toad(BaseComponent):
     eaten: int = 0
     burns: int = 0
 
-    def __post_init__(self) -> None:
-        """Initialize base component state."""
-        super().__init__()
-
 
 @dataclass
 class Caught(BaseComponent):
@@ -80,7 +72,3 @@ class Caught(BaseComponent):
     """
 
     age: float = 0.0
-
-    def __post_init__(self) -> None:
-        """Initialize base component state."""
-        super().__init__()

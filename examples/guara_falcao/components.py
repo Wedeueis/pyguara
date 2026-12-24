@@ -29,10 +29,6 @@ class PlayerState(BaseComponent):
     facing_right: bool = True
     state_time: float = 0.0  # Time in current state
 
-    def __post_init__(self) -> None:
-        """Initialize the component."""
-        super().__init__()
-
 
 @dataclass
 class Health(BaseComponent):
@@ -41,10 +37,6 @@ class Health(BaseComponent):
     current: int = 3
     max_health: int = 3
     invincible_time: float = 0.0  # Invincibility frames
-
-    def __post_init__(self) -> None:
-        """Initialize the component."""
-        super().__init__()
 
 
 @dataclass
@@ -55,10 +47,6 @@ class Collectible(BaseComponent):
     collect_type: str = "coin"  # "coin", "health", "power"
     collected: bool = False
 
-    def __post_init__(self) -> None:
-        """Initialize the component."""
-        super().__init__()
-
 
 @dataclass
 class ZoneTrigger(BaseComponent):
@@ -68,10 +56,6 @@ class ZoneTrigger(BaseComponent):
     spawn_point: Vector2 = field(default_factory=Vector2.zero)
     triggered: bool = False
 
-    def __post_init__(self) -> None:
-        """Initialize the component."""
-        super().__init__()
-
 
 @dataclass
 class PlatformSprite(BaseComponent):
@@ -79,10 +63,6 @@ class PlatformSprite(BaseComponent):
 
     color: Color = field(default_factory=lambda: Color(80, 80, 100))
     size: Vector2 = field(default_factory=lambda: Vector2(100, 20))
-
-    def __post_init__(self) -> None:
-        """Initialize the component."""
-        super().__init__()
 
 
 @dataclass
@@ -93,10 +73,6 @@ class CharacterSprite(BaseComponent):
     size: Vector2 = field(default_factory=lambda: Vector2(32, 48))
     offset: Vector2 = field(default_factory=Vector2.zero)
 
-    def __post_init__(self) -> None:
-        """Initialize the component."""
-        super().__init__()
-
 
 @dataclass
 class CameraTarget(BaseComponent):
@@ -104,10 +80,6 @@ class CameraTarget(BaseComponent):
 
     look_ahead: float = 50.0  # Pixels to look ahead in movement direction
     vertical_offset: float = -30.0  # Offset camera up slightly
-
-    def __post_init__(self) -> None:
-        """Initialize the component."""
-        super().__init__()
 
 
 @dataclass
@@ -117,10 +89,6 @@ class Hazard(BaseComponent):
     damage: int = 1
     knockback_force: float = 200.0
 
-    def __post_init__(self) -> None:
-        """Initialize the component."""
-        super().__init__()
-
 
 @dataclass
 class Score(BaseComponent):
@@ -128,10 +96,6 @@ class Score(BaseComponent):
 
     value: int = 0
     coins_collected: int = 0
-
-    def __post_init__(self) -> None:
-        """Initialize the component."""
-        super().__init__()
 
 
 @dataclass
@@ -156,10 +120,6 @@ class PatrolMotion(BaseComponent):
     # Which end the patrol is currently headed toward: +1.0 is end, -1.0
     # is start. Internal state PatrolSystem owns.
     _direction: float = field(default=1.0, repr=False)
-
-    def __post_init__(self) -> None:
-        """Initialize the component."""
-        super().__init__()
 
 
 def set_state(state: PlayerState, new_state: PlayerAnimState) -> bool:

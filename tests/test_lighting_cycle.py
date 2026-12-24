@@ -207,8 +207,8 @@ class TestAmbientCycleSystem:
 
 class TestComponentPurity:
     def test_the_cycle_component_is_strict(self) -> None:
-        """`AmbientCycle` is a `StrictComponent`, so a logic method added
+        """`AmbientCycle` is a `BaseComponent`, so a logic method added
         to it later fails at class-definition time rather than review."""
-        from pyguara.ecs.component import StrictComponent
+        from pyguara.ecs.component import BaseComponent
 
-        assert issubclass(AmbientCycle, StrictComponent)
+        assert issubclass(AmbientCycle, BaseComponent)

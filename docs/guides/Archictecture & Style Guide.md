@@ -64,9 +64,33 @@ self._internal_cache = {}
 def first[T](items: list[T]) -> T: ...
 def get[ComponentT: Component](kind: type[ComponentT]) -> ComponentT: ...
 
-# Protocols: I prefix for interfaces (optional but recommended)
+# Protocols: an I prefix for a service the container hands out, or for a
+# part a game can replace. No prefix for a trait an object happens to have.
 class IRenderer(Protocol): ...
+class Scrollable(Protocol): ...
 ```
+
+**Protocol or base class.** What the engine *accepts* is typed as a
+Protocol, so a game's own class fits without inheriting. A base class is for
+sharing code, and offering one beside the Protocol is fine: `RenderGraph`
+takes any `IRenderPass`, and `BaseRenderPass` implements all of it but
+`execute()`. `State`, `BehaviorNode`, `Transition` and `Tool` are base
+classes with state of their own. Keep them so.
+
+**Ending things.** One verb for each kind of ending. Write each so that it
+may be called twice.
+
+| Verb | On | Means |
+| --- | --- | --- |
+| `cleanup()` | A system | Its scene is over: unsubscribe, free handles. `SystemManager` calls it |
+| `shutdown()` | A service of the application | The game is over. `Application` calls it |
+| `close()` | A window, a file, a connection, a session | Finished with. Its owner calls it |
+| `release()` | A GPU or native resource; one hold on an asset | Give it back |
+| `stop()` | Something that runs in time | Halt it. It may start again |
+| `clear()` | A container | Empty it, and go on using it |
+
+`dispose()` belongs to `DIScope`, which calls `dispose()` or `close()` on
+the services it made. Do not add it elsewhere.
 
 ### 2.3. Type Annotations
 

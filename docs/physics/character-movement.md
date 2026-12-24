@@ -201,7 +201,7 @@ drop up to `n` pixels for each pixel it walks, so it stays on the ground
 along a slope and steps onto a low kerb. `PlatformerController.step_height`
 is 2: slopes up to 63 degrees. Steeper is a wall, and 0 turns it off.
 
-Build a slope from a `Collider` with `ShapeType.POLYGON` and `points`, or a
+Build a slope from `Collider.polygon(points)`, or a
 sloped tile shape in Tiled. Horizontal speed is the same on a slope as on
 the flat.
 

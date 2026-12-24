@@ -631,8 +631,8 @@ def _setup_container(
     # Scene.resolve_dependencies() against that scene's own EntityManager.
     # There's no global EntityManager/SystemManager to bind one to here: each
     # scene owns its own world (see Scene-owned world and SystemManager).
-    component_registry = get_component_registry()
-    _register_core_components(component_registry)
+    component_registry = get_component_registry().child()
+    register_core_components(component_registry)
     container.register_instance(ComponentRegistry, component_registry)
 
     # One loader for the cache scenes resolve through and for the resource
@@ -700,9 +700,7 @@ def _setup_container(
 
     # A prefab names a texture or a sound by its path. Loading it as the
     # prefab is built makes a missing file fail there, naming the prefab,
-    # rather than as a string that fails when first drawn. The registry is
-    # process-wide, so the most recently built application's resources
-    # serve it.
+    # rather than as a string that fails when first drawn.
     for resource_type in (Texture, AudioClip, Tilemap):
         component_registry.register_type_converter(
             resource_type, _resource_converter(res_manager, resource_type)
@@ -812,7 +810,7 @@ def _resource_converter(
     return convert
 
 
-def _register_core_components(registry: ComponentRegistry) -> None:
+def register_core_components(registry: ComponentRegistry) -> None:
     """Register core engine components with the component registry.
 
     Args:

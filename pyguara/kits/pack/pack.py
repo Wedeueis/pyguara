@@ -16,7 +16,7 @@ from typing import cast
 
 from pyguara.ai.blackboard import Blackboard
 from pyguara.common.types import Vector2
-from pyguara.ecs.component import StrictComponent
+from pyguara.ecs.component import BaseComponent
 
 _KEY_COMMAND = "pack_command"
 _KEY_THREAT_POSITION = "pack_threat_position"
@@ -42,7 +42,7 @@ class PackCommand(Enum):
 
 
 @dataclass(slots=True)
-class PackMember(StrictComponent):
+class PackMember(BaseComponent):
     """Marks an entity as belonging to a pack, with its role and identity.
 
     Attributes:
@@ -54,16 +54,6 @@ class PackMember(StrictComponent):
 
     role: PackRole
     member_id: str
-
-    def __post_init__(self) -> None:
-        """Initialise the StrictComponent state the dataclass __init__ skips.
-
-        Calls the base explicitly rather than via `super()`: with
-        `slots=True` the decorator returns a *new* class, and a
-        zero-argument `super()` still resolves against the discarded
-        original, raising TypeError on every instantiation.
-        """
-        StrictComponent.__init__(self)
 
 
 def issue_command(blackboard: Blackboard, command: PackCommand) -> None:

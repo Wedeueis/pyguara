@@ -28,7 +28,7 @@ Usage:
 from dataclasses import dataclass, field
 from enum import Enum, auto
 
-from pyguara.ecs.component import StrictComponent, pure_query
+from pyguara.ecs.component import BaseComponent, pure_query
 
 
 class PlatformerState(Enum):
@@ -52,7 +52,7 @@ class PlatformerInput:
 
 
 @dataclass
-class PlatformerController(StrictComponent):
+class PlatformerController(BaseComponent):
     """Component for 2D platformer character movement.
 
     Holds the tuning and state for ground detection, jumping, coyote time,
@@ -137,10 +137,6 @@ class PlatformerController(StrictComponent):
     # This tick's movement/jump intent (written by an input-to-system caller,
     # consumed and reset by PlatformerSystem.update() every fixed tick)
     pending_input: PlatformerInput = field(default_factory=PlatformerInput, init=False)
-
-    def __post_init__(self) -> None:
-        """Initialize base component state."""
-        super().__init__()
 
     @pure_query
     def can_jump(self) -> bool:

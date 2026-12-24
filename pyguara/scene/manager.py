@@ -149,9 +149,8 @@ class SceneManager:
         self._transition_manager.set_screen_size(width, height)
         before, self._screen_size = self._screen_size, (width, height)
         for scene in self._scenes.values():
-            camera = scene.camera
-            if camera is not None and camera.viewport_size == before:
-                camera.set_viewport_size(width, height)
+            if scene.has_camera and scene.camera.viewport_size == before:
+                scene.camera.set_viewport_size(width, height)
 
     def switch_to(self, scene_name: str, transition: Transition | None = None) -> None:
         """Replace the whole scene stack with one scene.
@@ -596,7 +595,7 @@ class SceneManager:
         scene.render_alpha = alpha
         scene.system_manager.variable_update(dt)
         scene.update(dt)
-        if scene.camera is not None:
+        if scene.has_camera:
             scene.camera.update(dt, alpha)
 
     def _get_active_scenes(self) -> list[Scene]:

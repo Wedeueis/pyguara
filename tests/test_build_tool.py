@@ -9,10 +9,10 @@ from PIL import Image
 from pyguara import native
 from pyguara.cli.build import (
     _build_pyinstaller_args,
-    _find_assets_folder,
     _icon_for_host,
     _path_separator,
     build,
+    find_assets_folder,
 )
 
 
@@ -32,19 +32,19 @@ def test_find_assets_folder(tmp_path):
     project_file.touch()
 
     # Case 1: No asset directory exists
-    assert _find_assets_folder(project_file) is None
+    assert find_assets_folder(project_file) is None
 
     # Case 2: One of the candidates exists
     assets_dir = tmp_path / "assets"
     assets_dir.mkdir()
-    found = _find_assets_folder(project_file)
+    found = find_assets_folder(project_file)
     assert found == assets_dir
 
     # Cleanup and check another candidate
     assets_dir.rmdir()
     data_dir = tmp_path / "data"
     data_dir.mkdir()
-    found = _find_assets_folder(project_file)
+    found = find_assets_folder(project_file)
     assert found == data_dir
 
 
@@ -100,7 +100,7 @@ def test_build_pyinstaller_args(tmp_path):
     # And the native extension, which is the one hidden import that is
     # invisible to PyInstaller *and* silent when missing: a game frozen
     # without it runs the pure-Python stores and is only slower.
-    assert native._MODULE_NAME in args
+    assert native.MODULE_NAME in args
 
 
 class TestTheHostIcon:

@@ -18,7 +18,9 @@ below.
 
 ### Collider
 Defines the collision shape and properties.
-- **Shapes**: `BOX`, `CIRCLE`, `CAPSULE`, `POLYGON`, `SEGMENT`.
+- **Shapes**: `Collider.box(width, height)`, `circle(radius)`,
+  `capsule(width, height)`, `polygon(points)` and `segment(points)`, in world
+  pixels. Any other field goes by keyword.
 - **Properties**: Friction, Restitution (bounciness), Density.
 - **Trigger**: `is_sensor=True` makes it a non-solid trigger volume.
 
@@ -154,9 +156,7 @@ needs to enter the simulation:
 ```python
 zone = entity_manager.create_entity()
 zone.add_component(Transform(position=Vector2(400, 300)))
-zone.add_component(TriggerVolume(
-    shape_type=ShapeType.BOX, dimensions=[100, 100], tags={"player"},
-))
+zone.add_component(TriggerVolume.box(100, 100, tags={"player"}))
 # ...later, any frame:
 if zone.get_component(TriggerVolume).contains_entity(player.id):
     ...

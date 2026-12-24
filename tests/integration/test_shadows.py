@@ -128,7 +128,6 @@ def test_a_turned_and_zoomed_camera_moves_the_shadow_too(lit: _Lit) -> None:
     _lamp(scene, 80, 60)
     _box(scene, 100, 60, size=10)
     scene.use_lighting(NIGHT)
-    assert scene.camera is not None
     scene.camera.rotation = math.pi / 2
     scene.camera.zoom = 1.5
     centre = lit.shoot(scene).shape

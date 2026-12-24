@@ -38,7 +38,7 @@ class PhysicsDebugger(Tool):
         from pyguara.scene.manager import SceneManager
 
         scene = self._container.get(SceneManager).current_scene
-        if scene is None or scene.camera is None:
+        if scene is None or not scene.has_camera:
             return
         to_screen = scene.camera.world_to_screen
 

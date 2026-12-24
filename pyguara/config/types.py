@@ -2,21 +2,17 @@
 
 from __future__ import annotations
 
-import contextlib
 from collections.abc import Iterator
-from dataclasses import asdict, dataclass, field, fields, is_dataclass
+from dataclasses import dataclass, field, fields, is_dataclass
 from enum import Enum
-from types import UnionType
 from typing import (
     TYPE_CHECKING,
     Any,
     TypeVar,
-    Union,
-    get_args,
-    get_origin,
     get_type_hints,
 )
 
+from pyguara.common.codec import decode, encode
 from pyguara.common.types import Color
 from pyguara.log import get_logger
 from pyguara.log.types import LogLevel
@@ -391,15 +387,11 @@ class GameConfig:
         so the document reads the same whether a section came from the
         engine or the game, and `from_dict()` need not know which it was.
 
-        Enums are reduced to their `.value` throughout. `asdict()` leaves
-        `RenderingBackend` as a plain `Enum` instance (unlike `LogLevel`, an
-        `IntEnum` that is already JSON-safe) and `json.dump()` then rejects
-        it; doing it generically means the next enum field added anywhere,
-        including in a game's own section, does not repeat that bug.
+        Values are written as `pyguara.common.codec.encode()` gives them.
         """
-        data = asdict(self)
-        data.update(data.pop("custom", {}))
-        document: dict[str, Any] = _jsonify(data)
+        document = {name: encode(section) for name, section in self.sections()}
+        document["version"] = self.version
+        document["profiles"] = encode(self.profiles)
         return document
 
     @classmethod
@@ -479,26 +471,6 @@ def _report_unknown_sections(data: dict[str, Any], config: GameConfig) -> None:
             )
 
 
-def _jsonify(value: Any) -> Any:
-    """Reduce enums to their values, recursively, leaving everything else.
-
-    Args:
-        value: Any already-`asdict()`-ed structure.
-
-    Returns:
-        The same structure with every `Enum` replaced by `member.value`.
-    """
-    if isinstance(value, Enum):
-        return value.value
-    if isinstance(value, dict):
-        return {key: _jsonify(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_jsonify(item) for item in value]
-    if isinstance(value, tuple):
-        return [_jsonify(item) for item in value]
-    return value
-
-
 def _build_section(
     section_type: type[Any], data: dict[str, Any], section_name: str
 ) -> Any:
@@ -513,7 +485,7 @@ def _build_section(
         The constructed section.
     """
     hints = get_type_hints(section_type)
-    known = {f.name for f in fields(section_type)}
+    known = {f.name for f in fields(section_type) if f.init}
 
     kwargs: dict[str, Any] = {}
     for key, value in data.items():
@@ -524,7 +496,7 @@ def _build_section(
             )
             continue
         try:
-            kwargs[key] = coerce_value(hints[key], value)
+            kwargs[key] = decode(value, hints[key])
         except ValueError as error:
             logger.warning(
                 f"Config value for '{section_name}.{key}' ignored, and its default "
@@ -532,90 +504,3 @@ def _build_section(
             )
 
     return section_type(**kwargs)
-
-
-def coerce_value(declared: Any, value: Any) -> Any:
-    """Convert a decoded JSON value to the type a config field declares.
-
-    JSON has no enums and no dataclasses, so a document holds an enum as its
-    value or its member's name, and a `Color` as an object. An annotation
-    that is not a plain class, or a union of them, takes the value as it is.
-
-    Args:
-        declared: The field's annotation.
-        value: The decoded value, or one already of the declared type.
-
-    Returns:
-        The value as the declared type.
-
-    Raises:
-        ValueError: If it is not one.
-    """
-    if get_origin(declared) in (Union, UnionType):
-        members = get_args(declared)
-        if value is None and type(None) in members:
-            return None
-        for member in members:
-            if member is not type(None):
-                with contextlib.suppress(ValueError):
-                    return coerce_value(member, value)
-    elif not isinstance(declared, type):
-        return value
-    elif issubclass(declared, Enum):
-        return _coerce_enum(declared, value)
-    # `bool` is an int in Python, and neither is meant where the other is.
-    elif declared in (bool, int, float):
-        if isinstance(value, bool):
-            if declared is bool:
-                return value
-        elif declared is not bool and isinstance(value, (int, float)):
-            if declared is float or isinstance(value, int):
-                return value
-            if value.is_integer():
-                return int(value)
-    elif isinstance(value, declared):
-        return value
-    elif is_dataclass(declared) and isinstance(value, dict):
-        hints = get_type_hints(declared)
-        try:
-            return declared(
-                **{
-                    f.name: coerce_value(hints[f.name], value[f.name])
-                    for f in fields(declared)
-                    if f.name in value
-                }
-            )
-        except TypeError as error:
-            raise ValueError(str(error)) from error
-    raise ValueError(f"expected {type_names(declared)}, got {value!r}")
-
-
-def type_names(declared: Any) -> str:
-    """Name an annotation's types for a message, None left out."""
-    members = get_args(declared) or (declared,)
-    return " or ".join(
-        getattr(member, "__name__", str(member))
-        for member in members
-        if member is not type(None)
-    )
-
-
-def _coerce_enum(enum_type: type[Enum], value: Any) -> Enum:
-    """Resolve an enum from its value, or from its member's name in any case.
-
-    Raises:
-        ValueError: If neither matches.
-    """
-    if isinstance(value, enum_type):
-        return value
-    # The enum is asked before its members are compared, so one that refuses
-    # a retired value by name is heard.
-    with contextlib.suppress(ValueError):
-        return enum_type(value)
-    if isinstance(value, str):
-        wanted = value.strip().lower()
-        for member in enum_type:
-            if wanted in (member.name.lower(), str(member.value).lower()):
-                return member
-    valid = ", ".join(member.name for member in enum_type)
-    raise ValueError(f"{value!r} is not a {enum_type.__name__} ({valid})")

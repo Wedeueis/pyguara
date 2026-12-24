@@ -59,10 +59,6 @@ class Spark(BaseComponent):
     kind: int
     phase: float
 
-    def __post_init__(self) -> None:
-        """Initialize base component state."""
-        BaseComponent.__init__(self)
-
 
 @dataclass
 class Row:
@@ -198,7 +194,6 @@ def probe(way: str, things: int, ticks: int) -> dict[str, float]:
     frame = GpuFrame(WIDTH, HEIGHT)
     renderer = WgpuRenderer(frame)
     scene.render_system = RenderSystem(renderer)
-    assert scene.camera is not None
     scene.camera.set_viewport_size(WIDTH, HEIGHT)
     scene.camera.position = Vector2(WIDTH / 2, HEIGHT / 2)
 

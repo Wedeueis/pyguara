@@ -15,11 +15,11 @@ from enum import Enum, auto
 
 from pyguara.common.grid import Cell
 from pyguara.common.types import Vector2
-from pyguara.ecs.component import StrictComponent
+from pyguara.ecs.component import BaseComponent
 
 
 @dataclass(slots=True)
-class WebbedFeet(StrictComponent):
+class WebbedFeet(BaseComponent):
     """Marker: this entity ignores water-current velocity damping.
 
     Bush dogs carry this natively (semi-aquatic hunters); the jaguar does
@@ -27,19 +27,9 @@ class WebbedFeet(StrictComponent):
     the pack.
     """
 
-    def __post_init__(self) -> None:
-        """Initialise the StrictComponent state the dataclass __init__ skips.
-
-        Calls the base explicitly rather than via `super()`: with
-        `slots=True` the decorator returns a *new* class, and a
-        zero-argument `super()` still resolves against the discarded
-        original, raising TypeError on every instantiation.
-        """
-        StrictComponent.__init__(self)
-
 
 @dataclass(slots=True)
-class DogState(StrictComponent):
+class DogState(BaseComponent):
     """Per-dog combat and presentation state.
 
     Attributes:
@@ -73,10 +63,6 @@ class DogState(StrictComponent):
         """Whether this dog is currently out of the fight."""
         return self.downed_timer > 0.0
 
-    def __post_init__(self) -> None:
-        """Initialise the StrictComponent state the dataclass __init__ skips."""
-        StrictComponent.__init__(self)
-
 
 class JaguarPhase(Enum):
     """What the jaguar is doing right now.
@@ -95,7 +81,7 @@ class JaguarPhase(Enum):
 
 
 @dataclass(slots=True)
-class JaguarState(StrictComponent):
+class JaguarState(BaseComponent):
     """Tuning, movement, and attack state for the jaguar.
 
     `JaguarAISystem` calls `SteeringBehavior.flee()` directly rather than
@@ -141,13 +127,9 @@ class JaguarState(StrictComponent):
     facing: Vector2 = field(default_factory=lambda: Vector2(1, 0))
     hurt_flash: float = 0.0
 
-    def __post_init__(self) -> None:
-        """Initialise the StrictComponent state the dataclass __init__ skips."""
-        StrictComponent.__init__(self)
-
 
 @dataclass(slots=True)
-class CurrentZone(StrictComponent):
+class CurrentZone(BaseComponent):
     """Marks a `TriggerVolume` entity as a water-current zone.
 
     Attributes:
@@ -168,13 +150,9 @@ class CurrentZone(StrictComponent):
     damping: float = 0.55
     flow: Vector2 = field(default_factory=lambda: Vector2(0, 40))
 
-    def __post_init__(self) -> None:
-        """Initialise the StrictComponent state the dataclass __init__ skips."""
-        StrictComponent.__init__(self)
-
 
 @dataclass(slots=True)
-class PressurePlate(StrictComponent):
+class PressurePlate(BaseComponent):
     """Marks a `TriggerVolume` entity as a pack-weighted pressure plate.
 
     Attributes:
@@ -189,13 +167,9 @@ class PressurePlate(StrictComponent):
     log_entity_id: str
     opened: bool = False
 
-    def __post_init__(self) -> None:
-        """Initialise the StrictComponent state the dataclass __init__ skips."""
-        StrictComponent.__init__(self)
-
 
 @dataclass(slots=True)
-class LogGate(StrictComponent):
+class LogGate(BaseComponent):
     """The obstacle a paired `PressurePlate` removes when opened.
 
     Attributes:
@@ -204,7 +178,3 @@ class LogGate(StrictComponent):
     """
 
     cells: list[Cell] = field(default_factory=list)
-
-    def __post_init__(self) -> None:
-        """Initialise the StrictComponent state the dataclass __init__ skips."""
-        StrictComponent.__init__(self)

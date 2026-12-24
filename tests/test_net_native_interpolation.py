@@ -17,7 +17,7 @@ import pytest
 
 from pyguara.common.random import RandomStream
 from pyguara.common.types import Vector2
-from pyguara.ecs.component import StrictComponent
+from pyguara.ecs.component import BaseComponent
 from pyguara.ecs.entity import Entity
 from pyguara.ecs.manager import EntityManager
 from pyguara.net import (
@@ -34,7 +34,7 @@ from pyguara.net import (
 
 
 @dataclass(slots=True)
-class Smooth(StrictComponent):
+class Smooth(BaseComponent):
     """Every field interpolates, so the native path writes it."""
 
     position: Vector2 = field(default_factory=Vector2.zero)
@@ -43,7 +43,7 @@ class Smooth(StrictComponent):
 
 
 @dataclass(slots=True)
-class Stepped(StrictComponent):
+class Stepped(BaseComponent):
     """The same fields and an integer, so the Python path writes it."""
 
     position: Vector2 = field(default_factory=Vector2.zero)

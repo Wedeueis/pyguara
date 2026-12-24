@@ -4,7 +4,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from enum import Enum, auto
 
-from pyguara.ecs.component import StrictComponent
+from pyguara.ecs.component import BaseComponent
 from pyguara.graphics.components.sprite import Sprite
 from pyguara.log import get_logger
 from pyguara.resources.types import Texture
@@ -125,7 +125,7 @@ class AnimationClip:
         return self.mode
 
 
-class Animator(StrictComponent):
+class Animator(BaseComponent):
     """Component that manages playback of AnimationClips.
 
     It 'drives' a Sprite component. Every frame, it calculates which texture
@@ -244,7 +244,7 @@ class AnimationState:
     on_complete: Callable[[], None] | None = None
 
 
-class AnimationStateMachine(StrictComponent):
+class AnimationStateMachine(BaseComponent):
     """Hierarchical Finite State Machine for animation control.
 
     Manages states, transitions, and callbacks for complex animation behavior.

@@ -63,8 +63,9 @@ properties:
 | `self.input_manager` | `InputManager` | actions, bindings and input contexts |
 | `self.application` | `Application` | step hooks, time scale, quitting |
 
-`self.event_dispatcher` is the application's dispatcher, supplied with the
-container. Anything else, such as an effect or the physics engine, is
+`self.camera`, `self.render_system` and `self.prefab_factory` are the scene's
+own. `self.event_dispatcher` is the application's dispatcher, supplied with
+the container. Anything else, such as an effect or the physics engine, is
 `self.container.get(T)`, the escape hatch.
 
 ```python

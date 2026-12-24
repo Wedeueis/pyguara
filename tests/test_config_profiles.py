@@ -158,7 +158,7 @@ def test_a_profile_with_a_wrong_typed_value_is_refused(tmp_path, caplog):
         assert not manager.push_profile("x", {"display": {"fps_target": "fast"}})
 
     assert manager.config.display.fps_target == 60
-    assert "expected int" in caplog.text
+    assert "expected an integer" in caplog.text
 
 
 def test_a_profile_the_validator_refuses_applies_nothing(tmp_path, caplog):

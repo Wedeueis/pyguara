@@ -75,7 +75,6 @@ class TableView(BaseComponent):
             TypeError: If a field that says how to draw a row is of another
                 type than it must be.
         """
-        super().__init__()
         if not self.frames:
             raise ValueError("a TableView needs at least one frame")
         name = self.table.row_type.__name__

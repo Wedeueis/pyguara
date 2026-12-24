@@ -77,7 +77,9 @@ jobs:
           # the host's must answer for the host's udev. Every distribution
           # ships libudev.so.1 (Debian and Fedora's base images included);
           # the wheel uses the system's. Ignored on macOS and Windows.
-          args: --release --out dist ${{ runner.os == 'Linux' && '--auditwheel warn' || '' }}
+          # Every default feature but `test-hooks`, which only the test suite
+          # calls. Keep in step with `[features]` in Cargo.toml.
+          args: --release --out dist --no-default-features --features audio-output,gamepads,extension-module ${{ runner.os == 'Linux' && '--auditwheel warn' || '' }}
           sccache: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
       # A wheel that quietly shipped without the extension would install,
@@ -95,6 +97,8 @@ jobs:
               names = zipfile.ZipFile(wheel).namelist()
               compiled = [n for n in names if n.endswith(('.so', '.pyd', '.dylib'))]
               assert compiled, wheel + ' contains no compiled extension'
+              hooks = [n for n in compiled if b'_inject_payload' in zipfile.ZipFile(wheel).read(n)]
+              assert not hooks, wheel + ' was built with the test hooks'
               print(wheel, '->', compiled)
           "
 

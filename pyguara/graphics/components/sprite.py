@@ -77,7 +77,3 @@ class Sprite(BaseComponent):
 
     anchor: Vector2 = field(default_factory=lambda: Vector2(0.5, 0.5))
     additive: bool = False
-
-    def __post_init__(self) -> None:
-        """Initialize the BaseComponent portion (entity backref)."""
-        super().__init__()

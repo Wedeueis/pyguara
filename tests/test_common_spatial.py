@@ -197,3 +197,15 @@ def test_the_index_can_be_mutated_from_inside_a_loop_over_a_query(
     assert sorted(seen) == sorted(f"key-{index}" for index in range(8))
     assert grid.query_radius(Vector2(0.0, 0.0), 100.0) == []
     assert len(grid.query_radius(Vector2(100.0, 100.0), 1.0)) == 8
+
+
+def test_clear_empties_it_and_it_goes_on_working() -> None:
+    spatial: SpatialHash[str] = SpatialHash(32.0)
+    spatial.insert("a", Vector2(0, 0))
+
+    spatial.clear()
+
+    assert len(spatial) == 0
+    assert spatial.query_radius(Vector2(0, 0), 100) == []
+    spatial.insert("b", Vector2(0, 0))
+    assert spatial.query_radius(Vector2(0, 0), 100) == ["b"]

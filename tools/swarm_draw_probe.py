@@ -63,7 +63,7 @@ def probe(way: str, ants: int, frames: int) -> dict[str, float]:
 
     class _Probe(Scene):
         def on_enter(self) -> None:
-            assert self.container is not None and self.camera is not None
+            assert self.container is not None
             resources = self.container.get(ResourceManager)
             walk = tuple(
                 resources.load(f"{ASSETS}/ant_{i}.png", Texture)  # type: ignore[type-abstract]
@@ -123,7 +123,6 @@ def probe(way: str, ants: int, frames: int) -> dict[str, float]:
         def render(self, world_renderer: Any, ui_renderer: Any) -> None:
             start = time.perf_counter()
             if self.swarm is not None:
-                assert self.render_system is not None
                 self.swarm.submit(self.render_system)
             super().render(world_renderer, ui_renderer)
             totals["drawing"] += time.perf_counter() - start

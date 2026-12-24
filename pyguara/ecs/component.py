@@ -3,16 +3,16 @@
 Components are data-only containers; logic belongs in systems, or in a
 free function beside the component (`Transform`/`set_parent`,
 `Health`/`apply_damage`). `BaseComponent` raises `TypeError` when a
-subclass declares a logic method. `StrictComponent` is the same class
-under an older name.
+subclass declares a logic method.
 
 A component may declare lifecycle hooks, dunder methods, `@property`
-accessors and methods marked `@pure_query`.
+accessors, methods marked `@pure_query`, and `@classmethod` constructors.
 """
 
 from __future__ import annotations
 
 import inspect
+import warnings
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -80,7 +80,7 @@ def pure_query[F: Callable[..., Any]](method: F) -> F:
     Example:
         ```python
         @dataclass(slots=True)
-        class EntityTags(StrictComponent):
+        class EntityTags(BaseComponent):
             tags: set[str] = field(default_factory=set)
 
             @pure_query
@@ -130,6 +130,24 @@ def _is_property(cls: type, name: str) -> bool:
     return False
 
 
+def _is_constructor(cls: type, name: str) -> bool:
+    """Report whether `name` is a classmethod, as another constructor is.
+
+    It is given no component, so it hides no behaviour of one.
+
+    Args:
+        cls: The class whose MRO is searched.
+        name: The attribute name to resolve.
+
+    Returns:
+        True if the first definition of `name` in the MRO is a `classmethod`.
+    """
+    for base in cls.__mro__:
+        if name in base.__dict__:
+            return isinstance(base.__dict__[name], classmethod)
+    return False
+
+
 def _is_field_default(cls: type, name: str) -> bool:
     """Report whether a class attribute is the default of an annotated field.
 
@@ -159,7 +177,7 @@ def _get_logic_methods(cls: type, base_cls: type) -> list[str]:
     Returns:
         Sorted names of callables declared by `cls` (or by a parent other
         than `base_cls`) that are neither allowed lifecycle hooks,
-        properties, nor what a field starts as.
+        properties, constructors, nor what a field starts as.
     """
     logic_methods = []
 
@@ -171,7 +189,7 @@ def _get_logic_methods(cls: type, base_cls: type) -> list[str]:
 
         if _is_property(cls, name) or _is_pure_query(cls, name):
             continue
-        if _is_field_default(cls, name):
+        if _is_field_default(cls, name) or _is_constructor(cls, name):
             continue
 
         try:
@@ -211,24 +229,35 @@ class BaseComponent:
 
     Subclasses that declare logic methods raise `TypeError` at class
     definition time. Set `_allow_methods = True` on a subclass to opt out --
-    debt to migrate rather than a supported answer. `StrictComponent` is
-    this class under an older name; either base gives the same check.
+    debt to migrate rather than a supported answer.
 
     `__slots__` keeps per-instance overhead low. Dataclass subclasses should
-    declare `@dataclass(slots=True)`; non-dataclass subclasses should declare
-    their own `__slots__`.
-
-    Attributes:
-        entity: The owning entity, or None while detached.
+    declare `@dataclass(slots=True)`, and need nothing else; non-dataclass
+    subclasses should declare their own `__slots__`.
     """
 
-    __slots__ = ("entity",)
+    __slots__ = ("_entity",)
 
     _allow_methods: bool = False
 
     def __init__(self) -> None:
-        """Initialise the component in a detached state."""
-        self.entity: Entity | None = None
+        """Take no arguments. There is nothing to set up.
+
+        A dataclass writes its own `__init__`, which need not call this one.
+        """
+
+    @property
+    def entity(self) -> Entity | None:
+        """The owning entity, or None while detached."""
+        # Unset until it is first attached, so that creating one costs nothing.
+        try:
+            return self._entity
+        except AttributeError:
+            return None
+
+    @entity.setter
+    def entity(self, entity: Entity | None) -> None:
+        self._entity: Entity | None = entity
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         """Reject a subclass that declares logic methods.
@@ -238,7 +267,8 @@ class BaseComponent:
 
         Raises:
             TypeError: If the subclass declares a method that is not a
-                lifecycle hook, a dunder, a property or a `@pure_query`.
+                lifecycle hook, a dunder, a property, a classmethod or a
+                `@pure_query`.
         """
         super().__init_subclass__(**kwargs)
 
@@ -263,23 +293,28 @@ class BaseComponent:
         Args:
             entity: The owning entity.
         """
-        self.entity = entity
+        self._entity = entity
 
     def on_detach(self) -> None:
         """Unbind the component from its owning entity."""
-        self.entity = None
+        self._entity = None
 
 
 class StrictComponent(BaseComponent):
-    """Retained name for what `BaseComponent` now does by default.
-
-    Components have always been meant to be data-only; until this became
-    the default, the rule was a warning nothing acted on and
-    `StrictComponent` had no adopters outside tests. The name is kept so
-    components already using it keep working, and because it reads as an
-    intention at a definition -- but it adds nothing to `BaseComponent`.
-
-    Prefer `BaseComponent` for new components.
-    """
+    """`BaseComponent` under another name. Deprecated: use `BaseComponent`."""
 
     __slots__ = ()
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        """Warn that the name is going away, and check as the base does.
+
+        Args:
+            **kwargs: Class keyword arguments, forwarded to `super()`.
+        """
+        warnings.warn(
+            f"{cls.__name__} derives from StrictComponent, which is only "
+            f"another name for BaseComponent. Use BaseComponent.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        super().__init_subclass__(**kwargs)

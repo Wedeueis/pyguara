@@ -19,6 +19,10 @@ as shipped**, and `rust/src/net/core.rs` guards the specific versions. Before mo
 either, re-read their parsers and run `tests/test_net_hostile.py`. ADR 0007 lists
 each problem and its guard.
 
+`NativeNetEndpoint._inject_payload`, which those tests use to hand a guest anything
+at all, is behind the Cargo feature `test-hooks`: on in a checkout, off in the wheels.
+A new hook that only tests call goes behind it too.
+
 **Don't test a stall with `time.sleep` or a Python busy loop.** The first releases
 the GIL and the second offers it every 5 ms, so neither proves a thread is
 independent of Python. And watch round trip past the end of a stall: it only updates

@@ -65,11 +65,11 @@ def stack(populated: EntityManager) -> CommandStack:
 @pytest.fixture
 def core_registry():
     """A component registry wired as `create_application()` wires it."""
-    from pyguara.application.bootstrap import _register_core_components
+    from pyguara.application.bootstrap import register_core_components
     from pyguara.prefabs.registry import ComponentRegistry
 
     registry = ComponentRegistry()
-    _register_core_components(registry)
+    register_core_components(registry)
     return registry
 
 

@@ -3,6 +3,7 @@ from typing import Protocol, runtime_checkable
 
 import pytest
 
+from pyguara.di import ServiceLifetime
 from pyguara.di.exceptions import (
     CircularDependencyException,
     DIException,
@@ -630,9 +631,19 @@ def test_a_factory_registration_receives_injected_arguments(container) -> None:
         return Product(dep)
 
     container.register_singleton(Dep, Dep)
-    container._register_service(Product, factory=build)
+    container.register_factory(Product, build)
 
     assert container.get(Product).dep is container.get(Dep)
+    assert container.get(Product) is container.get(Product)
+
+
+def test_a_factory_may_be_called_for_every_request(container) -> None:
+    class Shot:
+        pass
+
+    container.register_factory(Shot, lambda: Shot(), ServiceLifetime.TRANSIENT)
+
+    assert container.get(Shot) is not container.get(Shot)
 
 
 def test_registering_two_providers_at_once_is_rejected(container) -> None:

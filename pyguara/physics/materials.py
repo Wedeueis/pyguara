@@ -8,17 +8,8 @@ restitution, and density values.
 Usage:
     from pyguara.physics.materials import Materials
 
-    player.add_component(Collider(
-        shape_type=ShapeType.BOX,
-        dimensions=[32, 64],
-        material=Materials.PLAYER
-    ))
-
-    ground.add_component(Collider(
-        shape_type=ShapeType.BOX,
-        dimensions=[800, 32],
-        material=Materials.GROUND
-    ))
+    player.add_component(Collider.box(32, 64, material=Materials.PLAYER))
+    ground.add_component(Collider.box(800, 32, material=Materials.GROUND))
 """
 
 from dataclasses import dataclass

@@ -545,8 +545,7 @@ class StudioAttachment:
 
         Returns:
             The camera, or None when no scene is active or it has not
-            resolved its dependencies yet -- `Scene.camera` is None until
-            then.
+            resolved its dependencies yet.
         """
         try:
             from pyguara.scene.manager import SceneManager
@@ -554,7 +553,7 @@ class StudioAttachment:
             scene = self._container.get(SceneManager).current_scene
         except Exception:  # pragma: no cover - a container with no manager
             return None
-        return None if scene is None else scene.camera
+        return scene.camera if scene is not None and scene.has_camera else None
 
     def _application(self) -> Any:
         """Return the running application, or None.

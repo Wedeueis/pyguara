@@ -16,26 +16,33 @@ Usage:
     # the trigger must move with a platform.
     checkpoint = entity_manager.create_entity()
     checkpoint.add_component(Transform(position=Vector2(400, 300)))
-    checkpoint.add_component(TriggerVolume(
-        shape_type=ShapeType.BOX,
-        dimensions=[100, 100],
-        tags={"player"}  # Only trigger for player entities
-    ))
+    # Only the player sets it off.
+    checkpoint.add_component(TriggerVolume.box(100, 100, tags={"player"}))
 
     # Check what's inside
     if checkpoint.get_component(TriggerVolume).contains_entity(player.id):
         save_checkpoint()
 """
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from typing import Self, TypedDict, Unpack
 
 from pyguara.common.types import Vector2
-from pyguara.ecs.component import StrictComponent, pure_query
-from pyguara.physics.types import ShapeType
+from pyguara.ecs.component import BaseComponent, pure_query
+from pyguara.physics.types import ShapeType, checked_sizes
+
+
+class TriggerOptions(TypedDict, total=False):
+    """What every shape of `TriggerVolume` can be given, by keyword."""
+
+    tags: set[str]
+    active: bool
+    one_shot: bool
 
 
 @dataclass
-class TriggerVolume(StrictComponent):
+class TriggerVolume(BaseComponent):
     """High-level trigger volume component that tracks entities inside it.
 
     A sensor zone that records which entities are inside it, with optional
@@ -71,9 +78,41 @@ class TriggerVolume(StrictComponent):
 
     points: list[Vector2] = field(default_factory=list)
 
-    def __post_init__(self) -> None:
-        """Initialize base component state."""
-        super().__init__()
+    @classmethod
+    def box(
+        cls, width: float, height: float, **options: Unpack[TriggerOptions]
+    ) -> Self:
+        """Make a rectangular zone, centred on the entity.
+
+        Raises:
+            ValueError: If a side is not a finite number above 0.
+        """
+        sides = checked_sizes(width=width, height=height)
+        return cls(shape_type=ShapeType.BOX, dimensions=sides, **options)
+
+    @classmethod
+    def circle(cls, radius: float, **options: Unpack[TriggerOptions]) -> Self:
+        """Make a round zone, centred on the entity.
+
+        Raises:
+            ValueError: If the radius is not a finite number above 0.
+        """
+        size = checked_sizes(radius=radius)
+        return cls(shape_type=ShapeType.CIRCLE, dimensions=size, **options)
+
+    @classmethod
+    def polygon(
+        cls, points: Iterable[Vector2], **options: Unpack[TriggerOptions]
+    ) -> Self:
+        """Make a zone with an outline of its own, around the entity.
+
+        Raises:
+            ValueError: If there are fewer than three points.
+        """
+        outline = list(points)
+        if len(outline) < 3:
+            raise ValueError(f"a polygon needs three points, got {len(outline)}")
+        return cls(shape_type=ShapeType.POLYGON, points=outline, **options)
 
     @pure_query
     def contains_entity(self, entity_id: str) -> bool:
@@ -137,7 +176,7 @@ class TriggerVolume(StrictComponent):
 
 
 @dataclass
-class EntityTags(StrictComponent):
+class EntityTags(BaseComponent):
     """Component for tagging entities with string identifiers.
 
     Tags are used by TriggerVolumes for filtering which entities can
@@ -153,10 +192,6 @@ class EntityTags(StrictComponent):
     """
 
     tags: set[str] = field(default_factory=set)
-
-    def __post_init__(self) -> None:
-        """Initialize base component state."""
-        super().__init__()
 
     @pure_query
     def has_tag(self, tag: str) -> bool:

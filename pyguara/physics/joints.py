@@ -96,10 +96,6 @@ class Joint(BaseComponent):
     # Internal handle (injected by JointSystem)
     _joint_handle: Any | None = field(default=None, repr=False)
 
-    def __post_init__(self) -> None:
-        """Initialize base component state."""
-        super().__init__()
-
 
 # Factory functions for common joint types
 
@@ -399,7 +395,7 @@ def create_rope_chain(
     """
     from pyguara.common.components import Transform
     from pyguara.physics.components import Collider, RigidBody
-    from pyguara.physics.types import BodyType, ShapeType
+    from pyguara.physics.types import BodyType
 
     segments = []
 
@@ -419,9 +415,7 @@ def create_rope_chain(
         )
 
         # Add collider (small circle)
-        segment.add_component(
-            Collider(shape_type=ShapeType.CIRCLE, dimensions=[segment_length / 4])
-        )
+        segment.add_component(Collider.circle(segment_length / 4))
 
         segments.append(segment)
 

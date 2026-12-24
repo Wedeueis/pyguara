@@ -1459,7 +1459,7 @@ class Application:
             ("decode pool stop", self._resource_manager.shutdown_decode_pool),
             ("scene cleanup", self._scene_manager.cleanup),
             ("run scope end", self._container.end_run_scope),
-            ("UI release", self._ui_manager.dispose),
+            ("UI release", self._ui_manager.shutdown),
             ("gamepad release", self._input_manager.shutdown),
             ("audio shutdown", self._audio_system.shutdown),
         ]

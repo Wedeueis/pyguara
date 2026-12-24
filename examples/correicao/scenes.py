@@ -104,7 +104,7 @@ class HordeScene(Scene):
 
     def on_enter(self) -> None:
         """Scatter the ground, place the calango and start the raid."""
-        assert self.camera is not None and self.container is not None
+        assert self.container is not None
         resources = self.container.get(ResourceManager)
         rng = self.container.get(RandomService).stream("correicao")
 
@@ -152,7 +152,7 @@ class HordeScene(Scene):
         discarded, which loads its textures: a missing one fails here,
         naming the prefab, before anything is spawned.
         """
-        assert self.prefab_factory is not None and self.container is not None
+        assert self.container is not None
         variants = load_variants(f"{PREFABS}/ground.variants.json")
         self.prefab_factory.set_prefab_resolver(
             variants.resolver(self.container.get(PrefabCache).load)
@@ -164,7 +164,6 @@ class HordeScene(Scene):
 
     def _scatter_ground(self, table: SpawnTable, rng: RandomStream) -> None:
         """Strew grass, stones and boulders over the world, most off screen."""
-        assert self.prefab_factory is not None
         points = [
             Vector2(
                 round(rng.uniform(0.0, WORLD_SIZE)), round(rng.uniform(0.0, WORLD_SIZE))
@@ -183,7 +182,6 @@ class HordeScene(Scene):
         Raises:
             RuntimeError: If the calango's prefab does not load.
         """
-        assert self.prefab_factory is not None
         position = self.player.position
         entity = self.prefab_factory.create_from_path(
             PLAYER_PREFAB,
@@ -215,7 +213,7 @@ class HordeScene(Scene):
         Args:
             dt: Seconds since the last frame.
         """
-        assert self.player_system is not None and self.camera is not None
+        assert self.player_system is not None
         held = self._held
         self.player_system.move_direction = Vector2(
             float(held["move_right"]) - float(held["move_left"]),
@@ -239,7 +237,6 @@ class HordeScene(Scene):
             world_renderer: Draws the world.
             ui_renderer: Draws the counts.
         """
-        assert self.camera is not None and self.render_system is not None
         world_renderer.clear(GROUND)
         self.swarm.submit(self.render_system)
         super().render(world_renderer, ui_renderer)

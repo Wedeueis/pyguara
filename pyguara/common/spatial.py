@@ -44,9 +44,8 @@ class SpatialHash[K]:
             RuntimeError: If the native extension cannot be imported.
         """
         self._cell_size = cell_size
-        self._native: NativeSpatialHash = require_extension(
-            "SpatialHash"
-        ).NativeSpatialHash(cell_size)
+        self._native: NativeSpatialHash
+        self.clear()
 
     @property
     def cell_size(self) -> float:
@@ -79,6 +78,12 @@ class SpatialHash[K]:
     def remove(self, key: K) -> None:
         """Remove `key`, if present. A no-op otherwise."""
         self._native.remove(key)
+
+    def clear(self) -> None:
+        """Remove every key."""
+        self._native = require_extension("SpatialHash").NativeSpatialHash(
+            self._cell_size
+        )
 
     def query_point(self, point: Vector2, mask: int = _FULL_MASK) -> list[K]:
         """Every key sharing `point`'s cell, filtered by `mask`.

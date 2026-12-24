@@ -480,8 +480,8 @@ def test_a_disposed_manager_hears_nothing(
 ) -> None:
     button = _button()
     ui.add_element(button)
-    ui.dispose()
-    ui.dispose()
+    ui.shutdown()
+    ui.shutdown()
     assert ui.elements() == []
 
     ui.add_element(button)
