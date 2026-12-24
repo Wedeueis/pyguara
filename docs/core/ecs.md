@@ -207,11 +207,23 @@ manager.flush_pending_removals()   # index cleanup, at the frame boundary
 manager callbacks detach, and it is marked dead. From that instant
 `get_entity()` returns `None` and every query skips it.
 
-What is *deferred* is the physical index cleanup. Leaving index sets untouched
-for the rest of the frame is what makes every query safe to iterate while other
-systems destroy entities mid-loop. `SceneManager` calls
+What is *deferred* is the physical index cleanup, so that a frame that destroys
+many entities settles their indexes once. `SceneManager` calls
 `flush_pending_removals()` at the frame boundary; call it yourself only if you
 drive the manager outside a scene.
+
+### Changing the world inside a query
+
+A query may be iterated while its body creates and destroys entities, and adds
+and removes components:
+
+```python
+for enemy in manager.get_entities_with(Burning):
+    enemy.remove_component(Burning)
+```
+
+An entity that starts to match meanwhile is left for the next query. One that is
+destroyed before its turn, or loses a component the query asked for, is skipped.
 
 Removal is terminal. A removed entity cannot be mutated or re-registered:
 
@@ -224,6 +236,10 @@ manager.add_entity(e)       # RuntimeError
 Use `clone()` to produce a fresh, registerable entity instead. The alternative —
 allowing resurrection — yields an entity reachable by id but invisible to every
 query after the next flush, which is far harder to debug than an exception.
+
+A clone copies a component's data. A dataclass field whose name starts with `_`
+starts at its default, since a system keeps its handles there, and a `Transform`
+stands where the original stands, without its parent and children.
 
 ### Reacting to destruction
 

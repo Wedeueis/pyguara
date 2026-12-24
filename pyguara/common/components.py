@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import Any
 
 from pyguara.common.types import Vector2
 from pyguara.ecs.component import BaseComponent, StrictComponent
@@ -121,6 +122,24 @@ class Transform(StrictComponent):
         self.interpolate = interpolate
         self.previous_position: Vector2 = self._local_position
         self.previous_rotation: float = self._local_rotation
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> Transform:
+        """Copy it as a root where it stands, without its parent and children.
+
+        Copying those would copy the hierarchy around it, up to entities that
+        cannot be copied.
+        """
+        copied = Transform(
+            self.world_position,
+            self.world_rotation,
+            self.world_scale,
+            self.interpolate,
+        )
+        if self._parent is None:
+            copied.previous_position = self.previous_position
+            copied.previous_rotation = self.previous_rotation
+        memo[id(self)] = copied
+        return copied
 
     # --- Properties ---
 
