@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.9.0] - 2026-12-22
+## [0.9.0] - 2026-12-24
 
 ### Added
 - **A native error dialog when a shipped game cannot start** (#518). A crash in a build with no console shows the player the error and where the report was written. `pyguara new` projects install the crash reporter.
@@ -41,9 +41,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Rebinding from a settings screen** (#576): `InputManager.capture_binding()`, `capturing`, `cancel_capture()` and `BindingCaptureEndedEvent` bind an action to the next key or button pressed. `KeyBindingManager.rebind(..., device_only=True)` and `unbind(action, context, device)` leave other devices' bindings alone.
 - **`pyguara atlas` reads `.meta` sidecars** (#579). A sprite's `pivot` and `nine_slice` reach its region, and a spritesheet's frames are packed as regions listed under `sequences`. `AtlasRegion.pivot`, `nine_slice` and `nine_patch`; `Atlas.sequences` and `Atlas.frames(name)`; `TextureMeta.pivot`, `nine_slice` and `SpritesheetMeta.frame_count`.
 - **`pyguara atlas --incremental` and `--watch`** (#581). The first skips a build whose files and settings match the last one; the second rebuilds on every change under `-i`.
+- **Scenes switch features on with one call** (#587): `Scene.use_physics()`, `use_lighting()` and `load()`, with `Scene.physics_engine` as the scene's own world. A scene's camera updates itself; `Camera2D.follow` takes a `Transform`, and the camera can rotate. `Scene.update` and `on_exit` are optional.
+- **Maps drawn and solid** (#587): `TilemapView` and `TileCollision`, for Tiled and LDtk maps, with tileset images, flips, animated tiles, infinite maps, tile collision shapes, opacity, offsets, parallax and live reload.
+- **Shadows** (#587): `LightOccluder`, `LightSource.shadows` and `shadow_softness`.
+- **Physics shapes and motion** (#587): `ShapeType.CAPSULE` and `POLYGON` colliders, `ExtraColliders`, `RigidBody.velocity`, `angular_velocity`, `linear_damping`, `angular_damping` and `continuous`. `CharacterMover.move(step_height=)`, `CharacterMover.slide()` and `PlatformerController.step_height`; top-down characters slide along diagonal walls. `OnVolumeEnter` and `OnVolumeExit`, and a `TriggerVolume` sees characters without a body.
+- **`Sprite.anchor` and `Sprite.additive`, and `display.smooth_shapes`** (#587).
+- **Input and windows** (#587): `InputManager.get_vector` and `get_axis`, `consumed` on raw input events, `WindowFocusEvent`, and gamepad navigation in menus. `Window.set_fullscreen`, `set_size`, `set_vsync` and `set_cursor_visible`.
+- **The player's data folders** (#587): `pyguara.run(app_name=)` puts saves, settings and logs there. `PersistenceManager.load` says whether a save is missing, damaged or from a newer version.
+- **Top-level imports from `pyguara`**, type stubs for the native extension, `examples/lantern` and a guide to moving many things (#587).
+- **Tables** (#588, ADR 0014): `pyguara.columnar.Table`, `TableView`, `near`, `promote`, `adopt` and `atlas_frames`, for thousands of simple things with rules of the game's own, beside the ECS. 10,000 take 2.6 ms a frame, against 62 ms as entities. `RowBatch` and the `RowBatchRenderer` capability draw natively placed rows. `examples/boitata`, 10,000 embers, and `tools/table_probe.py`.
+- **Atlas images as textures** (#589): `Atlas.image(name)` and `Atlas.images(sequence)` for `Sprite` and `AnimationClip`, and `AtlasTexture.anchor`, the region's pivot as a sprite anchor.
 
 ### Changed
-- **Upgrading from 0.8.0:** a few changes can make a working game raise or look different. `games/` is now `examples/` and the root `main.py` is gone. Prefab data that does not fit a field's type, a missing child prefab, a missing texture or audio file, and an entity id already in use all raise `ValueError` where they used to pass, warn or replace. A prefab's children are now destroyed with it. `Tilemap.tile_size` is read-only and raises on rectangular tiles. A `.ttf` or `.otf` loads as a `Font`, not a `BlobResource`. `load_atlas` pins the atlas, released with `unload(metadata_path)`. `pyguara atlas` packs subfolders and uses skyline packing, so a rebuilt atlas has new names for nested sprites and a new layout; `--flat` and `--packer shelf` keep the old ones. Sprites no longer clear the frame first, so a scene's clear colour shows behind them, and sprites off camera are skipped unless `Scene.cull_sprites` is off.
+- **Upgrading from 0.8.0:** a few changes can make a working game raise or look different. **Placement:** a `Sprite`'s position is its centre (set `anchor=Vector2(0, 0)` for the old corner), and rotation is in radians everywhere physics reads or writes it. **Scenes:** stop calling `update()` on a scene's own `camera`, which now starts at the middle of the window; `scene.physics_engine` is the scene's world, and `container.get(IPhysicsEngine)` is another one; a key or click the UI used no longer reaches actions. **Data:** prefab data that does not fit a field's type, an unregistered component, a missing child prefab, a missing texture or audio file, and an entity id already in use all raise `ValueError`. A prefab's children are destroyed with it. `Tilemap.tile_size` is read-only and raises on rectangular tiles. A `.ttf` or `.otf` loads as a `Font`. `load_atlas` pins the atlas, released with `unload(metadata_path)`. **Assets:** `pyguara atlas` packs subfolders and uses skyline packing, so a rebuilt atlas has new names for nested sprites and a new layout; `--flat` and `--packer shelf` keep the old ones. **Drawing:** sprites no longer clear the frame first, and sprites off camera are skipped unless `Scene.cull_sprites` is off. `games/` is now `examples/`, the root `main.py` is gone, and `pyguara.columnar`'s spike is replaced by tables.
 - **`games/` is now `examples/`** (#511). Each demo carries its own `tests/` and a `DESIGN.md`; `make run` takes `DEMO=<name>`. `tools/slice_spritesheet.py` moved into its demo, as `python -m examples.guara_falcao.slice_spritesheet` (#513).
 - **A graphics device that cannot be opened raises `NoGraphicsAdapterError`** (#518), as a missing adapter does.
 - **Atlas metadata gains `pages`, and `offset` and `page` per region** (#527). Older metadata still loads, and trimming and fitting are off unless asked for.
@@ -62,10 +72,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`BlobLoader` no longer claims `.ttf` or `.otf`** (#567). A font loads as a `Font`, whose bytes are `font.data`.
 - **`pyguara atlas` packs with a skyline by default** (#581), which needs fewer pages for mixed sprite sizes; `--packer shelf` keeps the old layout. **It takes sprites from subfolders too**, naming each by its path, such as `enemies/goblin` (#577); `--flat` keeps the one-folder scan.
 - **`SpritesheetMeta` is a `TextureMeta`** (#579), so a spritesheet sidecar's texture settings, such as `filter`, now apply when the sheet loads.
+- **`pyguara new` writes a game to walk around in**, with pictures in `assets/` (#587).
+- **Catch-up after a slow frame is capped** (#587), and `Application.dropped_fixed_steps` counts the steps dropped.
 
 ### Removed
 - **The root `main.py`** (#511). Start a demo with `python -m examples.<name>.main`, or a new project with `pyguara new`.
 - The pre-alpha process history, three retired probe tools, two superseded backlog notes and `DEPENDENCY_MAP.md` (#510, #513). All of it is kept in the tag `archive/pre-alpha-history`.
+- **Breaking: the columnar spike** (#587, #588). `ColumnarSprite`, `ColumnarTransform`, `ColumnarSpriteRenderer` and the rest of ADR 0008's world are gone; `pyguara.columnar` now holds tables.
 
 ### Fixed
 - **A scene entered a second time has its engine systems and DI scope** (#528). Going back to a scene, such as the menu from a game, used to leave it without tweens, animation, AI, audio sources and steering. `Application.begin(scene)` no longer exits and re-enters a scene that is already current, and registering a scene twice no longer wires it twice.
@@ -85,6 +98,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A native voice ends in the render where its last frame plays** (#572), a buffer earlier than before.
 - **An action no longer stays held** after its key is released under another input context, or its pad is unplugged (#573). `PlayerRouter.is_pressed` reads False for a player who left holding a button (#575).
 - **`KeyBindingManager.import_bindings` skips a binding whose `code` is not an integer**, with a warning, instead of binding one that never matches (#574).
+- **Fixes from the 0.9.0 assessment** (#587): a reused entity id no longer disappears from queries, a system registered during an update no longer runs another twice, and deep ownership chains no longer raise `RecursionError`. A finished scene is freed and its systems stop hearing events. A failed first scene closes the window and the audio. New saves carry the current schema. Hitboxes hit only in their active frames, and walking off a ledge no longer falls at top speed. `AudioSource` works without a `Transform` and honours `max_distance`. Studio's gizmo drags a child where the cursor goes. `make run` names modules that exist.
+- **A `Sprite` can show an image of an atlas**, trimmed or not (#589).
+- **A scene file naming a missing asset loads without that component**, with a warning, as documented, instead of failing to load (#589).
 
 ## [0.8.0] - 2026-11-18
 
