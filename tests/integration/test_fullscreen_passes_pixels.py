@@ -33,6 +33,12 @@ LEFT_EDGE = FullscreenShader(
     wgsl="@fragment fn fragment(in: Varying) -> @location(0) vec4<f32> "
     f"{{ return vec4<f32>(vec3<f32>(step(in.uv.x, 2.0 / {SIZE}.0) * 4.0), 1.0); }}",
 )
+ONE_COLUMN = FullscreenShader(
+    "one_column",
+    wgsl="@fragment fn fragment(in: Varying) -> @location(0) vec4<f32> "
+    f"{{ let lit = select(0.0, 1.25, floor(in.uv.x * {SIZE}.0) == 10.0); "
+    "return vec4<f32>(vec3<f32>(lit), 1.0); }",
+)
 LEFT_TO_RIGHT = FullscreenShader(
     "left_to_right",
     wgsl="@fragment fn fragment(in: Varying) -> @location(0) vec4<f32> "
@@ -57,8 +63,9 @@ class _Buffers:
         self.frame.gpu.end_frame()
         target: Any = buffer
         raw = self.frame.gpu.read_pixels(target.target)
-        dtype = "<f2" if len(raw) == SIZE * SIZE * 8 else np.uint8
-        return np.frombuffer(raw, dtype).reshape(SIZE, SIZE, 4).astype(float)
+        dtype = "<f2" if buffer.dtype == "f2" else np.uint8
+        shape = (buffer.height, buffer.width, 4)
+        return np.frombuffer(raw, dtype).reshape(shape).astype(float)
 
     def screen(self) -> np.ndarray:
         self.frame.gpu.end_frame()
@@ -142,10 +149,25 @@ def test_bloom_comes_in_without_a_step(buffers: _Buffers) -> None:
 
     bloom.apply(buffers.device, buffers.source, buffers.target)
 
-    glow = buffers.read(buffers.manager.get_or_create("_bloom_bright"))[SIZE // 2, :, 0]
-    assert glow[: SIZE // 2].max() == 0.0
-    assert 0.0 < glow[SIZE // 2] < 0.02
-    assert glow[-1] == pytest.approx((SIZE - 0.5) / SIZE, abs=0.01)
+    glow = buffers.read(buffers.manager.get_or_create("_bloom_bright"))[0, :, 0]
+    half = SIZE // 2
+    assert len(glow) == half
+    assert glow[: half // 2].max() == 0.0
+    assert 0.0 < glow[half // 2] < 0.05
+    assert glow[-1] == pytest.approx((half - 0.5) / half, abs=0.01)
+
+
+def test_a_line_a_pixel_wide_glows_as_much_as_its_light(buffers: _Buffers) -> None:
+    """Half the size, each of the four pixels in one is judged by itself."""
+    buffers.device.run(ONE_COLUMN, {}, {}, buffers.source)
+
+    _bloom(buffers, threshold=0.8, blur_passes=0).apply(
+        buffers.device, buffers.source, buffers.target
+    )
+
+    glow = buffers.read(buffers.manager.get_or_create("_bloom_bright"))[..., 0]
+    assert glow[:, 5] == pytest.approx(1.25 / 2, abs=0.01)
+    assert np.delete(glow, 5, axis=1).max() == 0.0
 
 
 def test_bloom_does_not_come_in_from_the_other_side(buffers: _Buffers) -> None:

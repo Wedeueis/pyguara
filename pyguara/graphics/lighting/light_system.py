@@ -224,7 +224,11 @@ class LightingSystem:
         return max(0.0, light.intensity * (1.0 + light.flicker_intensity * wave))
 
     def occluders_on_screen(
-        self, camera: Camera2D, viewport: Viewport, alpha: float = 1.0
+        self,
+        camera: Camera2D,
+        viewport: Viewport,
+        alpha: float = 1.0,
+        within: tuple[float, float, float, float] | None = None,
     ) -> Outlines | None:
         """What blocks light, placed as the camera shows it.
 
@@ -232,11 +236,13 @@ class LightingSystem:
             camera: The camera drawing.
             viewport: Where it draws.
             alpha: Progress through the current tick, `Scene.render_alpha`.
+            within: Leave out what is wholly outside this left, top, right
+                and bottom, in screen pixels.
 
         Returns:
-            The outlines, or None when nothing in the scene blocks light.
+            The outlines, or None when nothing there blocks light.
         """
-        return self._occluders.on_screen(camera, viewport, alpha)
+        return self._occluders.on_screen(camera, viewport, alpha, within)
 
     def collect_lights_screen_space(
         self,

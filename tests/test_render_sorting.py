@@ -210,3 +210,27 @@ def test_commands_equal_on_every_key_keep_their_submission_order():
     queue.sort()
 
     assert queue.commands == [first, second]
+
+
+def test_at_equal_depth_each_texture_is_one_batch():
+    """In the order they were first submitted, whatever their addresses."""
+    names = "dbacdbac"
+    textures = {name: FakeTexture(name) for name in sorted(names)}
+    queue = RenderQueue()
+    for place, name in enumerate(names):
+        for additive in (True, False):
+            command = RenderCommand(
+                textures[name], Vector2(place, 0), Layer.ENTITIES, 0.0
+            )
+            command.additive = additive
+            queue.push(command)
+
+    queue.sort()
+
+    found = [(c.texture, c.additive, c.world_position.x) for c in queue.commands]
+    assert found == [
+        (textures[name], additive, place)
+        for name in "dbac"
+        for additive in (False, True)
+        for place in (names.index(name), names.index(name) + 4)
+    ]

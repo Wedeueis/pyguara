@@ -1556,6 +1556,9 @@ remaining cost is dominated by turning Python lists of tuples into arrays.
 
 ### `draw_text` — milliseconds per frame, 20 strings
 
+*(On the ModernGL backend, since retired. The wgpu backend's text is in [What a
+frame keeps](#what-a-frame-keeps-milliseconds-a-frame).)*
+
 `draw_text` rasterises a string with `pygame.font` and uploads it as a GL
 texture. It used to release that texture at the end of the call, reasoning that
 "a fresh piece of text has nothing to reuse anyway" -- true of a string seen
@@ -1731,7 +1734,62 @@ light. Without a `LightOccluder` in the scene none of it runs. Median of 30,
 Following the occluders costs 0.02 ms a frame for 50 and 1.2 ms for 2,000. A
 map's solid tiles are merged into a few rectangles first, so a room is tens of
 occluders. The GPU reads the result 13 times for each pixel a shadowed light
-covers; that part was not measured.
+covers, and twice where the light has no width; that part was not measured.
+
+Working the rows out no longer holds the GIL, keeps the directions it looks in
+from one call to the next, and is shared among threads from 10,000 lights times
+occluders. Lights off the screen, and occluders none of them reaches, are left
+out first. Milliseconds, 12 cores, median of 30, 2026-12-24:
+
+| | Before | After |
+| --- | ---: | ---: |
+| 100 occluders, 10 lights | 0.19 | 0.24 |
+| 1,000 occluders, 50 lights | 3.9 | 1.5 |
+| 5,000 occluders, 100 lights | 34.4 | 6.5 |
+| Following 2,000 occluders | 2.7 | 1.5 |
+
+### What a frame keeps -- milliseconds a frame
+
+The wgpu frame made a buffer and a bind group for each material, pass, mesh and
+instanced draw, a texture for each new string, and freed them all after the
+frame. It now gathers a frame's uniforms and geometry in memory and writes each
+kind once into a buffer it keeps, and keeps the bind groups by what they bind.
+Glyphs are packed into shared textures. 1920x1080, offscreen, building the frame
+and submitting it, median of 55, on an RTX 3050 through WSLg's OpenGL driver,
+which is slow to make things. 2026-12-24.
+
+| | Before | After | Draws before | After |
+| --- | ---: | ---: | ---: | ---: |
+| 200 labels, the same every frame | 4.2 | 4.0 | 200 | 1 |
+| 200 labels, new every frame | 426 | 2.8 | 200 | 1 |
+| 200 panels with a label on each | 5.4 | 4.5 | 400 | 1 |
+| 500 sprites, a material's uniforms for each | 790 | 7.8 | 500 | 500 |
+| 500 sprites, a material set alike for each | 784 | 3.9 | 500 | 1 |
+| 50 shadowed lights | 14.7 | 4.2 | 1 | 1 |
+| Bloom, with reading the screen back | 27.4 | 8.8 | 6 | 6 |
+| Reading the screen back alone | 10.4 | 8.6 | | |
+
+A shape samples no texture, so it goes in the same draw as the text or sprite
+beside it. A fixed label costs a little more to build than when it was one
+quad, 0.6 ms for 200 instead of 0.3. Measuring 200 labels went from 3.6 to
+0.3 ms: kerning is kept for each pair of characters.
+
+Bloom's threshold and blur run at half the width and height, on a quarter of
+the pixels. The table does not say how much of its gain that is: most of the
+time before went to making buffers.
+
+### Grouping textures at equal depth -- milliseconds a frame
+
+`RenderQueue.sort` also groups by texture where the depth is equal. Sorting,
+batching, drawing and submitting, median of 15, same machine, 2026-12-24:
+
+| Sprites | Depths | Textures | Before | After | Batches before | After |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 20,000 | 200 | 8, mixed | 147.7 | 50.9 | 17,517 | 1,600 |
+| 20,000 | 200 | 1 | 28.8 | 29.1 | 1 | 1 |
+| 2,000 | 1 | 8, mixed | 13.7 | 5.3 | 1,769 | 8 |
+
+The sort alone went from 8.3 to 11.4 ms for the first row.
 
 ## Trigger volumes
 
@@ -1924,6 +1982,7 @@ explains a choice in the code.
 | What | Measured | The choice it explains |
 | --- | --- | --- |
 | `Vector2.__add__` against adding two floats | 452 ns against 69 ns (6.5x) on the pymunk-based class; 84 ns against 69 ns on the Rust one | `flock_force` and `Batcher` do their inner-loop arithmetic on floats and build a `Vector2` only at the boundary |
+| `Vector2.int_tuple` and `to_int_tuple()`, 2026-12-24 | 588 ns and 482 ns through `builtins`; 59 ns and 57 ns now | A whole number a float holds exactly is made an `int` directly; `int()` is called only for the rest |
 | Uploading a 96x96 grid's walls and weights to the native flow field | 0.18 ms, against a 1.36 ms recompute | `FlowFieldService` uploads the whole graph when its contents change, with no incremental path |
 | A circular wipe's cover at 1280x720, as a fan of 68 quads | 1.04 ms, with every seam blended twice under a translucent cover | `circular_cover_points` returns one self-touching polygon: 0.3 ms, and no seams |
 | The same cover as two scanline rectangles per row | 1,440 draw calls; 2.62 ms opaque, 5.89 ms translucent | As above |

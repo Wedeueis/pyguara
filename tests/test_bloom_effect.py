@@ -58,7 +58,10 @@ def test_the_blur_ping_pongs_between_its_two_buffers(device: RecordingDevice) ->
 def test_the_parameters_reach_the_shaders(device: RecordingDevice) -> None:
     run_bloom(device, blur_passes=1)
 
-    assert device.runs[0].uniforms == {"u_threshold": 0.7}
+    assert device.runs[0].uniforms == {
+        "u_threshold": 0.7,
+        "u_texel_size": (1 / 64, 1 / 32),
+    }
     assert device.runs[1].uniforms["u_texel_size"] == (1 / 64, 1 / 32)
     assert device.runs[-1].uniforms == {"u_intensity": 1.5}
 

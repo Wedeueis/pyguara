@@ -703,10 +703,9 @@ class WgpuDevice(GraphicsDevice):
     ) -> None:
         """Queue the quads in the native frame, then draw into `output`."""
         target = _target_of(output)
-        # A texture for this draw alone: a second scene drawn in the same frame
-        # brings its own pixels, and the queued draw keeps what it was given.
         uploaded = [
-            self._gpu.create_texture(*images[name], False) for name in shader.images
+            self._frame.scratch(found.data, found.width, found.height)
+            for found in map(images.__getitem__, shader.images)
         ]
         self._gpu.instanced(
             self._effect(shader),
@@ -717,8 +716,6 @@ class WgpuDevice(GraphicsDevice):
             _BLEND_CODE[blend],
             uploaded,
         )
-        for image in uploaded:
-            self._gpu.destroy_texture(image)
         self._gpu.set_target(target)
 
     def clear(

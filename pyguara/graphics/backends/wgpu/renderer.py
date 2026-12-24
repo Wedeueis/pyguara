@@ -176,19 +176,7 @@ class WgpuRenderer:
         font: Font | None = None,
     ) -> None:
         """Draw a text string, in screen space (see `IRenderer.draw_text`)."""
-        if not text or color.a == 0:
-            return
-        run = self._frame.text(text, size, face=font)
-        if run is None:
-            return
-        texture, width, height = run
-        self._gpu.quad(
-            texture,
-            int(position.x) + width / 2, int(position.y) + height / 2,
-            width / 2, height / 2,
-            0, 0, width, height, 0.0,
-            color.r, color.g, color.b, color.a,
-        )  # fmt: skip
+        self._frame.text(text, int(position.x), int(position.y), color, size, face=font)
 
     def draw_texture(
         self,

@@ -59,7 +59,7 @@ class PygameLightingSystem:
         pass
 
     def occluders_on_screen(
-        self, camera: Any, viewport: Any, alpha: float = 1.0
+        self, camera: Any, viewport: Any, alpha: float = 1.0, within: Any = None
     ) -> None:
         """Return nothing: with no lights there are no shadows.
 
@@ -67,6 +67,7 @@ class PygameLightingSystem:
             camera: The camera drawing (unused).
             viewport: Where it draws (unused).
             alpha: Progress through the current tick (unused).
+            within: What to leave the rest out of (unused).
         """
         return
 
@@ -240,12 +241,13 @@ class PygameFramebufferManager:
         """
         return None
 
-    def declare(self, name: str, *, dtype: str) -> None:
+    def declare(self, name: str, *, dtype: str, scale: float = 1.0) -> None:
         """Accept and ignore a format declaration (no FBO support).
 
         Args:
             name: FBO name (ignored).
             dtype: Texture data type (ignored).
+            scale: Size beside the viewport's (ignored).
         """
 
     def declared_format(self, name: str) -> None:

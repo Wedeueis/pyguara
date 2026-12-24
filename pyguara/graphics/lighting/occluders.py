@@ -49,6 +49,8 @@ class _Shape:
         self.points = np.array(
             [(p.x, p.y) for points, _ in found for p in points], dtype=np.float32
         ).reshape(-1, 2)
+        # How far its points are from the entity.
+        self.extent = float(np.hypot(*self.points.T).max()) if found else 0.0
         self.outlines = [
             (float(len(points)), float(closed), occluder.reach)
             for points, closed in found
@@ -89,7 +91,9 @@ class OccluderCollector:
         self._known: dict[str, _Shape] = {}
         self._shapes: list[_Shape] = []
         self._points: _Floats = np.zeros((0, 2), dtype=np.float32)
+        # The shape each point, and each outline, is of.
         self._owner: npt.NDArray[np.intp] = np.zeros(0, dtype=np.intp)
+        self._outline_owner: npt.NDArray[np.intp] = np.zeros(0, dtype=np.intp)
         self._outlines: _Floats = np.zeros((0, 4), dtype=np.float32)
         for kind in (LightOccluder, Collider, ExtraColliders):
             entity_manager.subscribe_component_changed(kind, self._forget)
@@ -123,14 +127,21 @@ class OccluderCollector:
         self._owner = np.repeat(
             np.arange(len(shapes)), [len(shape.points) for shape in shapes]
         )
-        rows = np.array(
+        self._outline_owner = np.repeat(
+            np.arange(len(shapes)), [len(shape.outlines) for shape in shapes]
+        )
+        # Point count, closed, reach; where each starts is worked out from the
+        # counts of those that are drawn.
+        self._outlines = np.array(
             [row for shape in shapes for row in shape.outlines], dtype=np.float32
         )
-        first = np.concatenate(([0.0], np.cumsum(rows[:-1, 0])))
-        self._outlines = np.column_stack((first, rows)).astype(np.float32)
 
     def on_screen(
-        self, camera: Camera2D, viewport: Viewport, alpha: float
+        self,
+        camera: Camera2D,
+        viewport: Viewport,
+        alpha: float,
+        within: tuple[float, float, float, float] | None = None,
     ) -> Outlines | None:
         """Place every outline as the camera shows it, or None without any.
 
@@ -138,28 +149,51 @@ class OccluderCollector:
             camera: The camera drawing.
             viewport: Where it draws.
             alpha: Progress through the current tick.
+            within: Leave out what is wholly outside this left, top, right
+                and bottom, in screen pixels.
         """
         if not self._shapes:
             return None
-        poses = np.empty((len(self._shapes), 6), dtype=np.float64)
-        for index, shape in enumerate(self._shapes):
+        poses = []
+        for shape in self._shapes:
             position, turned, scale = render_pose(shape.transform, alpha)
-            size = (scale.x, scale.y) if shape.scaled else (1.0, 1.0)
-            poses[index] = (
-                position.x, position.y, np.cos(turned), np.sin(turned), *size,
-            )  # fmt: skip
-        x, y, cos, sin, scale_x, scale_y = poses[self._owner].T
-        local_x, local_y = self._points[:, 0] * scale_x, self._points[:, 1] * scale_y
+            wide, high = (scale.x, scale.y) if shape.scaled else (1.0, 1.0)
+            poses.append((position.x, position.y, turned, wide, high, shape.extent))
+        x, y, turn, scale_x, scale_y, extent = np.array(poses, dtype=np.float64).T
         offset = camera.screen_offset(viewport)
-        screen_x = (x + local_x * cos - local_y * sin) * camera.zoom + offset.x
-        screen_y = (y + local_x * sin + local_y * cos) * camera.zoom + offset.y
+        x, y = x * camera.zoom + offset.x, y * camera.zoom + offset.y
         if camera.rotation:
             pivot = viewport.center_vec
             cos_view, sin_view = np.cos(-camera.rotation), np.sin(-camera.rotation)
-            from_x, from_y = screen_x - pivot.x, screen_y - pivot.y
-            screen_x = pivot.x + from_x * cos_view - from_y * sin_view
-            screen_y = pivot.y + from_x * sin_view + from_y * cos_view
-        outlines = self._outlines.copy()
+            from_x, from_y = x - pivot.x, y - pivot.y
+            x = pivot.x + from_x * cos_view - from_y * sin_view
+            y = pivot.y + from_x * sin_view + from_y * cos_view
+            turn = turn - camera.rotation
+
+        owner, points, rows = self._owner, self._points, self._outlines
+        if within is not None:
+            left, top, right, bottom = within
+            far = extent * np.maximum(abs(scale_x), abs(scale_y)) * camera.zoom
+            near = (
+                (x + far > left)
+                & (x - far < right)
+                & (y + far > top)
+                & (y - far < bottom)
+            )
+            if not near.any():
+                return None
+            if not near.all():
+                of_near = near[owner]
+                owner, points = owner[of_near], points[of_near]
+                rows = rows[near[self._outline_owner]]
+        cos, sin = np.cos(turn) * camera.zoom, np.sin(turn) * camera.zoom
+        local_x, local_y = points[:, 0] * scale_x[owner], points[:, 1] * scale_y[owner]
+        cos, sin = cos[owner], sin[owner]
+        placed = np.empty((len(points), 2), dtype=np.float32)
+        placed[:, 0] = x[owner] + local_x * cos - local_y * sin
+        placed[:, 1] = y[owner] + local_x * sin + local_y * cos
+        outlines = np.empty((len(rows), 4), dtype=np.float32)
+        outlines[:, 0] = np.cumsum(rows[:, 0]) - rows[:, 0]
+        outlines[:, 1:] = rows
         outlines[:, 3] *= camera.zoom
-        points = np.column_stack((screen_x, screen_y)).astype(np.float32)
-        return Outlines(points, outlines)
+        return Outlines(placed, outlines)
