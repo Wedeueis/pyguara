@@ -16,6 +16,14 @@ from pyguara.common.types import Vector2
 # GridNode is just an (x, y) tuple for efficiency
 GridNode = Cell
 
+DIAGONAL_COST = 1.414
+"""What a diagonal step costs, over the cell's weight.
+
+Just under the square root of 2, and part of what a flow field's recorded
+values are. A heuristic must not use anything larger, or it overestimates and
+the path found may not be the shortest.
+"""
+
 # Spelled through `neighbors4`/`neighbors8` so the order has one source.
 _OFFSETS_4 = tuple(_neighbors4((0, 0)))
 _OFFSETS_8 = tuple(_neighbors8((0, 0)))
@@ -76,14 +84,14 @@ class GridGraph:
             yield (nx, ny)
 
     def cost(self, from_node: GridNode, to_node: GridNode) -> float:
-        """Calculate movement cost, 1.0 orthogonal, 1.414 diagonal."""
+        """Calculate movement cost, 1.0 orthogonal, `DIAGONAL_COST` diagonal."""
         base_cost = self.weights.get(to_node, 1.0)
 
         # Heuristic check for diagonal movement
         dx = abs(from_node[0] - to_node[0])
         dy = abs(from_node[1] - to_node[1])
 
-        multiplier = 1.414 if (dx + dy) == 2 else 1.0
+        multiplier = DIAGONAL_COST if (dx + dy) == 2 else 1.0
         return base_cost * multiplier
 
 
@@ -99,8 +107,9 @@ class EuclideanDistance:
     """Euclidean distance heuristic (better for 8-way/any angle)."""
 
     def estimate(self, current: GridNode, goal: GridNode) -> float:
-        """Estimate the Euclidean distance."""
-        return math.hypot(goal[0] - current[0], goal[1] - current[1])
+        """Estimate the Euclidean distance, in what steps cost."""
+        straight = math.hypot(goal[0] - current[0], goal[1] - current[1])
+        return straight * (DIAGONAL_COST / math.sqrt(2))
 
 
 class DiagonalDistance:
@@ -112,19 +121,20 @@ class DiagonalDistance:
 
 
 class OctileDistance:
-    """Octile distance heuristic (diagonal distance with sqrt(2) cost)."""
+    """Octile distance heuristic: the exact cost over open, unweighted ground."""
 
     def estimate(self, current: GridNode, goal: GridNode) -> float:
         """Estimate the octile distance."""
         dx = abs(current[0] - goal[0])
         dy = abs(current[1] - goal[1])
-        return (dx + dy) + (math.sqrt(2) - 2) * min(dx, dy)
+        return (dx + dy) + (DIAGONAL_COST - 2) * min(dx, dy)
 
 
 def smooth_path(path: list[GridNode], graph: GridGraph) -> list[GridNode]:
     """Smooth a grid path by removing unnecessary waypoints.
 
-    Uses line-of-sight checks to skip intermediate points.
+    A waypoint goes when the straight line past it is clear. Like a diagonal
+    step in `GridGraph`, the line may not cut a solid corner.
 
     Args:
         path: Original path.
@@ -158,7 +168,8 @@ def smooth_path(path: list[GridNode], graph: GridGraph) -> list[GridNode]:
 def _has_line_of_sight(start: GridNode, end: GridNode, graph: GridGraph) -> bool:
     """Check if there's a clear line of sight between two grid nodes.
 
-    Uses Bresenham's line algorithm.
+    Follows Bresenham's line. Where it steps diagonally both cells beside the
+    step must be passable too, which covers every cell the segment touches.
 
     Args:
         start: Starting node.
@@ -168,7 +179,16 @@ def _has_line_of_sight(start: GridNode, end: GridNode, graph: GridGraph) -> bool
     Returns:
         True if line of sight is clear.
     """
-    return all(graph.is_passable(cell) for cell in _line(start, end))
+    previous = start
+    for cell in _line(start, end):
+        if not (
+            graph.is_passable(cell)
+            and graph.is_passable((cell[0], previous[1]))
+            and graph.is_passable((previous[0], cell[1]))
+        ):
+            return False
+        previous = cell
+    return True
 
 
 def path_to_world_coords(

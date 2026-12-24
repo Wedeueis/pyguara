@@ -254,8 +254,8 @@ Before diving into individual systems, it's crucial to understand the three core
         groups and crowds, see `docs/guides/moving-many.md`.
     *   **Pathfinding:** A generic A* solver (`AStarPathfinder`) over any
         `Graph`, a concrete `GridGraph` with heuristics and path smoothing, and
-        a polygon `NavMesh` (`NavMeshPathfinder` returns polygon-center
-        waypoints; funnel string-pulling is not yet implemented).
+        a polygon `NavMesh` (`NavMeshPathfinder` returns the shortest path
+        inside the polygons it chose).
 *   **How to Use (Behavior Tree):**
     1.  Define simple functions that will act as your leaf nodes.
     2.  Compose these functions into a tree using `SequenceNode`, `SelectorNode`, etc.

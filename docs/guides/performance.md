@@ -1904,6 +1904,8 @@ explains a choice in the code.
 | The native mixer rendering 735 frames (one 60 Hz frame) of 32 looping voices and a music track, before and after layers and ducking, 2026-11-25 | 127 us before; 150 us with a scratch buffer and a level ramp on every frame of every voice; 135-137 us as shipped | With nothing ducking, music mixes straight into the output, and a steady layer level is folded into the voice's gains once per render. A ramp runs per frame only while it is moving |
 | The same 32 voices with no music, the mixer behind one lock before and split into two halves after, 2026-12-24 | 138.9 us before, 106.7 us after | The seam of a loop is worked out once a wrap, not once a frame |
 | Moving 32 playing sounds (`set_sound_mix` each) while the mixer runs on its own clock, 2026-12-24 | median 49 us before and 51 us after; 1 in 1000 above 186 us before, 118 us after | The game no longer waits for a block to finish mixing, nor the mixer for the game |
+| `CoroutineManager.update` with 100, 1,000 and 5,000 sequences waiting, 2026-12-24 | 0.14, 9.7 and 236 ms before; 0.05, 0.46 and 2.4 ms after | Sequences are held in a dict and flagged when stopped, so none is searched for in a list |
+| `FlowFieldService.recompute` at 96x96 and 256x256, before and after the field counted the step to a neighbour and not only its cost, 2026-12-24 | 1.49 and 11.1 ms before, 1.65 and 12.0 ms after | The path a crowd follows is the one the cost map priced |
 
 ## What the test suite guarantees
 

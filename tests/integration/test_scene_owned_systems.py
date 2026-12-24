@@ -30,6 +30,7 @@ from pyguara.events.dispatcher import EventDispatcher
 from pyguara.events.protocols import Event
 from pyguara.graphics.components.sprite import Sprite
 from pyguara.graphics.protocols import TextureFactory
+from pyguara.random.service import RandomService
 from pyguara.scene.base import Scene
 from pyguara.scene.manager import SceneManager
 
@@ -76,28 +77,26 @@ def test_engine_systems_see_the_scenes_own_entities():
 
     steering_system = scene.system_manager.get_system(SteeringSystem)
     assert steering_system is not None
-    assert entity.id not in steering_system._wander_targets
+    assert entity.get_component(SteeringAgent).wander_target is None
 
     scene.system_manager.update(1 / 60)
 
-    assert entity.id in steering_system._wander_targets
+    assert entity.get_component(SteeringAgent).wander_target is not None
 
 
-def test_cleanup_empties_steering_system_wander_targets():
-    """SystemManager.cleanup() (run on scene exit) clears per-entity wander
-    state -- it dies with the scene, not pruned entity-by-entity."""
-    app = create_headless_application()
-    scene = _boot(app)
-    _add_wander_entity(scene)
+def test_agents_wander_by_the_games_own_seed():
+    """So a recording played back wanders as it did."""
+    ends = []
+    for _ in range(2):
+        app = create_headless_application()
+        app._container.get(RandomService).reseed(7)
+        scene = _boot(app)
+        entity = _add_wander_entity(scene)
+        for _ in range(30):
+            scene.system_manager.update(1 / 60)
+        ends.append(entity.get_component(Transform).position)
 
-    steering_system = scene.system_manager.get_system(SteeringSystem)
-    assert steering_system is not None
-    scene.system_manager.update(1 / 60)
-    assert len(steering_system._wander_targets) == 1
-
-    scene.system_manager.cleanup()
-
-    assert steering_system._wander_targets == {}
+    assert ends[0] == ends[1]
 
 
 def test_pause_disables_system_ticking_via_set_enabled():
@@ -119,13 +118,13 @@ def test_pause_disables_system_ticking_via_set_enabled():
     bottom.system_manager.update(1 / 60)
     steering_system = bottom.system_manager.get_system(SteeringSystem)
     assert steering_system is not None
-    assert entity.id not in steering_system._wander_targets
+    assert entity.get_component(SteeringAgent).wander_target is None
 
     app._scene_manager.pop_scene()
     assert bottom.system_manager.enabled is True
 
     bottom.system_manager.update(1 / 60)
-    assert entity.id in steering_system._wander_targets
+    assert entity.get_component(SteeringAgent).wander_target is not None
 
 
 @pytest.mark.parametrize(

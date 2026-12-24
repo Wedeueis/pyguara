@@ -10,25 +10,21 @@ of callbacks. The model is close to Unity's coroutines.
 The bootstrap registers a single `CoroutineManager` as a DI singleton, and
 `Application` ticks it once per frame from `_update()` — the **variable-rate**
 step, alongside UI and tweens, so sequences look smooth rather than being
-frame-reproducible. Reach it from a scene through the container:
+frame-reproducible. A scene starts one of its own:
 
 ```python
-from pyguara.scripting import CoroutineManager
-
 class MyScene(Scene):
     def on_enter(self) -> None:
-        self._coroutines = self.container.get(CoroutineManager)
-        self._coroutines.start_coroutine(self.intro())
+        self.start_coroutine(self.intro())
 
     def intro(self):
         yield from ...  # see below
 ```
 
-Because the manager is app-wide, coroutines are **not** stopped when a scene
-exits. A sequence that outlives its scene keeps ticking against entities that
-may no longer exist — keep the `Coroutine` handles a scene starts and
-`stop_coroutine()` them in `on_exit()`, or call `stop_all()` if the manager is
-effectively scene-private.
+A sequence started with `Scene.start_coroutine()` is stopped when its scene
+exits. The manager itself is app-wide, so one started on it directly keeps
+ticking, against entities that may no longer exist: use it for what outlives a
+scene, and keep the handle for `stop_coroutine()`.
 
 ## Wait instructions
 
@@ -37,13 +33,24 @@ A coroutine controls its own timing by yielding a `WaitInstruction`:
 | Yield | Resumes when |
 | --- | --- |
 | `WaitForSeconds(seconds)` | that much game time has elapsed |
+| `WaitForFrames(count)` | that many updates have run |
+| `WaitForFixedUpdate()` | a fixed step has run after this moment, for lining up with physics |
 | `WaitUntil(predicate)` | `predicate()` first returns truthy |
 | `WaitWhile(predicate)` | `predicate()` first returns falsy |
 | `None` (a bare `yield`) | next frame |
 | another `Coroutine`, or a generator | that sub-sequence has finished |
 
-Convenience factories `wait_for_seconds()`, `wait_until()` and `wait_while()`
-return the matching instruction.
+Each has a factory of the same name in lower case, such as
+`wait_for_seconds()` and `wait_for_fixed_update()`. All are exported from
+`pyguara.scripting`. An instruction yielded again waits again from the start,
+and `WaitForSeconds(nan)` raises `ValueError`.
+
+`WaitForFixedUpdate` watches the manager that runs the sequence, which
+`Application` tells of every fixed step. A manager of your own needs
+`notify_fixed_update()` called for it.
+
+For one of your own, subclass `WaitInstruction`: `is_complete(dt)` is asked
+every update, and `begin(fixed_steps)` is called when it is yielded.
 
 ```python
 from pyguara.scripting import wait_for_seconds, wait_until
@@ -101,13 +108,17 @@ def show_dialogue(box):
         box.close()          # runs even if the coroutine is stopped early
 ```
 
+The order is always the same: the sequence it was waiting for is cleaned up,
+then its own `finally` blocks run, then the `on_complete()` subscribers are
+told. An exception in any of these is logged, and the rest still happens, so
+`stop_all()` stops them all.
+
 Coroutines may call `start_coroutine()`, `stop_coroutine()` and `stop_all()`
 from inside their own body during `update()` — including stopping
 themselves. The pass iterates a snapshot: a coroutine stopped mid-frame is
 skipped, one started mid-frame is carried forward and first runs next frame,
-and no sibling is skipped by the mutation. (A coroutine that stops *itself*
-from inside its body cannot have its generator closed at that instant; its
-`finally` blocks then run at GC.)
+and no sibling is skipped by the mutation. A coroutine that stops *itself*
+runs on to its next `yield`, and is cleaned up there, in the same update.
 
 ## Errors
 

@@ -45,6 +45,7 @@ from pyguara.log import get_logger
 from pyguara.prefabs.factory import PrefabFactory
 from pyguara.prefabs.loader import PrefabCache
 from pyguara.prefabs.registry import ComponentRegistry
+from pyguara.random.service import RandomService
 from pyguara.resources.manager import ResourceManager
 from pyguara.resources.types import Resource, Texture
 from pyguara.systems.manager import SystemManager
@@ -217,7 +218,14 @@ class Scene:
             # tick, or every reader is one frame behind the animation they
             # can see on screen.
             (TweenSystem, 120, lambda: TweenSystem(self.entity_manager)),
-            (SteeringSystem, 150, lambda: SteeringSystem(self.entity_manager)),
+            (
+                SteeringSystem,
+                150,
+                lambda: SteeringSystem(
+                    self.entity_manager,
+                    rng=container.get(RandomService).stream("steering"),
+                ),
+            ),
             (AISystem, 200, lambda: AISystem(self.entity_manager)),
             (
                 AudioSourceSystem,

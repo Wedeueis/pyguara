@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from pyguara.ai.blackboard import Blackboard
@@ -160,13 +160,11 @@ class StateMachine:
             return
 
         # Swapped out only when something was posted: a machine updates every
-        # tick and usually has nothing queued, and a fresh list each time was
-        # an allocation per agent per tick for no reason. Reusing the empty
-        # one is safe because `events` is not read after the state's update,
-        # which is the only code that could post into it.
-        events = self._pending_events
-        if events:
-            self._pending_events = []
+        # tick and usually has nothing queued. An event that a predicate or
+        # the state posts from here on waits for the next update.
+        events: Sequence[str] = ()
+        if self._pending_events:
+            events, self._pending_events = self._pending_events, []
 
         # The table is checked first. A declared interrupt -- "on_damaged,
         # go to stagger, from anywhere" -- should win over whatever the
@@ -184,7 +182,7 @@ class StateMachine:
         if next_state_name and next_state_name != self._current_state_name:
             self._transition_to(next_state_name)
 
-    def _first_matching_transition(self, events: list[str]) -> str | None:
+    def _first_matching_transition(self, events: Sequence[str]) -> str | None:
         """Return the first declared transition that fires now, if any.
 
         State-specific transitions are considered before any-state ones, so

@@ -67,6 +67,8 @@ class SteeringAgent(BaseComponent):
         slowing_radius: Distance at which to start slowing for arrive behavior.
         behavior: Active steering behavior. Accepts a ``SteeringBehaviorType``
             or its string value; coerced in ``__post_init__``.
+        wander_target: Where ``wander`` is heading, on its circle, kept from
+            one update to the next. None until the first.
     """
 
     max_speed: float = 200.0
@@ -78,6 +80,7 @@ class SteeringAgent(BaseComponent):
     slowing_radius: float = 100.0
     behavior: SteeringBehaviorType = SteeringBehaviorType.SEEK
     enabled: bool = True
+    wander_target: Vector2 | None = None
 
     def __post_init__(self) -> None:
         """Coerce ``behavior`` to the enum, then call superclass init."""

@@ -11,20 +11,34 @@ from PIL import Image
 
 from pyguara.common.components import Transform
 from pyguara.common.types import Vector2
+from pyguara.ecs.entity import Entity
 from pyguara.events.resources import ResourceReloaded
 from pyguara.graphics.components.sprite import Sprite
 from pyguara.persistence.manager import PersistenceManager
 from pyguara.persistence.storage import FileStorageBackend
-from pyguara.physics.components import Collider, RigidBody
+from pyguara.physics.components import Collider, ExtraColliders, RigidBody
 from pyguara.physics.protocols import IPhysicsEngine
-from pyguara.physics.types import BodyType, ShapeType
+from pyguara.physics.types import (
+    BodyType,
+    PhysicsMaterial,
+    ShapeType,
+)
 from pyguara.prefabs.registry import ComponentRegistry
 from pyguara.resources.manager import ResourceManager
 from pyguara.resources.types import Resource
 from pyguara.scene.base import Scene
 from pyguara.scene.manager import SceneManager
 from pyguara.scene.serializer import SceneSerializer
-from pyguara.tilemap import EMPTY_GID, TileCollision, Tilemap, TilemapView
+from pyguara.tilemap import (
+    EMPTY_GID,
+    TileCollision,
+    TileLayer,
+    Tilemap,
+    TilemapView,
+    Tileset,
+)
+from pyguara.tilemap.layer import FLIP_DIAGONAL
+from pyguara.tilemap.tileset import TilesetImage
 from tests.integration.test_default_path import HEIGHT, WIDTH, _World, world
 
 __all__ = ["world"]
@@ -209,6 +223,91 @@ def test_only_the_chunks_in_view_are_kept(world: _World, tmp_path: Path) -> None
     assert len(kept) < 45
 
 
+def test_a_map_turns_with_the_camera(world: _World, tmp_path: Path) -> None:
+    """Where the camera says a cell is, is where its tile is drawn."""
+    rows = [[(x + y) % 3 + 1 for x in range(40)] for y in range(40)]
+    _show(world.scene, _write(tmp_path, _layer(rows)), Vector2(-60, -100))
+    camera = world.scene.camera
+    assert camera is not None
+    camera.position = Vector2(100, 60)
+    camera.zoom = 2.0
+    camera.rotation = 0.7
+    shot = world.shoot()
+
+    colors = {1: RED, 2: GREEN}
+    seen = 0
+    for y, row in enumerate(rows):
+        for x, gid in enumerate(row):
+            middle = Vector2(-60 + x * 8 + 4, -100 + y * 8 + 4)
+            at = camera.world_to_screen(middle)
+            if gid in colors and 0 <= at.x < WIDTH and 0 <= at.y < HEIGHT:
+                seen += 1
+                assert _pixel(shot, int(at.x), int(at.y)) == colors[gid]
+    assert seen > 40
+
+
+def _sheets(folder: Path, cell: tuple[int, int], *tiles: tuple[int, int]) -> Tilemap:
+    """A map of one row, whose tile `n` is the `n`th size given, all red."""
+    tilesets = []
+    for index, (width, height) in enumerate(tiles):
+        path = folder / f"{index}.png"
+        color = (RED, GREEN, BLUE)[index]
+        Image.new("RGBA", (width, height), (*color, 255)).save(path)
+        tilesets.append(
+            Tileset(
+                f"{index}",
+                index + 1,
+                1,
+                image=TilesetImage(path.as_posix(), width, height, 1),
+            )
+        )
+    return Tilemap(cell, tilesets)
+
+
+def _show_map(scene: Scene, tilemap: Tilemap) -> Entity:
+    level = scene.entity_manager.create_entity("level")
+    level.add_component(Transform(position=Vector2(8, 32)))
+    level.add_component(TilemapView(tilemap))
+    return level
+
+
+def test_a_wide_tile_shows_through_the_next_tiles_holes(
+    world: _World, tmp_path: Path
+) -> None:
+    """A tile twice its cell's width reaches under its neighbour."""
+    tilemap = _sheets(tmp_path, (8, 8), (16, 8), (8, 8))
+    # The neighbour is solid in its lower half only.
+    half = Image.new("RGBA", (8, 8))
+    half.paste((*GREEN, 255), (0, 4, 8, 8))
+    half.save(tmp_path / "1.png")
+    tilemap.add_layer("ground", TileLayer(3, 1, [[1, 2, 0]]))
+    _show_map(world.scene, tilemap)
+    shot = world.shoot()
+
+    assert _pixel(shot, 10, 36) == RED
+    assert _pixel(shot, 20, 33) == RED
+    assert _pixel(shot, 20, 38) == GREEN
+
+
+def test_a_tile_can_be_turned_on_its_side_while_playing(
+    world: _World, tmp_path: Path
+) -> None:
+    """Then it is as wide as it was tall, past its cell and its chunk."""
+    tilemap = _sheets(tmp_path, (8, 16), (8, 16))
+    layer = TileLayer(40, 1, [[1] + [0] * 39])
+    tilemap.add_layer("ground", layer)
+    _show_map(world.scene, tilemap)
+    assert np.count_nonzero(world.shoot().any(axis=2)) == 8 * 16
+
+    layer.set_tile((15, 0), 1, FLIP_DIAGONAL)
+    shot = world.shoot()
+
+    ys, xs = np.nonzero(shot[:, 100:].any(axis=2))
+    assert (xs.min() + 100, xs.max() + 100) == (8 + 15 * 8, 8 + 15 * 8 + 15)
+    assert (ys.min(), ys.max()) == (32 + 8, 32 + 15)
+    assert (shot[32:48, 8:16] == RED).all()
+
+
 # -- Collision --------------------------------------------------------------------
 
 
@@ -277,6 +376,42 @@ def test_the_drawn_slope_is_the_solid_one(world: _World, tmp_path: Path) -> None
     assert engine.point_query(Vector2(9, 5)) == ["level"]
     assert engine.point_query(Vector2(2, 3)) == []
     assert engine.point_query(Vector2(14, 3)) == []
+
+
+def test_the_ground_is_where_its_layer_is_drawn(world: _World, tmp_path: Path) -> None:
+    attributes = 'offsetx="100" offsety="16"'
+    level, tilemap = _show(world.scene, _write(tmp_path, _layer([[1, 4]], attributes)))
+    level.add_component(TileCollision())
+    world.scene.use_physics(Vector2(0, 0))
+    _run(world.scene, 1)
+    engine = world.scene.physics_engine
+
+    assert engine.point_query(Vector2(4, 4)) == []
+    assert engine.point_query(Vector2(104, 20)) == ["level"]
+    assert engine.point_query(Vector2(115, 23)) == ["level"]
+
+    tilemap.layers["ground"].offset = Vector2(0, 0)
+    _run(world.scene, 1)
+    assert engine.point_query(Vector2(4, 4)) == ["level"]
+
+
+def test_the_ground_follows_its_material_and_layer(
+    world: _World, tmp_path: Path
+) -> None:
+    level, _ = _show(world.scene, _write(tmp_path, _layer([[1]])))
+    ground = level.add_component(TileCollision())
+    world.scene.use_physics(Vector2(0, 0))
+    _run(world.scene, 1)
+
+    ground.material = PhysicsMaterial(friction=0.0)
+    ground.collision_layer.category = 4
+    _run(world.scene, 1)
+
+    [made] = level.get_component(ExtraColliders).colliders
+    assert made.material.friction == 0.0
+    engine = world.scene.physics_engine
+    assert engine.point_query(Vector2(4, 4), mask=1) == []
+    assert engine.point_query(Vector2(4, 4), mask=4) == ["level"]
 
 
 # -- The scene's own world -----------------------------------------------------

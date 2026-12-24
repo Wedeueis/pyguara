@@ -46,7 +46,8 @@ class TileCollision(BaseComponent):
     Beside a `TilemapView`. A tile blocks where its `solid` property is
     set, lands a body from above where `one_way` is, and otherwise by the
     shapes drawn on it in the map editor, which is how a slope is made.
-    Changing a tile with `TileLayer.set_tile` changes the body.
+    The body follows a tile changed with `TileLayer.set_tile`, a layer moved
+    by its `offset`, and the fields here.
 
     Attributes:
         layers: The tile layers that collide, by name. None is all of them.

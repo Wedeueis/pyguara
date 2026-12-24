@@ -23,6 +23,7 @@ from pyguara.log.manager import LogManager
 from pyguara.log.types import LogLevel
 from pyguara.prefabs.loader import PrefabCache
 from pyguara.prefabs.registry import ComponentRegistry, get_component_registry
+from pyguara.random.service import RandomService
 from pyguara.resources.manager import ResourceManager
 from pyguara.scene.manager import SceneManager
 from pyguara.scripting.coroutines import CoroutineManager
@@ -83,6 +84,7 @@ def configure_game_container() -> DIContainer:
     container.register_instance(IAudioSystem, PygameAudioSystem())  # type: ignore[type-abstract]
     container.register_instance(ComponentRegistry, get_component_registry())
     container.register_instance(PrefabCache, PrefabCache())
+    container.register_instance(RandomService, RandomService())
     container.register_singleton(SceneManager, SceneManager)
     container.register_singleton(ResourceManager, ResourceManager)
     container.register_singleton(UIManager, UIManager)

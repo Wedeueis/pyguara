@@ -57,6 +57,7 @@ from pyguara.persistence.migration import MigrationManager
 from pyguara.persistence.storage import FileStorageBackend
 from pyguara.prefabs.loader import PrefabCache
 from pyguara.prefabs.registry import ComponentRegistry, get_component_registry
+from pyguara.random.service import RandomService
 from pyguara.resources.manager import ResourceManager
 from pyguara.scene.manager import SceneManager
 from pyguara.ui.manager import UIManager
@@ -81,6 +82,7 @@ def game_container(tmp_path: Path) -> DIContainer:
     container.register_instance(ResourceManager, ResourceManager())
     container.register_instance(ComponentRegistry, get_component_registry())
     container.register_instance(PrefabCache, PrefabCache())
+    container.register_instance(RandomService, RandomService(0))
     container.register_instance(IRenderer, MagicMock(spec=IRenderer))  # type: ignore[type-abstract]
     container.register_instance(UIRenderer, MagicMock(spec=UIRenderer))  # type: ignore[type-abstract]
     container.register_instance(IAudioSystem, MagicMock(spec=IAudioSystem))  # type: ignore[type-abstract]

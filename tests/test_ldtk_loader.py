@@ -205,6 +205,23 @@ class TestAFileIsAWorld:
 
         assert _grid(maps["Cave"], "Ground")[0][0] == 1
 
+    def test_one_level_reads_only_its_own_file(self, tmp_path: Path) -> None:
+        """The other files are not there at all."""
+        project = _project()
+        [level] = project["levels"]
+        _write(tmp_path, {**level, "identifier": "Here"}, "here.ldtkl")
+        project["levels"] = [
+            {"identifier": "Gone", "externalRelPath": "gone.ldtkl"},
+            {"identifier": "Here", "externalRelPath": "here.ldtkl"},
+        ]
+        path = _write(tmp_path, project)
+
+        assert load_ldtk_level(path, "Here").layers
+        with pytest.raises(KeyError, match="Gone, Here"):
+            load_ldtk_level(path, "Hree")
+        with pytest.raises(ValueError, match="Gone"):
+            load_ldtk_level(path, "Gone")
+
     def test_a_missing_external_level_says_where_it_looked(
         self, tmp_path: Path
     ) -> None:
@@ -338,6 +355,13 @@ class TestIntGridLayers:
         assert tilemap.properties_for(first)["identifier"] == "Solid"
         assert tilemap.properties_for(first)["int_value"] == 1
 
+    def test_an_offset_layer_carries_its_offset(self, tmp_path: Path) -> None:
+        layer = _intgrid_layer(__pxTotalOffsetX=4, __pxTotalOffsetY=-6)
+        level = {"identifier": "L", "layerInstances": [layer]}
+        maps = load_ldtk(_write(tmp_path, _project([level])))
+
+        assert tuple(maps["L"].layers["Collisions"].offset) == (4, -6)
+
     def test_nothing_is_solid_unless_the_caller_says_so(self, tmp_path: Path) -> None:
         """LDtk records a value's name and colour and nothing that says
         whether it blocks. Guessing from the name would be right for
@@ -405,14 +429,31 @@ class TestEntityLayers:
         assert player.properties == {"hp": 10, "name": "guara"}
 
     def test_an_entity_is_positioned_by_its_top_left(self, tmp_path: Path) -> None:
-        """`px` is LDtk's already-resolved top-left, so `x`/`y` mean the
-        same thing here as for a Tiled object rather than something that
-        depends on where the author put the pivot."""
-        maps = load_ldtk(_write(tmp_path, _project()))
+        """As a Tiled object is, wherever the author put its pivot."""
+        layer = _entities_layer(
+            __pxTotalOffsetX=100,
+            __pxTotalOffsetY=-10,
+            entityInstances=[
+                {
+                    "__identifier": f"At {pivot}",
+                    "px": [40, 60],
+                    "width": 16,
+                    "height": 32,
+                    **({"__pivot": pivot} if pivot else {}),
+                }
+                for pivot in (None, [0, 0], [0.5, 0.5], [0.5, 1], [1, 1])
+            ],
+        )
+        level = {"identifier": "L", "layerInstances": [layer]}
+        maps = load_ldtk(_write(tmp_path, _project([level])))
 
-        player = maps["Level_0"].objects("Player")[0]
-        assert (player.x, player.y) == (8.0, 24.0)
-        assert player.center == (16.0, 32.0)
+        assert [(o.x, o.y) for o in maps["L"].objects()] == [
+            (140.0, 50.0),
+            (140.0, 50.0),
+            (132.0, 34.0),
+            (132.0, 18.0),
+            (124.0, 18.0),
+        ]
 
     def test_a_sizeless_entity_is_a_point(self, tmp_path: Path) -> None:
         from pyguara.tilemap import ObjectShape

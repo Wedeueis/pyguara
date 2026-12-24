@@ -1104,3 +1104,181 @@ class TestFrameAndFixedWaits:
     def test_the_convenience_functions_build_the_instructions(self) -> None:
         assert isinstance(wait_for_frames(2), WaitForFrames)
         assert isinstance(wait_for_fixed_update(), WaitForFixedUpdate)
+
+
+class TestTeardown:
+    """Stopping cleans up first, tells second, and always finishes."""
+
+    def test_the_cleanup_has_run_when_a_subscriber_hears(self) -> None:
+        log: list[str] = []
+
+        def inner():
+            try:
+                yield
+            finally:
+                log.append("inner")
+
+        def outer():
+            try:
+                yield inner()
+            finally:
+                log.append("outer")
+
+        manager = CoroutineManager()
+        handle = manager.start_coroutine(outer())
+        handle.on_complete(lambda _c: log.append("told"))
+        manager.update(0.016)
+
+        manager.stop_coroutine(handle)
+
+        assert log == ["inner", "outer", "told"]
+
+    def test_a_subscriber_that_raises_leaks_nothing(self) -> None:
+        log: list[str] = []
+
+        def body():
+            try:
+                yield
+            finally:
+                log.append("closed")
+
+        def broken(_c: Coroutine) -> None:
+            raise RuntimeError("subscriber")
+
+        manager = CoroutineManager()
+        handle = manager.start_coroutine(body())
+        handle.on_complete(broken)
+        handle.on_complete(lambda _c: log.append("told"))
+        manager.update(0.016)
+
+        manager.stop_all()
+
+        assert log == ["closed", "told"]
+
+    def test_a_cleanup_that_raises_does_not_keep_the_others_running(self) -> None:
+        closed: list[int] = []
+
+        def body(number: int):
+            try:
+                yield
+            finally:
+                closed.append(number)
+                raise RuntimeError(f"cleanup {number}")
+
+        manager = CoroutineManager()
+        for number in range(3):
+            manager.start_coroutine(body(number), owner="scene")
+        manager.update(0.016)
+
+        assert manager.stop_by("scene") == 3
+        assert closed == [0, 1, 2]
+        assert manager.active_count == 0
+
+    def test_one_that_stops_itself_is_cleaned_up_at_once(self) -> None:
+        log: list[str] = []
+        manager = CoroutineManager()
+
+        def body():
+            try:
+                handle.stop()
+                yield
+                log.append("went on")
+            finally:
+                log.append("closed")
+
+        handle = manager.start_coroutine(body())
+        handle.on_complete(lambda _c: log.append("told"))
+        manager.update(0.016)
+
+        assert log == ["closed", "told"]
+        assert manager.active_count == 0
+
+    def test_a_nested_sequence_may_stop_the_one_waiting_for_it(self) -> None:
+        log: list[str] = []
+        manager = CoroutineManager()
+
+        def inner():
+            handle.stop()
+            yield
+            log.append("inner went on")
+
+        def outer():
+            yield inner()
+            log.append("outer went on")
+
+        handle = manager.start_coroutine(outer())
+        for _ in range(3):
+            manager.update(0.016)
+
+        assert log == []
+        assert handle.done and manager.active_count == 0
+
+
+class TestWaitingAgain:
+    def test_two_managers_do_not_share_a_fixed_step(self) -> None:
+        log: list[str] = []
+
+        def body():
+            yield WaitForFixedUpdate()
+            log.append("stepped")
+
+        here, elsewhere = CoroutineManager(), CoroutineManager()
+        here.start_coroutine(body())
+        here.update(0.016)
+
+        elsewhere.notify_fixed_update()
+        here.update(0.016)
+        assert log == []
+
+        here.notify_fixed_update()
+        here.update(0.016)
+        assert log == ["stepped"]
+
+    def test_a_nested_sequence_waits_for_the_same_step(self) -> None:
+        log: list[str] = []
+
+        def inner():
+            yield wait_for_fixed_update()
+            log.append("stepped")
+
+        def outer():
+            yield Coroutine(inner())
+
+        manager = CoroutineManager()
+        manager.start_coroutine(outer())
+        manager.update(0.016)
+        manager.notify_fixed_update()
+        manager.update(0.016)
+
+        assert log == ["stepped"]
+
+    def test_an_instruction_yielded_twice_waits_twice(self) -> None:
+        pause = WaitForSeconds(1.0)
+        times: list[int] = []
+        ticks = 0
+
+        def body():
+            for _ in range(2):
+                yield pause
+                times.append(ticks)
+
+        manager = CoroutineManager()
+        manager.start_coroutine(body())
+        for _ in range(8):
+            ticks += 1
+            manager.update(0.5)
+
+        assert times == [3, 5]
+
+    def test_waiting_for_nan_seconds_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="NaN"):
+            WaitForSeconds(float("nan"))
+
+    def test_every_instruction_is_exported(self) -> None:
+        import pyguara.scripting as scripting
+        from pyguara.scripting import coroutines
+
+        for name, value in vars(coroutines).items():
+            if name.lower().startswith("wait") or name == "FixedStepTicker":
+                assert getattr(scripting, name) is value
+                assert name in scripting.__all__

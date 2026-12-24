@@ -179,3 +179,38 @@ class TestAISystemContext:
         AISystem(em).update(0.016)
 
         assert ticks["n"] == 0
+
+
+def test_an_event_posted_by_a_predicate_is_delivered_once():
+    """Next update, like any other, and not to the table being matched too."""
+    entity = Entity()
+    fsm = StateMachine(entity, Blackboard())
+    for name in ("idle", "hurt", "dead"):
+        fsm.add_state(name, MockState(entity, fsm.blackboard, name))
+    fsm.set_initial_state("idle")
+
+    def notices(machine: StateMachine) -> bool:
+        if not machine.blackboard.has("told"):
+            machine.blackboard.set("told", True)
+            machine.post_event("hit")
+        return False
+
+    fsm.add_transition("idle", "dead", notices)
+    fsm.add_transition("idle", "hurt", on_event="hit")
+    fsm.add_transition("hurt", "dead", on_event="hit")
+
+    fsm.update(0.016)
+    assert fsm._current_state_name == "idle"
+    fsm.update(0.016)
+    assert fsm._current_state_name == "hurt"
+    fsm.update(0.016)
+    assert fsm._current_state_name == "hurt"
+
+
+def test_a_blackboard_forgets_a_key():
+    blackboard = Blackboard()
+    blackboard.set("target", "e1")
+
+    assert blackboard.delete("target") is True
+    assert not blackboard.has("target")
+    assert blackboard.delete("target") is False
