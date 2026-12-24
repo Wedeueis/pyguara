@@ -276,11 +276,6 @@ class ProjectileHost:
         )
 
 
-@dataclass(slots=True)
-class _Arrival:
-    fired: ProjectileFired
-
-
 class ProjectileClient:
     """Flies the host's shots on a client, and shows this player's own at once."""
 
@@ -313,7 +308,7 @@ class ProjectileClient:
         self._replication = replication
         self._tick_seconds = tick_seconds
         self._counter = _Counter()
-        self._arrivals: list[_Arrival] = []
+        self._arrivals: dict[ProjectileKey, ProjectileFired] = {}
         self._shown: dict[ProjectileKey, Projectile] = {}
         self._unconfirmed: dict[ProjectileKey, Projectile] = {}
         self._confirmed: set[ProjectileKey] = set()
@@ -409,8 +404,8 @@ class ProjectileClient:
             step = max(0.0, (render - self._last_render) * self._tick_seconds)
         self._last_render = render
         self._projectiles.update(step)
-        for arrival in self._arrivals:
-            self._show(arrival.fired, render)
+        for fired in self._arrivals.values():
+            self._show(fired, render)
         self._arrivals.clear()
         self._forget(render)
 
@@ -422,7 +417,7 @@ class ProjectileClient:
             return
         if key in self._confirmed:
             return
-        self._arrivals.append(_Arrival(fired))
+        self._arrivals[key] = fired
 
     def _show(self, fired: ProjectileFired, render: float | None) -> None:
         late = 0.0
@@ -444,6 +439,8 @@ class ProjectileClient:
 
     def _on_ended(self, ended: ProjectileEnded) -> None:
         key = ended.key
+        # Over before it was ever drawn, when both arrive in one frame.
+        self._arrivals.pop(key, None)
         projectile = self._shown.pop(key, None)
         if projectile is None or not self._is(projectile, key):
             return

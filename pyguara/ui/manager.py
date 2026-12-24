@@ -270,6 +270,11 @@ class UIManager:
         self._screen_rect = new_rect
         self._layout_dirty = True
 
+    @property
+    def screen_size(self) -> tuple[int, int]:
+        """The size last given to `set_screen_size()`, or zeros before it."""
+        return int(self._screen_rect.width), int(self._screen_rect.height)
+
     def invalidate_layout(self) -> None:
         """Force a layout pass on the next render.
 

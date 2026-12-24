@@ -483,3 +483,27 @@ def test_a_cocircular_grid_settles_instead_of_flipping_forever():
             if index in triangle:
                 continue
             assert point.distance_to(centre) >= radius - 1e-6 * radius
+
+
+def test_a_large_cloud_is_delaunay_all_over() -> None:
+    """No point lies inside any triangle's circumcircle, at any size."""
+    points = scatter_points(Rect(0, 0, 1000, 1000), 400, RandomStream(5))
+
+    for a, b, c in delaunay_triangles(points):
+        centre, radius = _circumcircle(points[a], points[b], points[c])
+        nearest = min(
+            math.hypot(p.x - centre[0], p.y - centre[1])
+            for index, p in enumerate(points)
+            if index not in (a, b, c)
+        )
+        assert nearest >= radius * (1 - 1e-6)
+
+
+def _circumcircle(
+    a: Vector2, b: Vector2, c: Vector2
+) -> tuple[tuple[float, float], float]:
+    d = 2 * (a.x * (b.y - c.y) + b.x * (c.y - a.y) + c.x * (a.y - b.y))
+    a2, b2, c2 = (p.x**2 + p.y**2 for p in (a, b, c))
+    x = (a2 * (b.y - c.y) + b2 * (c.y - a.y) + c2 * (a.y - b.y)) / d
+    y = (a2 * (c.x - b.x) + b2 * (a.x - c.x) + c2 * (b.x - a.x)) / d
+    return (x, y), math.hypot(a.x - x, a.y - y)

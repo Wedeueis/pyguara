@@ -272,3 +272,18 @@ def test_an_entity_without_an_animator_is_skipped_not_an_error():
     DirectionalAnimationSystem(manager).update(1 / 60)
 
     assert directional.facing is Facing.RIGHT
+
+
+def test_an_entity_that_is_gone_is_forgotten() -> None:
+    manager = EntityManager()
+    system = DirectionalAnimationSystem(manager)
+    clips = DirectionalClipSet(actions=("idle",), ways=4)
+    for _ in range(5):
+        entity = manager.create_entity()
+        entity.add_component(Transform())
+        entity.add_component(DirectionalAnimator(clips=clips))
+        system.update(1 / 60)
+        manager.remove_entity(entity.id)
+    system.update(1 / 60)
+
+    assert not system._last_positions

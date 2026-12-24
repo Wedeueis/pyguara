@@ -351,6 +351,29 @@ class CharacterMover:
         centre = Vector2(position.x + offset.x, position.y + offset.y)
         return self._overlaps(centre, half_extents, offset, entity_id, layer)
 
+    def fits(
+        self,
+        position: Vector2,
+        half_extents: Vector2,
+        moving: Vector2,
+        entity_id: int | str | None = None,
+        layer: CollisionLayer | None = None,
+    ) -> bool:
+        """Report whether a character would be clear of every solid somewhere.
+
+        Args:
+            position: The centre its box would have.
+            half_extents: Half width and half height of that box.
+            moving: Which way it would be moving, for one-way shapes.
+            entity_id: The character, excluded from the test.
+            layer: Its layer, as for `move()`.
+
+        Returns:
+            True if nothing is in the way there. What lies between is not
+            looked at: that is `move()`.
+        """
+        return self._overlaps(position, half_extents, moving, entity_id, layer) is None
+
     def _move_axis(
         self,
         current: float,

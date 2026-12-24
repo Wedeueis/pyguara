@@ -360,3 +360,112 @@ class TestResourceReloadedEvent:
             dispatcher.dispatch(ResourceReloaded(reloaded_key))
 
         assert seen == []
+
+
+class TestStoppingAWatcher:
+    def test_it_does_not_wait_out_a_long_interval(self, tmp_path: Path) -> None:
+        watcher = PollingFileWatcher(poll_interval=60.0)
+        watcher.start()
+        thread = watcher._thread
+        assert thread is not None
+
+        began = time.monotonic()
+        watcher.stop()
+
+        assert not thread.is_alive()
+        assert time.monotonic() - began < 1.0
+        assert not watcher.is_running
+
+    def test_a_callback_may_stop_it(self, tmp_path: Path) -> None:
+        file = tmp_path / "f.txt"
+        file.write_text("a", encoding="utf-8")
+        watcher = PollingFileWatcher(poll_interval=0.01)
+        stopped = threading.Event()
+
+        def stop(path: str) -> None:
+            watcher.stop()
+            stopped.set()
+
+        watcher.watch(str(file), stop)
+        watcher.start()
+        thread = watcher._thread
+        os.utime(file, (1, 1))
+
+        assert stopped.wait(5.0)
+        assert thread is not None
+        thread.join(5.0)
+        assert not thread.is_alive()
+
+    def test_two_checks_at_once_report_a_change_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        files = [tmp_path / f"{n}.txt" for n in range(3)]
+        seen: list[str] = []
+        watcher = PollingFileWatcher()
+        for file in files:
+            file.write_text("a", encoding="utf-8")
+            watcher.watch(str(file), seen.append)
+        for file in files:
+            os.utime(file, (1, 1))
+
+        # Between finding a file changed and noting it, every other thread
+        # gets its turn.
+        def note(watched: WatchedFile, value: float) -> None:
+            time.sleep(0.01)
+            vars(watched)["last_modified"] = value
+
+        slow = property(lambda watched: vars(watched)["last_modified"], note)
+        monkeypatch.setattr(WatchedFile, "last_modified", slow)
+        threads = [threading.Thread(target=watcher.check_now) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        assert sorted(seen) == sorted(str(file) for file in files)
+
+
+class TestAFileStillBeingSaved:
+    def _watched(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> tuple[AssetReloadWatcher, list[bool], str]:
+        asset = tmp_path / "data.json"
+        rm, key = _manager_with_json(asset, {"hp": 1})
+        watcher = AssetReloadWatcher(rm)
+        watcher.refresh()
+        held = [True]
+        reload = rm.reload
+
+        def refuse_while_held(name: str) -> object:
+            if held[0]:
+                raise PermissionError(13, "in use")
+            return reload(name)
+
+        monkeypatch.setattr(rm, "reload", refuse_while_held)
+        _save(asset, {"hp": 2})
+        watcher._watcher.check_now()
+        return watcher, held, key
+
+    def test_it_is_read_once_it_can_be(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        watcher, held, key = self._watched(tmp_path, monkeypatch)
+
+        assert watcher.drain() == []
+        held[0] = False
+        assert watcher.drain() == [key]
+        assert watcher.drain() == []
+
+    def test_one_that_never_can_be_is_given_up_on(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        monkeypatch.setattr("pyguara.dev.asset_reload._RETRY_SECONDS", 0.0)
+        watcher, _, key = self._watched(tmp_path, monkeypatch)
+
+        watcher.drain()
+
+        assert watcher.pending_count == 0
+        assert f"failed for {key}" in caplog.text

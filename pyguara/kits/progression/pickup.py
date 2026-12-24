@@ -124,8 +124,12 @@ class MagnetSystem:
             magnet = entity.get_component(Magnet)
             magnet_position = entity.get_component(Transform).position
 
-            for candidate_id in self._spatial_index.query_radius(
-                magnet_position, magnet.radius, magnet.mask
+            # Sorted: the index answers in no defined order, and this is the
+            # order pickups are collected in.
+            for candidate_id in sorted(
+                self._spatial_index.query_radius(
+                    magnet_position, magnet.radius, magnet.mask
+                )
             ):
                 candidate = self._entity_manager.get_entity(candidate_id)
                 if candidate is None or candidate.id == entity.id:

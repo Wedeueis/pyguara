@@ -31,9 +31,11 @@ class Hitbox(StrictComponent):
         team: This attack's side. `HitboxSystem` refuses to damage a
             `Hurtbox` sharing the same non-None team -- friendly fire is
             never possible for two boxes both explicitly on a side. `None`
-            (the default) means "hits everyone", including other `None`
-            hurtboxes.
-        attacker: Entity id to record as `DamageDealt.attacker`, if any.
+            (the default) means "hits everyone" but the attacker, including
+            other `None` hurtboxes.
+        attacker: Entity id to record as `DamageDealt.attacker`, if any. It
+            is never hit by its own attack, and nor is what owns this
+            entity.
         pierce_fraction: Forwarded to `apply_damage()`.
         invincibility_duration: Forwarded to `apply_damage()`.
     """

@@ -12,6 +12,8 @@ nothing else does it for an entity with no physics body.
 
 from __future__ import annotations
 
+import math
+
 from pyguara.common.components import Transform
 from pyguara.common.types import Vector2
 from pyguara.ecs.manager import EntityManager
@@ -31,11 +33,21 @@ from pyguara.physics.types import CollisionLayer
 # fallback the old raycast-based system used.
 _DEFAULT_HALF_EXTENTS = Vector2(12.0, 20.0)
 
-# Per-tick multiplier applied to a knockback's residual velocity while
-# `CharacterBody.external_velocity_timer` is running. ~0.9 at 60Hz decays to
-# under 0.2% of the original push within a second, which is fast enough to
-# read as a hit rather than a launch, without a visible snap to zero.
+# What is left of a knockback's velocity after a sixtieth of a second, while
+# `CharacterBody.external_velocity_timer` is running. 0.9 decays to under
+# 0.2% of the original push within a second, which is fast enough to read as
+# a hit rather than a launch, without a visible snap to zero.
 EXTERNAL_VELOCITY_DECAY = 0.9
+
+# The rate that per-tick factors are given at: this decay, and
+# `PlatformerController.acceleration`. At another rate each tick applies the
+# factor's share, so the motion is the same.
+_FACTOR_RATE = 60.0
+
+
+def _over(factor: float, delta_time: float) -> float:
+    """Return a factor given for one tick at `_FACTOR_RATE`, over any time."""
+    return math.pow(factor, delta_time * _FACTOR_RATE)
 
 
 def apply_knockback(body: CharacterBody, velocity: Vector2, duration: float) -> None:
@@ -149,7 +161,7 @@ class PlatformerSystem:
 
             self._integrate_gravity(body, delta_time)
             self._tick_knockback(body, delta_time)
-            self._apply_movement(controller, body)
+            self._apply_movement(controller, body, delta_time)
             self._handle_jump(controller, body)
 
             self._move(
@@ -242,7 +254,7 @@ class PlatformerSystem:
         entity_id: int | str,
         layer: CollisionLayer | None,
     ) -> None:
-        """Detect walls with a small overlap query at upper-body height.
+        """Detect walls with an overlap query beside the upper body.
 
         Args:
             controller: PlatformerController component.
@@ -251,14 +263,12 @@ class PlatformerSystem:
             entity_id: The character, excluded so it cannot detect itself.
             layer: What the character collides with, or None for everything.
         """
-        # A thin box at upper-body height, not the character's full height,
-        # so a floor tile stepping up beside the character doesn't itself
-        # read as a wall.
-        ray_y_offset = -10  # Cast from upper body, not centre
-        probe_half = Vector2(controller.wall_check_distance / 2, 10.0)
+        # The top half of the character, not its full height, so a floor tile
+        # stepping up beside it doesn't itself read as a wall.
+        probe_half = Vector2(controller.wall_check_distance / 2, half_extents.y / 2)
 
         def is_wall(side: float) -> bool:
-            reach = Vector2(side * (half_extents.x + probe_half.x), ray_y_offset)
+            reach = Vector2(side * (half_extents.x + probe_half.x), -probe_half.y)
             # Out from the character's own side, the probe's full width.
             out = Vector2(side * 2 * probe_half.x, 0)
             found = self._physics_engine.overlap_box(
@@ -339,19 +349,17 @@ class PlatformerSystem:
         body.external_velocity_timer = max(
             0.0, body.external_velocity_timer - delta_time
         )
-        body.external_velocity = Vector2(
-            body.external_velocity.x * EXTERNAL_VELOCITY_DECAY,
-            body.external_velocity.y * EXTERNAL_VELOCITY_DECAY,
-        )
+        body.external_velocity *= _over(EXTERNAL_VELOCITY_DECAY, delta_time)
 
     def _apply_movement(
-        self, controller: PlatformerController, body: CharacterBody
+        self, controller: PlatformerController, body: CharacterBody, delta_time: float
     ) -> None:
         """Apply horizontal movement to the character's velocity.
 
         Args:
             controller: PlatformerController component.
             body: CharacterBody component.
+            delta_time: Time elapsed since last update.
         """
         current_velocity = body.velocity
 
@@ -369,32 +377,19 @@ class PlatformerSystem:
         if controller.current_state != PlatformerState.GROUNDED:
             target_velocity_x *= controller.air_control
 
-        # Instant stop when no input (prevents sliding and diagonal jumps)
-        if controller.move_input == 0:
+        into_wall = (controller.on_wall_left and controller.move_input < 0) or (
+            controller.on_wall_right and controller.move_input > 0
+        )
+        # Instant stop when no input (prevents sliding and diagonal jumps).
+        # In the air, nor is it pushed into a wall -- on the ground, the
+        # mover stops horizontal motion at the wall by construction.
+        if controller.move_input == 0 or (into_wall and not controller.is_grounded):
             new_velocity_x = 0.0
         else:
-            # Don't push into walls when airborne -- on the ground, the
-            # mover stops horizontal motion at the wall by construction.
-            if not controller.is_grounded:
-                if (
-                    controller.on_wall_left
-                    and controller.move_input < 0
-                    or controller.on_wall_right
-                    and controller.move_input > 0
-                ):
-                    new_velocity_x = 0.0
-                else:
-                    new_velocity_x = (
-                        current_velocity.x
-                        + (target_velocity_x - current_velocity.x)
-                        * controller.acceleration
-                    )
-            else:
-                # On ground, smoothly interpolate to target velocity
-                new_velocity_x = (
-                    current_velocity.x
-                    + (target_velocity_x - current_velocity.x) * controller.acceleration
-                )
+            short_of_it = _over(1.0 - min(controller.acceleration, 1.0), delta_time)
+            new_velocity_x = target_velocity_x + short_of_it * (
+                current_velocity.x - target_velocity_x
+            )
 
         # Apply wall slide friction or normal fall speed clamping
         # In screen coords: positive Y is down, so falling = positive velocity.y

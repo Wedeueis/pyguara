@@ -36,6 +36,8 @@ not turn it on.
   non-system class added, or an `on_reload()` that raises: the module and
   every system are put back as they were, the old code keeps running, and
   the error is logged with the file and line. Fix the file and save again.
+  A class added that its source shows is not a system is refused before the
+  module runs, so nothing it would have registered is left behind.
 
 Not reloaded: scenes, components, and any other module. A function the
 system's module imports from elsewhere keeps its old code until that
@@ -71,7 +73,8 @@ build has it from the start. The call is idempotent; there is no `disable()`
 3. `Application._update()` calls `watcher.drain()` once per frame, on the
    main thread. `drain()` calls `ResourceManager.reload(key)` for each queued
    asset, de-duplicating repeated changes to one reload, and returns the keys
-   it reloaded.
+   it reloaded. A file that cannot be read, because it is still being saved,
+   is tried again for two seconds before the failure is logged.
 
 The queue-then-drain split is deliberate: `ResourceManager` is not safe to
 mutate from under a running frame, so the reload always happens on the loop

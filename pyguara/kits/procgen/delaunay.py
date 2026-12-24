@@ -10,7 +10,6 @@ Pure Python, with no geometry dependency.
 
 from __future__ import annotations
 
-import math
 from collections.abc import Sequence
 
 from pyguara.common.random import RandomStream
@@ -25,13 +24,6 @@ Triangle = tuple[int, int, int]
 # an absolute epsilon is enormous for a cloud of unit-sized points and
 # negligible for one spanning a million.
 _RELATIVE_EPSILON = 1e-12
-
-# Flipping to a fixpoint provably terminates -- each flip increases the
-# triangulation's sorted angle vector -- but a precision tie could in
-# principle make two flips undo each other forever. The cap turns that
-# into a slightly non-Delaunay mesh rather than a hung frame, and is far
-# above the O(n^2) flips the algorithm actually needs.
-_MAX_FLIP_PASSES = 1000
 
 
 def delaunay_triangles(points: Sequence[Vector2]) -> list[Triangle]:
@@ -288,61 +280,74 @@ def _legalise(vertices: Sequence[Vector2], triangles: list[Triangle]) -> list[Tr
     Returns:
         The legalised triangulation.
     """
-    for _ in range(_MAX_FLIP_PASSES):
-        if not _flip_one(vertices, triangles):
-            return triangles
+    owners: dict[Edge, list[int]] = {}
+    for position, triangle in enumerate(triangles):
+        for edge in _edges(triangle):
+            owners.setdefault(edge, []).append(position)
+
+    # A flip can only make the four edges around it illegal, so those are all
+    # that has to be looked at again.
+    suspect = list(owners)
+    # Flipping provably ends, but a precision tie could in principle undo a
+    # flip for ever. No cloud needs as many flips as this.
+    flips_left = len(vertices) ** 2
+    while suspect and flips_left:
+        edge = suspect.pop()
+        if len(owners.get(edge, ())) != 2:
+            continue
+        left, right = owners[edge]
+        flipped = _flip(vertices, triangles[left], triangles[right], edge)
+        if flipped is None:
+            continue
+        flips_left -= 1
+        for position in (left, right):
+            for side in _edges(triangles[position]):
+                owners[side].remove(position)
+        for position, triangle in zip((left, right), flipped, strict=True):
+            triangles[position] = triangle
+            for side in _edges(triangle):
+                owners.setdefault(side, []).append(position)
+                suspect.append(side)
     return triangles
 
 
-def _flip_one(vertices: Sequence[Vector2], triangles: list[Triangle]) -> bool:
-    """Flip the first illegal, flippable edge found.
+def _edges(triangle: Triangle) -> list[Edge]:
+    """Return a triangle's edges, each with its lower index first."""
+    a, b, c = triangle
+    return [(min(i, j), max(i, j)) for i, j in ((a, b), (b, c), (c, a))]
 
-    One flip per pass, rebuilding the edge map each time. That is O(n)
-    work per flip rather than maintaining adjacency through every
-    change -- a worthwhile trade at the point counts a level graph uses,
-    and the structure that would make it faster is also the structure
-    that makes this kind of code wrong.
+
+def _flip(
+    vertices: Sequence[Vector2], left: Triangle, right: Triangle, edge: Edge
+) -> tuple[Triangle, Triangle] | None:
+    """Swap the diagonal two triangles share, if it is illegal and can be.
 
     Args:
         vertices: Coordinates.
-        triangles: The triangulation, modified in place.
+        left: One triangle.
+        right: The other.
+        edge: The edge both have.
 
     Returns:
-        True if an edge was flipped.
+        The two triangles that take their place, or None to leave them.
     """
-    shared: dict[Edge, list[int]] = {}
-    for position, (a, b, c) in enumerate(triangles):
-        for first, second in ((a, b), (b, c), (c, a)):
-            shared.setdefault((min(first, second), max(first, second)), []).append(
-                position
-            )
-
-    for (a, b), owners in shared.items():
-        if len(owners) != 2:
-            continue
-        left, right = owners
-        apex = _opposite(triangles[left], (a, b))
-        other = _opposite(triangles[right], (a, b))
-        if apex is None or other is None:
-            continue
-
-        if not _in_circumcircle(vertices, triangles[left], vertices[other]):
-            continue
-        # The flipped diagonal is (apex, other); it only exists if the
-        # quadrilateral is convex, which is exactly the condition that
-        # both new triangles come out wound the same way round.
-        if (
-            _cross(vertices[apex], vertices[other], vertices[a])
-            * _cross(vertices[apex], vertices[other], vertices[b])
-            >= 0
-        ):
-            continue
-
-        triangles[left] = _wind(vertices, (apex, other, a))
-        triangles[right] = _wind(vertices, (apex, other, b))
-        return True
-
-    return False
+    a, b = edge
+    apex = _opposite(left, edge)
+    other = _opposite(right, edge)
+    if apex is None or other is None:
+        return None
+    if not _in_circumcircle(vertices, left, vertices[other]):
+        return None
+    # The flipped diagonal is (apex, other); it only exists if the
+    # quadrilateral is convex, which is exactly the condition that
+    # both new triangles come out wound the same way round.
+    if (
+        _cross(vertices[apex], vertices[other], vertices[a])
+        * _cross(vertices[apex], vertices[other], vertices[b])
+        >= 0
+    ):
+        return None
+    return _wind(vertices, (apex, other, a)), _wind(vertices, (apex, other, b))
 
 
 def _opposite(triangle: Triangle, edge: Edge) -> int | None:
@@ -516,23 +521,16 @@ def _bridge_components(
     for edge in edges:
         parent[find(edge[0])] = find(edge[1])
 
+    if len({find(index) for index in range(count)}) < 2:
+        return []
+
     bridges: list[Edge] = []
-    while True:
-        roots = {find(index) for index in range(count)}
-        if len(roots) < 2:
-            return bridges
-
-        best: Edge | None = None
-        best_length = math.inf
-        for i in range(count):
-            for j in range(i + 1, count):
-                if find(i) == find(j):
-                    continue
-                length = points[i].distance_to(points[j])
-                if length < best_length:
-                    best_length = length
-                    best = (i, j)
-
-        assert best is not None  # two components means a crossing pair exists
-        parent[find(best[0])] = find(best[1])
-        bridges.append(best)
+    pairs = [(i, j) for i in range(count) for j in range(i + 1, count)]
+    pairs = [(i, j) for i, j in pairs if find(i) != find(j)]
+    for i, j in sorted(
+        pairs, key=lambda p: (points[p[0]].distance_to(points[p[1]]), p)
+    ):
+        if find(i) != find(j):
+            parent[find(i)] = find(j)
+            bridges.append((i, j))
+    return bridges

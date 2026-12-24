@@ -35,18 +35,20 @@ class ToolManager:
     def register_tool(self, tool: Tool, shortcut_key: int | None = None) -> None:
         """Register a new tool with the manager.
 
-        Registering a name that is already taken *replaces* the old tool: its
-        render-order slot and any shortcut it held are dropped first, so the
-        replacement is not run twice per frame (a bare ``append`` used to
-        leave a stale duplicate in the render order).
+        Registering a name that is already taken *replaces* the old tool, as
+        if it had been unregistered first. Registering the same tool again
+        only changes its shortcut.
 
         Args:
             tool: The tool instance to register.
             shortcut_key: Optional pygame key code to toggle this tool.
         """
-        if tool.name in self._tools:
-            logger.debug("Replacing already-registered tool '%s'", tool.name)
+        previous = self._tools.get(tool.name)
+        if previous is tool:
             self._forget(tool.name)
+        elif previous is not None:
+            logger.debug("Replacing already-registered tool '%s'", tool.name)
+            self.unregister_tool(tool.name)
 
         self._tools[tool.name] = tool
         self._render_order.append(tool.name)
@@ -77,9 +79,8 @@ class ToolManager:
     def _forget(self, name: str) -> None:
         """Drop every reference to ``name`` from the manager's own bookkeeping.
 
-        Does not touch the tool object itself (no ``on_removed`` call) -- that
-        is ``unregister_tool``'s job; a replacing ``register_tool`` keeps the
-        old instance alive on purpose.
+        Does not touch the tool object itself: calling ``on_removed`` is
+        ``unregister_tool``'s job.
         """
         self._tools.pop(name, None)
         self._render_order = [n for n in self._render_order if n != name]

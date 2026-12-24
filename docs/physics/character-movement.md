@@ -94,7 +94,9 @@ test for this caught.
 consumed as velocity, not an impulse. It overrides `CharacterBody.velocity`
 directly and suppresses input control for a short window, during which the
 velocity decays back toward zero and gravity keeps acting underneath it —
-an ordinary hit-stun. `examples/guara_falcao`'s `HazardSystem` now calls it,
+an ordinary hit-stun. The decay, like `PlatformerController.acceleration`, is
+given per sixtieth of a second and applied for the time each step covers, so the
+fixed rate does not change how a character feels. `examples/guara_falcao`'s `HazardSystem` now calls it,
 which is what finally gives `Hazard.knockback_force` something to do.
 
 **System ordering** (`GameplayScene.fixed_update()` in `guara_falcao`)
@@ -152,9 +154,10 @@ game's. Neither belongs to the other, and core belongs to both.
 A character that something else steps, such as a player controller or network
 prediction calling `step_body` itself, sets `TopDownBody.moved_elsewhere`. `TopDownSystem`
 then leaves its movement alone, so it isn't moved twice, and it still takes part in
-separation. Separation pushes positions directly, so it can push an actor into a wall;
-for a crowd in a level, give the actors a separation force instead (`FlockingSystem`'s
-does this) and leave `separation_radius` at zero.
+separation. Separation moves positions directly, and stops at the same solids the actor
+walks into; for a crowd that should flow rather than be nudged apart, give the actors a
+separation force instead (`FlockingSystem`'s does this) and leave `separation_radius` at
+zero.
 
 Import them from the kit, and register the component yourself if you want
 it in prefabs — core does not register a kit's components:

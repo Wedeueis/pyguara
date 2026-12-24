@@ -84,11 +84,13 @@ def advance(trail: Trail, new_head: Cell) -> None:
     stays put for this call and the debt is reduced by one.
 
     Args:
-        trail: The trail to advance. A no-op on length if it was empty
-            (`new_head` becomes the only segment either way).
+        trail: The trail to advance. An empty one has no tail to give up, so
+            `new_head` becomes its only segment.
         new_head: The cell the head moves into.
     """
     trail.positions.appendleft(new_head)
+    if len(trail.positions) == 1:
+        return
     if trail.pending_growth > 0:
         trail.pending_growth -= 1
     else:

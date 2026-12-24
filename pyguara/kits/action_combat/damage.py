@@ -50,9 +50,10 @@ def apply_damage(
 ) -> DamageDealt:
     """Apply one hit to `target`, dispatch the result, and return it.
 
-    A no-op on `target.current` (but still dispatched, with `amount=0`)
-    while `target.is_invincible` -- a listener wanting "was this blocked"
-    reads `amount == 0`, rather than needing a separate silence to mean it.
+    A target that is invincible, or already dead, loses nothing. The event
+    is still dispatched, with `amount=0` and `killed=False`: a listener
+    wanting "was this blocked" reads `amount == 0`, and one counting kills
+    counts each once.
 
     Args:
         dispatcher: Where `DamageDealt` is dispatched.
@@ -79,7 +80,7 @@ def apply_damage(
     Returns:
         The `DamageDealt` event, already dispatched.
     """
-    if target.is_invincible:
+    if target.is_invincible or not target.is_alive:
         event = DamageDealt(
             target=target_id,
             attacker=attacker,

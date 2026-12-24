@@ -48,12 +48,12 @@ class PackMember(StrictComponent):
     Attributes:
         role: Whether this member is directly steered (`VANGUARD`) or
             coordinated via group commands (`FLANKER`).
-        dog_id: Stable identifier used as this member's key in
+        member_id: Stable identifier used as this member's key in
             `assign_flanker_vector`/`flanker_vector_for`.
     """
 
     role: PackRole
-    dog_id: str
+    member_id: str
 
     def __post_init__(self) -> None:
         """Initialise the StrictComponent state the dataclass __init__ skips.
@@ -77,7 +77,7 @@ def current_command(blackboard: Blackboard) -> PackCommand:
 
 
 def set_threat(blackboard: Blackboard, position: Vector2) -> None:
-    """Record the current threat's (e.g. the jaguar's) world position."""
+    """Record the current threat's world position."""
     blackboard.set(_KEY_THREAT_POSITION, position)
 
 
@@ -111,14 +111,16 @@ def clear_reinforcements(blackboard: Blackboard) -> None:
     blackboard.set(_KEY_REINFORCEMENTS_REQUESTED, False)
 
 
-def assign_flanker_vector(blackboard: Blackboard, dog_id: str, vector: Vector2) -> None:
-    """Assign `dog_id`'s current approach vector for flanking/encircling."""
+def assign_flanker_vector(
+    blackboard: Blackboard, member_id: str, vector: Vector2
+) -> None:
+    """Assign `member_id`'s current approach vector for flanking/encircling."""
     vectors: dict[str, Vector2] = blackboard.get(_KEY_FLANKER_VECTORS, {})
-    vectors[dog_id] = vector
+    vectors[member_id] = vector
     blackboard.set(_KEY_FLANKER_VECTORS, vectors)
 
 
-def flanker_vector_for(blackboard: Blackboard, dog_id: str) -> Vector2 | None:
-    """Return `dog_id`'s assigned approach vector, or `None` if unassigned."""
+def flanker_vector_for(blackboard: Blackboard, member_id: str) -> Vector2 | None:
+    """Return `member_id`'s assigned approach vector, or `None` if unassigned."""
     vectors: dict[str, Vector2] = blackboard.get(_KEY_FLANKER_VECTORS, {})
-    return vectors.get(dog_id)
+    return vectors.get(member_id)

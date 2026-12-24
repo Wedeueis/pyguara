@@ -143,6 +143,15 @@ def take(record: UpgradeRecord, upgrade: Upgrade, entity_id: str) -> None:
         record: Updated in place.
         upgrade: The upgrade being taken.
         entity_id: Passed to `upgrade.apply`.
+
+    Raises:
+        ValueError: If `upgrade` is not `eligible()`. Nothing is recorded.
     """
+    if not eligible(upgrade, record):
+        raise ValueError(
+            f"Upgrade {upgrade.key!r} cannot be taken: it has been taken "
+            f"{times_taken(record, upgrade.key)} time(s) of {upgrade.max_taken}, "
+            f"and requires {upgrade.requires}"
+        )
     record.taken[upgrade.key] = times_taken(record, upgrade.key) + 1
     upgrade.apply(entity_id)

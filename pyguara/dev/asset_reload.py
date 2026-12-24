@@ -28,6 +28,10 @@ logger = get_logger(__name__)
 # Seconds between reconciliations of the watch set with the resource cache.
 _REFRESH_INTERVAL = 1.0
 
+# How long a file that cannot be read is tried again for. An editor saving it
+# may hold it, or have it gone, for a moment.
+_RETRY_SECONDS = 2.0
+
 
 class AssetReloadWatcher:
     """Watches every loaded asset's file and reloads it when it changes.
@@ -67,6 +71,8 @@ class AssetReloadWatcher:
         self._sidecars: set[str] = set()
         # Cache keys with a detected change, awaiting drain() on the main thread.
         self._pending: list[str] = []
+        # Cache key -> when to stop trying to read its file.
+        self._give_up_at: dict[str, float] = {}
         self._last_refresh = 0.0
 
     @property
@@ -91,6 +97,7 @@ class AssetReloadWatcher:
         self._watcher.stop()
         with self._lock:
             self._pending.clear()
+        self._give_up_at.clear()
 
     def refresh(self) -> None:
         """Reconcile the watch set with the current ``ResourceManager`` cache.
@@ -131,6 +138,9 @@ class AssetReloadWatcher:
     def drain(self) -> list[str]:
         """Apply queued reloads. Call once per frame, on the main thread.
 
+        A file that cannot be read, as one still being saved may not be, is
+        tried again on the next calls before it is reported as failed.
+
         Returns:
             The cache keys reloaded this call, each followed by the
             dependents its reload rebuilt.
@@ -147,12 +157,19 @@ class AssetReloadWatcher:
             if key in reloaded:
                 continue
             dependents = self._rm.dependents_of(key)
+            now = time.monotonic()
+            give_up_at = self._give_up_at.pop(key, now + _RETRY_SECONDS)
             try:
                 self._rm.reload(key)
             except KeyError:
                 # Unloaded between the change and now -- nothing to reload.
                 continue
-            except (ValueError, TypeError, ResourceError) as exc:
+            except (OSError, ValueError, TypeError, ResourceError) as exc:
+                if _is_unreadable(exc) and now < give_up_at:
+                    self._give_up_at[key] = give_up_at
+                    with self._lock:
+                        self._queue_keys([key])
+                    continue
                 logger.error("Asset hot-reload failed for %s: %s", key, exc)
                 continue
             logger.info("Hot-reloaded asset: %s", key)
@@ -168,3 +185,12 @@ class AssetReloadWatcher:
     def _queue_keys(self, keys: Iterable[str]) -> None:
         """Queue cache keys for the next drain, once each. Takes no lock."""
         self._pending.extend(key for key in keys if key not in self._pending)
+
+
+def _is_unreadable(error: BaseException | None) -> bool:
+    """Whether a load failed because the operating system refused the file."""
+    while error is not None:
+        if isinstance(error, OSError):
+            return True
+        error = error.__cause__
+    return False

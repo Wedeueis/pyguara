@@ -16,6 +16,7 @@ from pyguara.kits.action_combat import (
 )
 from pyguara.kits.stats import DamageType, StatBlock
 from pyguara.physics.events import OnVolumeEnter
+from pyguara.systems.manager import SystemManager
 
 # ========== Hitbox / Hurtbox: plain data ==========
 
@@ -237,3 +238,37 @@ def test_update_is_a_noop(event_dispatcher: Any) -> None:
     system = HitboxSystem(manager, event_dispatcher)
 
     system.update(0.016)  # must not raise
+
+
+def test_an_attack_on_no_side_does_not_hit_whoever_makes_it(
+    event_dispatcher: Any,
+) -> None:
+    manager = EntityManager()
+    HitboxSystem(manager, event_dispatcher)
+    hero = _make_target(manager)
+    bystander = _make_target(manager)
+    sword = _make_attacker(manager, damage=10.0, attacker=hero.id)
+    arm = manager.create_entity()
+    claw = _make_attacker(manager, damage=10.0)
+    manager.set_parent(arm.id, hero.id)
+    manager.set_parent(claw.id, arm.id)
+
+    for attack in (sword, claw):
+        _enter(event_dispatcher, attack.id, hero.id)
+        _enter(event_dispatcher, attack.id, bystander.id)
+
+    assert hero.get_component(Health).current == 100.0
+    assert bystander.get_component(Health).current == 80.0
+
+
+def test_a_removed_system_deals_no_more_damage(event_dispatcher: Any) -> None:
+    manager = EntityManager()
+    systems = SystemManager()
+    systems.register(HitboxSystem(manager, event_dispatcher))
+    target = _make_target(manager)
+    attack = _make_attacker(manager, damage=10.0)
+
+    systems.cleanup()
+    _enter(event_dispatcher, attack.id, target.id)
+
+    assert target.get_component(Health).current == 100.0

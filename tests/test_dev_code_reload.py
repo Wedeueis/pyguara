@@ -280,3 +280,61 @@ def test_the_application_applies_an_edit_between_frames(game: Game) -> None:
     finally:
         app.shutdown()
         pygame.quit()
+
+
+@pytest.mark.parametrize(
+    ("added", "refused"),
+    [
+        ("class Marker: pass", "Marker"),
+        ("import enum\nclass Kind(enum.Enum): A = 1", None),
+        ("class Marker(object): pass", "Marker"),
+        ("class Faster(Counter): pass", None),
+        ("class Aliased:\n    update = print", None),
+    ],
+)
+def test_a_module_that_will_be_refused_is_not_run(
+    game: Game, added: str, refused: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Running it is what registers a component or subscribes a handler."""
+    _counter(game)
+    ran: list[int] = []
+    monkeypatch.setattr(sys, "reload_ran", ran, raising=False)
+    source = COUNTER.format(step=2) + "\nimport sys\nsys.reload_ran.append(1)\n"
+    game.write(source + added + "\n")
+
+    result = game.reloader.reload(game.name)
+
+    if refused is None:
+        assert ran == [1]
+    else:
+        assert ran == []
+        assert result.error is not None
+        assert refused in result.error
+
+
+def test_a_system_with_slots_is_reloaded(game: Game) -> None:
+    source = """
+    class Slotted:
+        __slots__ = {slots}
+
+        def __init__(self):
+            self.count = 5
+
+        def update(self, dt):
+            self.count += {step}
+    """
+    game.write(source.format(slots=("count",), step=1))
+    system = game.load().Slotted()
+    game.manager.register(system)
+
+    game.write(source.format(slots=("count",), step=10))
+    assert game.reloader.reload(game.name).error is None
+    game.manager.update(1 / 60)
+    assert system.count == 15
+
+    game.write(source.format(slots=("count", "more"), step=100))
+    result = game.reloader.reload(game.name)
+    assert result.error is not None
+    assert "__slots__" in result.error
+    game.manager.update(1 / 60)
+    assert system.count == 25

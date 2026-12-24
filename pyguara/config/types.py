@@ -2,10 +2,20 @@
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from enum import Enum
-from typing import TYPE_CHECKING, Any, TypeVar, get_type_hints
+from types import UnionType
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    TypeVar,
+    Union,
+    get_args,
+    get_origin,
+    get_type_hints,
+)
 
 from pyguara.common.types import Color
 from pyguara.log import get_logger
@@ -70,6 +80,7 @@ class WindowConfig:
 
     screen_width: int = 1200
     screen_height: int = 800
+    # 0 is no cap: as fast as the machine, or the monitor with vsync, goes.
     fps_target: int = 60
     fullscreen: bool = False
     # Off by default: a game that lays its UI out for one resolution and
@@ -512,67 +523,99 @@ def _build_section(
                 f"Check for a typo, or a setting from a different engine version."
             )
             continue
-        kwargs[key] = _coerce(hints[key], value, f"{section_name}.{key}")
+        try:
+            kwargs[key] = coerce_value(hints[key], value)
+        except ValueError as error:
+            logger.warning(
+                f"Config value for '{section_name}.{key}' ignored, and its default "
+                f"kept: {error}."
+            )
 
     return section_type(**kwargs)
 
 
-def _coerce(target_type: Any, value: Any, label: str) -> Any:
+def coerce_value(declared: Any, value: Any) -> Any:
     """Convert a decoded JSON value to the type a config field declares.
 
-    JSON has no enums and no dataclasses, so a round trip through a file turns
-    `Color` into a dict and `RenderingBackend` into a string. Without this,
-    `default_color` came back as a plain dict and every reader of it broke on
-    attribute access.
+    JSON has no enums and no dataclasses, so a document holds an enum as its
+    value or its member's name, and a `Color` as an object. An annotation
+    that is not a plain class, or a union of them, takes the value as it is.
 
     Args:
-        target_type: The field's declared type.
-        value: The decoded value.
-        label: Dotted field name, for log messages.
+        declared: The field's annotation.
+        value: The decoded value, or one already of the declared type.
 
     Returns:
-        The coerced value, or the original if no rule applies.
+        The value as the declared type.
+
+    Raises:
+        ValueError: If it is not one.
     """
-    if isinstance(target_type, type):
-        if isinstance(value, target_type) and not isinstance(value, bool):
-            return value
+    if get_origin(declared) in (Union, UnionType):
+        members = get_args(declared)
+        if value is None and type(None) in members:
+            return None
+        for member in members:
+            if member is not type(None):
+                with contextlib.suppress(ValueError):
+                    return coerce_value(member, value)
+    elif not isinstance(declared, type):
+        return value
+    elif issubclass(declared, Enum):
+        return _coerce_enum(declared, value)
+    # `bool` is an int in Python, and neither is meant where the other is.
+    elif declared in (bool, int, float):
+        if isinstance(value, bool):
+            if declared is bool:
+                return value
+        elif declared is not bool and isinstance(value, (int, float)):
+            if declared is float or isinstance(value, int):
+                return value
+            if value.is_integer():
+                return int(value)
+    elif isinstance(value, declared):
+        return value
+    elif is_dataclass(declared) and isinstance(value, dict):
+        hints = get_type_hints(declared)
+        try:
+            return declared(
+                **{
+                    f.name: coerce_value(hints[f.name], value[f.name])
+                    for f in fields(declared)
+                    if f.name in value
+                }
+            )
+        except TypeError as error:
+            raise ValueError(str(error)) from error
+    raise ValueError(f"expected {type_names(declared)}, got {value!r}")
 
-        if is_dataclass(target_type) and isinstance(value, dict):
-            nested = {f.name for f in fields(target_type)}
-            return target_type(**{k: v for k, v in value.items() if k in nested})
 
-        if issubclass(target_type, Enum):
-            return _coerce_enum(target_type, value, label)
+def type_names(declared: Any) -> str:
+    """Name an annotation's types for a message, None left out."""
+    members = get_args(declared) or (declared,)
+    return " or ".join(
+        getattr(member, "__name__", str(member))
+        for member in members
+        if member is not type(None)
+    )
 
-    return value
 
+def _coerce_enum(enum_type: type[Enum], value: Any) -> Enum:
+    """Resolve an enum from its value, or from its member's name in any case.
 
-def _coerce_enum(enum_type: type[Enum], value: Any, label: str) -> Any:
-    """Resolve an enum from its value, or from its member name.
-
-    Args:
-        enum_type: The enum to resolve into.
-        value: A member value, or a member name such as `"DEBUG"`.
-        label: Dotted field name, for log messages.
-
-    Returns:
-        The matching member, or the enum's engine default when nothing matches.
+    Raises:
+        ValueError: If neither matches.
     """
     if isinstance(value, enum_type):
         return value
-    try:
+    # The enum is asked before its members are compared, so one that refuses
+    # a retired value by name is heard.
+    with contextlib.suppress(ValueError):
         return enum_type(value)
-    except ValueError:
-        pass
     if isinstance(value, str):
-        try:
-            return enum_type[value.upper()]
-        except KeyError:
-            pass
-
-    fallback = next(iter(enum_type))
-    logger.warning(
-        f"Config value {value!r} is not a valid {enum_type.__name__} for "
-        f"'{label}'; falling back to {fallback.name}."
-    )
-    return fallback
+        wanted = value.strip().lower()
+        for member in enum_type:
+            if wanted in (member.name.lower(), str(member.value).lower()):
+                return member
+    valid = ", ".join(member.name for member in enum_type)
+    raise ValueError(f"{value!r} is not a {enum_type.__name__} ({valid})")

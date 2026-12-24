@@ -29,10 +29,15 @@ class ActiveFrameSystem:
             dispatcher: Subscribed to for `AnimationFrameEvent`.
         """
         self._entity_manager = entity_manager
+        self._dispatcher = dispatcher
         dispatcher.subscribe(AnimationFrameEvent, self._on_frame_event)
 
     def update(self, dt: float) -> None:
         """No-op: see class docstring."""
+
+    def cleanup(self) -> None:
+        """Stop listening for frame events."""
+        self._dispatcher.unsubscribe(AnimationFrameEvent, self._on_frame_event)
 
     def _on_frame_event(self, event: AnimationFrameEvent) -> None:
         entity = self._entity_manager.get_entity(event.entity_id)

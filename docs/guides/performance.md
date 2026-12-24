@@ -209,6 +209,11 @@ that justifies the port is `TopDownSystem` at crowd scale — a dropped
 frame becoming half a frame — and the row that does not is projectiles,
 which stay declined.
 
+Separation has since come to stop at solids and to find an actor of any
+radius, which costs one overlap query per actor that was pushed: 1000
+clumped went from 3.2 to 4.3 ms, 1000 uniform from 1.1 to 1.5 and 200
+actors from 0.21 to 0.29, over a world with no solids in it.
+
 The flocking row is a measurement rather than a configuration: the Python
 steering path now pins its own index to `accelerate=False`, because a
 "Python path" that indexes natively is not one, and because a parity
@@ -894,6 +899,25 @@ Ten shapes are pinned by digest in `tests/test_kits_procgen_wfc.py`,
 including the RNG's end state, because a reordering could land the same
 grid while leaving the stream elsewhere.
 
+#### Propagating from undecided cells
+
+Constraints used to spread only from cells already decided. They now
+spread from any cell that has been narrowed, each way across a rule, and
+ties are broken in an order drawn from the stream rather than in reading
+order. The grid a seed produces is therefore a different one from the
+table above, and each costs more:
+
+| Grid | from decided cells, ms | from every narrowed cell, ms |
+| --- | ---: | ---: |
+| 16x16 | 1.47 | 2.29 |
+| 32x32 | 6.33 | 9.52 |
+| 64x64 | 29.67 | 42.55 |
+
+What it buys is not having to start again. On a 12x12 grid with water and
+rock pinned three cells apart, which leaves one way through, 130 of 300
+seeds ran into a contradiction on the first attempt before, and none do
+now.
+
 #### What this did to the native case
 
 Procgen was listed beside pathfinding as RFC-0003's best-value claim, and
@@ -915,6 +939,26 @@ Before the fix the same row read 3.5 seconds, where a port would have
 looked unavoidable. This is the third row where ADR 0004's Decision 6 --
 the algorithmic question before the boundary -- changed the verdict and
 not merely the reasoning.
+
+
+### Procedural generation -- connecting points
+
+`build_graph` and `delaunay_edges` over points scattered uniformly, ms:
+
+| Points | `build_graph` before | after | `delaunay_edges` before | after |
+| ---: | ---: | ---: | ---: | ---: |
+| 50 | 5.72 | 1.15 | 26.42 | 4.47 |
+| 100 | 21.41 | 5.14 | 120.06 | 13.71 |
+| 200 | 151.98 | 21.60 | 528.52 | 48.18 |
+| 400 | 1416.60 | 135.23 | 1906.34 | 179.39 |
+
+Prim's algorithm rescanned every pair for each edge it added; it now keeps
+each outside point's shortest edge into the tree. The triangulation rebuilt
+its edge map for every flip; it now keeps the map and looks again only at
+the edges around a flip. The edges are the ones there were, but where four
+points lie on a circle, as on a square grid, either diagonal is right and
+the other one may come out. Flips were also capped at 1000, so a cloud of
+400 points came back only partly Delaunay; it now comes back whole.
 
 
 ### A* -- what one query costs

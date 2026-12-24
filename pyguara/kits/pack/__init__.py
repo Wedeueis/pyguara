@@ -1,10 +1,8 @@
 """Shared-blackboard coordination vocabulary for a pack of AI agents.
 
-Genre-specific to squad/pack-tactics games, not any one animal or demo:
-role tagging, group commands, threat/retreat bookkeeping, and per-member
-flanking-vector assignment, all read/write helpers over a shared
-`pyguara.ai.blackboard.Blackboard`. `examples/vinagre_matilha` is this kit's
-first consumer.
+For squad and pack-tactics games: role tagging, group commands,
+threat/retreat bookkeeping, and per-member flanking-vector assignment,
+all read/write helpers over a shared `pyguara.ai.blackboard.Blackboard`.
 """
 
 from pyguara.kits.pack.pack import (

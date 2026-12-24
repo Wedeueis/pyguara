@@ -383,7 +383,7 @@ def _setup_container(
     # Before the window, the renderer or the physics engine exist -- the
     # only point at which changing `display.backend` still decides anything.
     if configure is not None:
-        configure(config_manager.config)
+        config_manager.adjust(configure)
 
     # 3. Logging System
     debug_cfg = config_manager.config.debug
@@ -450,7 +450,10 @@ def _setup_container(
     disp_cfg = config_manager.config.display
 
     win_config = disp_cfg
-    crash.note("renderer", "headless" if headless else disp_cfg.backend.value)
+    # What this launch runs on. The setting stays what the player chose, so
+    # that a launch that had to fall back does not decide the next one.
+    backend = disp_cfg.backend
+    crash.note("renderer", "headless" if headless else backend.value)
 
     # Select backend based on configuration
     if headless:
@@ -460,10 +463,6 @@ def _setup_container(
             HeadlessUIRenderer,
             HeadlessWindowBackend,
         )
-
-        # Nothing renders, so real-time frame pacing only slows the test down:
-        # Clock.tick(0) (see Application.run()) skips its sleep entirely.
-        disp_cfg.fps_target = 0
 
         headless_window_backend = HeadlessWindowBackend()
         window = Window(win_config, headless_window_backend)
@@ -484,7 +483,7 @@ def _setup_container(
         # No RenderGraph registered: Application's lookup gracefully falls
         # back to `_render_direct()` when the container has none at all,
         # which is exactly the single-pass path a headless test wants.
-    elif disp_cfg.backend == RenderingBackend.WGPU:
+    elif backend is RenderingBackend.WGPU:
         # The native renderer, in a winit window (`NativeWindow`). A texture
         # is RGBA bytes decoded in Rust (`ImageTexture`), uploaded to the GPU
         # the first time it is drawn.
@@ -526,7 +525,7 @@ def _setup_container(
                 f"No usable GPU ({error}); starting on the software renderer, "
                 f"as display.software_fallback asks."
             )
-            disp_cfg.backend = RenderingBackend.PYGAME
+            backend = RenderingBackend.PYGAME
             crash.note("renderer", "pygame (software fallback: no usable GPU)")
         else:
             container.register_instance(Window, window)
@@ -551,7 +550,7 @@ def _setup_container(
             wgpu_graph.add_pass(FinalPass(input_fbo_name="world"))
             container.register_instance(RenderGraph, wgpu_graph)
 
-    if not headless and disp_cfg.backend == RenderingBackend.PYGAME:
+    if not headless and backend is RenderingBackend.PYGAME:
         # The software Pygame backend. Imported here, not at the top, so a game on
         # wgpu never loads pygame at all.
         require_pygame('display.backend = "pygame"')
@@ -590,7 +589,7 @@ def _setup_container(
     # `pygame.time.Clock`, and wgpu has the same contract without pygame.
     if headless:
         container.register_instance(Clock, FixedClock())  # type: ignore[type-abstract]
-    elif disp_cfg.backend == RenderingBackend.WGPU:
+    elif backend is RenderingBackend.WGPU:
         # pygame's contract without pygame: see `WallClock`.
         container.register_instance(Clock, WallClock())  # type: ignore[type-abstract]
     else:
@@ -606,7 +605,7 @@ def _setup_container(
         from pyguara.input.backends.null_backend import NullInputBackend
 
         input_backend = NullInputBackend()
-    elif disp_cfg.backend == RenderingBackend.WGPU:
+    elif backend is RenderingBackend.WGPU:
         from pyguara.input.backends.native_backend import NativeInputBackend
 
         input_backend = NativeInputBackend()
@@ -684,7 +683,7 @@ def _setup_container(
 
     # The texture loader for the backend. Headless takes the native one, which
     # decodes without a window or SDL.
-    if headless or disp_cfg.backend == RenderingBackend.WGPU:
+    if headless or backend is RenderingBackend.WGPU:
         from pyguara.graphics.backends.wgpu.textures import NativeImageLoader
 
         res_manager.register_loader(NativeImageLoader())
