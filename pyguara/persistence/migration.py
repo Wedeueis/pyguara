@@ -6,6 +6,7 @@ compatibility as game schemas evolve.
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -121,13 +122,17 @@ class MigrationManager:
             from_version: Starting schema version.
 
         Returns:
-            Ordered list of migrations to apply.
+            Ordered list of migrations to apply, empty at the current version.
 
         Raises:
-            ValueError: If no migration path exists.
+            ValueError: If a step is missing, or `from_version` is newer than
+                the current version.
         """
-        if from_version >= self.current_version:
-            return []
+        if from_version > self.current_version:
+            raise ValueError(
+                f"Data version ({from_version}) is newer than current version "
+                f"({self.current_version}). Downgrade migrations not supported."
+            )
 
         path: list[Migration] = []
         version = from_version
@@ -148,14 +153,16 @@ class MigrationManager:
     def migrate(self, data: dict[str, Any], from_version: int) -> dict[str, Any]:
         """Migrate data from an older schema version to the current one.
 
-        Applies all necessary migrations in sequence.
+        Applies all necessary migrations in sequence, to a copy: `data` is
+        left as it was, whether or not they succeed.
 
         Args:
             data: The data dictionary to migrate.
             from_version: The schema version of the data.
 
         Returns:
-            Migrated data at current_version.
+            Migrated data at current_version, or `data` itself when it is
+            there already.
 
         Raises:
             ValueError: If no migration path exists.
@@ -165,12 +172,6 @@ class MigrationManager:
             logger.debug(f"Data already at current version {self.current_version}")
             return data
 
-        if from_version > self.current_version:
-            raise ValueError(
-                f"Data version ({from_version}) is newer than current version "
-                f"({self.current_version}). Downgrade migrations not supported."
-            )
-
         path = self.get_migration_path(from_version)
 
         logger.info(
@@ -178,7 +179,7 @@ class MigrationManager:
             f"({len(path)} migrations)"
         )
 
-        result = data
+        result = copy.deepcopy(data)
         for migration in path:
             try:
                 result = migration.apply(result)

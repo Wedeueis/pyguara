@@ -5,6 +5,13 @@ from datetime import datetime
 from enum import Enum
 from typing import Protocol, runtime_checkable
 
+DEFAULT_MAX_SAVE_BYTES = 256 * 1024 * 1024
+"""The largest save handled by default, as a file and once decompressed."""
+
+
+class SaveTooLargeError(Exception):
+    """A save is larger, or decompresses to more, than the limit allows."""
+
 
 class SerializationFormat(Enum):
     """Supported formats for object serialization."""
@@ -132,6 +139,22 @@ class BackupCapableStorage(Protocol):
 
         Returns:
             Where it was moved, or None if there was nothing to move.
+        """
+        ...
+
+
+@runtime_checkable
+class ExistenceCheckingStorage(Protocol):
+    """A backend that can say whether a key exists without listing them all.
+
+    Optional, for the same reason as `BackupCapableStorage`.
+    """
+
+    def exists(self, key: str) -> bool:
+        """Whether a value is stored under a key.
+
+        Args:
+            key: Unique identifier for the data.
         """
         ...
 

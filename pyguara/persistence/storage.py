@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 import platformdirs
 
 from pyguara.log import get_logger
+from pyguara.persistence.types import DEFAULT_MAX_SAVE_BYTES, SaveTooLargeError
 
 logger = get_logger(__name__)
 
@@ -24,6 +25,42 @@ _BACKUP_SUFFIX = ".bak"
 # A primary that failed to decode is moved aside under this suffix rather
 # than deleted, so it can still be inspected after the fact.
 _CORRUPT_SUFFIX = ".corrupt"
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    """Write every byte of `data`; one `os.write` may take only some of them.
+
+    Raises:
+        OSError: If a write fails, or takes nothing.
+    """
+    remaining = memoryview(data)
+    while remaining:
+        written = os.write(fd, remaining)
+        if written <= 0:
+            raise OSError(f"The disk took none of the last {len(remaining)} bytes")
+        remaining = remaining[written:]
+
+
+def require_directory_name(name: str, what: str) -> str:
+    """Return `name` if it names one directory and nothing outside it.
+
+    Separators of every platform are refused on all of them, so a name that
+    works where the game is written works where it is played.
+
+    Args:
+        name: The directory's name.
+        what: What the name is, for the message.
+
+    Raises:
+        ValueError: If it is empty, `.` or `..`, or holds a path separator, a
+            colon or a null.
+    """
+    if not name or name in (".", "..") or any(c in name for c in "/\\:\0"):
+        raise ValueError(
+            f"{what} must be the non-empty name of one directory, without '..', "
+            f"'/', '\\' or ':', got {name!r}"
+        )
+    return name
 
 
 def _atomic_write_bytes(path: str, data: bytes) -> None:
@@ -45,7 +82,7 @@ def _atomic_write_bytes(path: str, data: bytes) -> None:
     # Create temp file in the same directory to ensure same filesystem
     fd, temp_path = tempfile.mkstemp(dir=dir_path, prefix=_TEMP_PREFIX)
     try:
-        os.write(fd, data)
+        _write_all(fd, data)
         os.fsync(fd)  # Ensure data is flushed to disk
         os.close(fd)
         fd = -1  # Mark as closed
@@ -98,21 +135,25 @@ def user_data_path(
         app_author: Vendor name, used only on Windows, where the
             convention nests under it. Defaults to `app_name`.
         subdir: Optional directory beneath the app directory, e.g.
-            `"saves"`, to keep saves apart from logs or caches.
+            `"saves"`, to keep saves apart from logs or caches. A relative
+            path such as `"saves/run"` nests.
 
     Returns:
         The absolute path, which exists by the time this returns.
 
     Raises:
-        ValueError: If `app_name` is empty.
+        ValueError: If `app_name`, `app_author` or a part of `subdir` is not
+            the name of a single directory.
         OSError: If the directory cannot be created.
     """
-    if not app_name:
-        raise ValueError("app_name must be a non-empty string")
+    require_directory_name(app_name, "app_name")
+    if app_author:
+        require_directory_name(app_author, "app_author")
 
     path = platformdirs.user_data_dir(app_name, app_author, roaming=False)
     if subdir:
-        path = os.path.join(path, subdir)
+        parts = [require_directory_name(p, "subdir") for p in subdir.split("/")]
+        path = os.path.join(path, *parts)
     os.makedirs(path, exist_ok=True)
     return path
 
@@ -132,14 +173,24 @@ class FileStorageBackend:
 
     SUFFIX = ".save"
 
-    def __init__(self, base_path: str = "saves") -> None:
+    def __init__(
+        self, base_path: str = "saves", *, max_bytes: int = DEFAULT_MAX_SAVE_BYTES
+    ) -> None:
         """Initialize the file storage.
 
         Args:
             base_path: Directory where files will be stored. Created by the
                 first save.
+            max_bytes: The largest file that is read. A larger one raises
+                `SaveTooLargeError` rather than filling memory.
+
+        Raises:
+            ValueError: If `max_bytes` is not positive.
         """
+        if max_bytes <= 0:
+            raise ValueError(f"max_bytes must be positive, got {max_bytes}")
         self.base_path = base_path
+        self.max_bytes = max_bytes
         self._sweep_temp_files()
 
     @classmethod
@@ -170,7 +221,7 @@ class FileStorageBackend:
             A backend rooted at the resolved path.
 
         Raises:
-            ValueError: If `app_name` is empty.
+            ValueError: If a name is not that of a single directory.
             OSError: If the directory cannot be created.
         """
         return cls(base_path=user_data_path(app_name, app_author, subdir=subdir))
@@ -216,12 +267,21 @@ class FileStorageBackend:
             blob: The bytes to store.
 
         Returns:
-            True if the write succeeded, False on an OS-level failure.
+            True if the write succeeded, False on an OS-level failure or when
+            the blob is larger than `max_bytes`, which could not be read back.
 
         Raises:
             ValueError: If the key is not filesystem-safe.
         """
         path = self._path_for(key)
+        if len(blob) > self.max_bytes:
+            logger.error(
+                "Save refused for '%s': %d bytes, and this storage reads %d",
+                key,
+                len(blob),
+                self.max_bytes,
+            )
+            return False
         self._rotate_backup(path, key)
         try:
             os.makedirs(self.base_path, exist_ok=True)
@@ -250,10 +310,8 @@ class FileStorageBackend:
         if not os.path.exists(path):
             return
         try:
-            with open(path, "rb") as f:
-                previous = f.read()
-            _atomic_write_bytes(path + _BACKUP_SUFFIX, previous)
-        except OSError as e:
+            _atomic_write_bytes(path + _BACKUP_SUFFIX, self._read(path, key))
+        except (OSError, SaveTooLargeError) as e:
             logger.warning("Could not back up '%s' before overwriting: %s", key, e)
 
     def load(self, key: str) -> bytes | None:
@@ -267,18 +325,41 @@ class FileStorageBackend:
 
         Raises:
             ValueError: If the key is not filesystem-safe.
+            SaveTooLargeError: If the file is larger than `max_bytes`.
         """
         path = self._path_for(key)
         if not os.path.exists(path):
             return None
         try:
-            with open(path, "rb") as f:
-                blob = f.read()
+            blob = self._read(path, key)
             logger.debug("Loaded '%s' (%d bytes)", key, len(blob))
             return blob
         except OSError as e:
             logger.error("Load failed for '%s': %s", key, e, exc_info=True)
             return None
+
+    def exists(self, key: str) -> bool:
+        """Whether a file is stored under a key.
+
+        Args:
+            key: Unique identifier for the data.
+
+        Raises:
+            ValueError: If the key is not filesystem-safe.
+        """
+        return os.path.isfile(self._path_for(key))
+
+    def _read(self, path: str, key: str) -> bytes:
+        # Reads one byte past the limit instead of asking for the size, which
+        # may change between the question and the read.
+        with open(path, "rb") as f:
+            blob = f.read(self.max_bytes + 1)
+        if len(blob) > self.max_bytes:
+            raise SaveTooLargeError(
+                f"The file of '{key}' is larger than the {self.max_bytes} bytes "
+                f"this storage reads"
+            )
+        return blob
 
     def delete(self, key: str) -> bool:
         """Delete the file for a key.
@@ -318,13 +399,13 @@ class FileStorageBackend:
 
         Raises:
             ValueError: If the key is not filesystem-safe.
+            SaveTooLargeError: If the file is larger than `max_bytes`.
         """
         path = self._path_for(key) + _BACKUP_SUFFIX
         if not os.path.exists(path):
             return None
         try:
-            with open(path, "rb") as f:
-                return f.read()
+            return self._read(path, key)
         except OSError as e:
             logger.error("Backup read failed for '%s': %s", key, e)
             return None
