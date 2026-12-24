@@ -107,6 +107,7 @@ struct Component {
 struct Sample {
     tick: i64,
     record: Vec<u8>,
+    mask: u64,
     values: Vec<Option<Vec<f64>>>,
 }
 
@@ -361,7 +362,7 @@ impl NativeInterpolator {
             active: false,
             written: Written::Nothing,
         });
-        remote.history.push(Sample { tick, record: record.to_vec(), values });
+        remote.history.push(Sample { tick, record: record.to_vec(), mask, values });
         if remote.history.len() > limit {
             remote.history.remove(0);
         }
@@ -424,7 +425,9 @@ impl NativeInterpolator {
                 let index = history.partition_point(|sample| sample.tick as f64 <= render);
                 if index == 0 {
                     Plan::Hold(0)
-                } else if history[index - 1].record == history[index].record {
+                } else if history[index - 1].mask == history[index].mask
+                    && history[index - 1].record == history[index].record
+                {
                     Plan::Hold(index - 1)
                 } else {
                     let older = &history[index - 1];
@@ -452,9 +455,12 @@ impl NativeInterpolator {
                     let newer = &history[index];
                     for (index, component) in &remote.write {
                         let index = *index;
-                        let (Some(Some(old)), Some(Some(new))) =
-                            (older.values.get(index), newer.values.get(index))
-                        else {
+                        let Some(Some(old)) = older.values.get(index) else {
+                            continue; // It begins with the newer sample.
+                        };
+                        let Some(Some(new)) = newer.values.get(index) else {
+                            // It ended here, so it stays as it last was.
+                            writes.push((component.clone_ref(py), index, old.clone()));
                             continue;
                         };
                         let fields = self.components[index]

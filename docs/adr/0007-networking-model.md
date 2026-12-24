@@ -72,7 +72,11 @@ read that session. So an invite is a secret, and a new one is made per session.
 **6. Only authenticated traffic counts against a peer.** A UDP source address is spoofable,
 so throttling or kicking by address before the MAC check would let a stranger remove a real
 player with forged packets. Unauthenticated datagrams share one global budget, which can
-delay a joiner and nothing else.
+delay a joiner and nothing else. A datagram from a player's address is spared that budget
+only if it is of a kind a connected client seals, which the MAC check then accepts or drops;
+a request to join from there is dropped unread. A panic is blamed on a peer only once their
+packet has passed the check. What waits for Python is limited per peer as well as in all, so
+one player cannot fill the inbox of the others.
 
 **7. A sans-IO core under one mutex.** The core takes datagrams and a time step, and returns
 datagrams and messages, with no socket, thread or clock inside. A seeded in-process network

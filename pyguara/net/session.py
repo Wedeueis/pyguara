@@ -39,8 +39,10 @@ _MAX_VERSION_BYTES = 64
 _MAX_REFUSAL_BYTES = 1024
 
 # More than this before the host's answer means something is wrong: a reliable message
-# can't be dropped silently, so the session ends instead.
+# can't be dropped silently, so the session ends instead. Two full level transfers
+# fit, which is more than a lost welcome's resend leaves time for.
 _MAX_MESSAGES_BEFORE_WELCOME = 16_384
+_MAX_BYTES_BEFORE_WELCOME = 32 * 1024 * 1024
 
 _WELCOME = b"\x01"
 _REFUSED = b"\x02"
@@ -477,6 +479,7 @@ class ClientSession:
         # Channels aren't ordered against each other, so a reliable message can overtake
         # the welcome when the welcome's packet is lost. Dropping it would be permanent.
         self._early: list[MessageDelivered] = []
+        self._early_bytes = 0
 
     @property
     def joined(self) -> bool:
@@ -519,15 +522,22 @@ class ClientSession:
                 events.append(MessageReceived(event.peer, event.channel, event.data))
             elif not self._ended:
                 self._early.append(event)
-                if len(self._early) > _MAX_MESSAGES_BEFORE_WELCOME:
+                self._early_bytes += len(event.data)
+                if (
+                    len(self._early) > _MAX_MESSAGES_BEFORE_WELCOME
+                    or self._early_bytes > _MAX_BYTES_BEFORE_WELCOME
+                ):
                     self._ended = True
                     self._early.clear()
+                    self._transport.close()
                     events.append(
                         SessionFailed(
                             "Too much data before being admitted.",
                             EndCode.TOO_MUCH_EARLY_DATA,
                         )
                     )
+            return
+        if self._ended:
             return
         if len(event.data) == 2 and event.data[:1] == _WELCOME and not self._joined:
             self._joined = True
