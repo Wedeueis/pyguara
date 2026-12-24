@@ -14,12 +14,13 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from pyguara.log import get_logger
+from pyguara.studio.agent.journal import Journal
 from pyguara.studio.model.snapshot import SceneDiff, SceneSnapshot, diff_snapshots
-from pyguara.studio.session import StudioSession
+from pyguara.studio.session import ApprovalMode, StudioSession
 
 logger = get_logger(__name__)
 
@@ -155,14 +156,18 @@ class StudioHarness:
         """Write the current frame to a PNG and report what is in it.
 
         Args:
-            name: The file name, without an extension. Defaults to the
-                frame number, zero-padded so a directory listing sorts in
-                order.
+            name: The file name, without a folder or an extension. Defaults
+                to the frame number, zero-padded so a directory listing
+                sorts in order.
 
         Returns:
             The capture, or None when there is nothing to read -- a
             headless backend with no surface and no framebuffer.
+
+        Raises:
+            ValueError: If `name` would put the file outside `out_dir`.
         """
+        path = self._capture_path(name)
         image = self._compose()
         if image is None:
             logger.warning(
@@ -172,7 +177,6 @@ class StudioHarness:
             return None
 
         self._out_dir.mkdir(parents=True, exist_ok=True)
-        path = self._out_dir / f"{name or f'frame_{self._frame:04d}'}.png"
         image.save(path)
 
         world = self._world_image()
@@ -184,6 +188,28 @@ class StudioHarness:
             blank=is_flat(image),
             world_flat=None if world is None else is_flat(world),
         )
+
+    def _capture_path(self, name: str | None) -> Path:
+        """Return where a capture called `name` goes, always in `out_dir`.
+
+        Raises:
+            ValueError: If `name` is not a plain file name, or the file is a
+                link to one somewhere else.
+        """
+        if name is None:
+            name = f"frame_{self._frame:04d}"
+        # Windows' rules everywhere: they split on both slashes and drives.
+        plain = PureWindowsPath(name).name == name and name not in ("", ".", "..")
+        if not plain or not name.isprintable():
+            raise ValueError(
+                f"A capture's name is a file name with no folder in it, got {name!r}."
+            )
+        path = self._out_dir / f"{name}.png"
+        if path.is_symlink():
+            raise ValueError(
+                f"'{path}' is a link; a capture is not written through it."
+            )
+        return path
 
     def _compose(self) -> RgbaImage | None:
         """Return the composed frame, UI included, or None.
@@ -415,6 +441,8 @@ def open_headless(
     container_factory: Any = None,
     seed: int | None = 0,
     fixed_clock: bool = True,
+    journal: Journal | None = None,
+    approval_mode: ApprovalMode = ApprovalMode.AUTO,
 ) -> StudioHarness:
     """Boot an application with no visible window and open a harness on it.
 
@@ -437,6 +465,8 @@ def open_headless(
             chose, which is a fresh seed per run.
         fixed_clock: Advance every frame by exactly one sixtieth of a
             second rather than by wall-clock time.
+        journal: Where to record actions. In memory by default.
+        approval_mode: How edits requested by an agent are handled.
 
     Returns:
         The harness, with the scene active and no frame stepped yet.
@@ -445,7 +475,7 @@ def open_headless(
 
     from pyguara.application.application import Application
     from pyguara.events.dispatcher import EventDispatcher
-    from pyguara.prefabs.registry import ComponentRegistry
+    from pyguara.studio.services import services_of
 
     if container_factory is not None:
         container = container_factory()
@@ -467,11 +497,17 @@ def open_headless(
     scene = scene_factory(container.get(EventDispatcher))
     application.begin(scene)
 
+    services = services_of(container)
     session = StudioSession(
         scene.entity_manager,
         scene_name=scene.name,
         project_root=(project_root or Path.cwd()).resolve(),
-        component_registry=container.get(ComponentRegistry),
+        component_registry=services.component_registry,
+        journal=journal,
+        approval_mode=approval_mode,
+        scene_io=services.scene_io,
+        config_manager=services.config_manager,
+        resource_manager=services.resource_manager,
     )
     harness = StudioHarness(application, session, out_dir=out_dir)
     # So `run_frames` and `capture_frame` work over this session.

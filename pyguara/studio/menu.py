@@ -7,7 +7,7 @@ and one journal, and a menu can only offer what an operation offers.
 
 The menus are Scene (file commands), Edit (undo and redo), Entity,
 View (panels and layout), Run (play controls) and Agent (the approval
-mode and the journal).
+mode and the journal). The shortcuts they show are handled here too.
 """
 
 from __future__ import annotations
@@ -87,6 +87,84 @@ class StudioMenus:
         finally:
             imgui.end()
 
+    def handle_shortcuts(self) -> None:
+        """Run what a menu's shortcut was pressed for. Called once per frame.
+
+        Not while a text field has the keyboard, nor in the middle of a drag,
+        which an undo or a Play would cut through. While the game plays, only
+        the Run menu's: the other keys are the game's.
+        """
+        io = imgui.get_io()
+        if io.want_text_input or imgui.is_mouse_down(imgui.MouseButton_.left):
+            return
+        for chord, action in self._run_shortcuts():
+            if imgui.is_key_chord_pressed(chord):
+                action()
+        session = self._session()
+        if session is None or session.playing:
+            return
+        for chord, action in self._edit_shortcuts():
+            if imgui.is_key_chord_pressed(chord):
+                action()
+
+    def _run_shortcuts(self) -> tuple[tuple[int, Callable[[], None]], ...]:
+        """Return the Run menu's keys and what each does."""
+        play = self._play_panel()
+        if play is None:
+            return ()
+
+        def step() -> None:
+            if play.paused:
+                play.request_step()
+
+        key = imgui.Key
+        return (
+            (int(key.f5), play.toggle_pause),
+            (int(key.mod_shift) | int(key.f5), play.stop),
+            (int(key.f10), step),
+        )
+
+    def _edit_shortcuts(self) -> tuple[tuple[int, Callable[[], None]], ...]:
+        """Return the Scene and Edit menus' keys and what each does."""
+        key = imgui.Key
+        ctrl = int(key.mod_ctrl)
+        return (
+            (ctrl | int(key.s), self._save),
+            (ctrl | int(key.z), self._undo),
+            (ctrl | int(key.y), self._redo),
+            (ctrl | int(key.d), self._duplicate),
+            (int(key.delete), self._delete),
+            (int(key.escape), lambda: self._selection().clear()),
+        )
+
+    # ----------------------------------------------------------------
+    # What a menu item and its shortcut both do
+    # ----------------------------------------------------------------
+
+    def _save(self) -> None:
+        """Save the open scene under its own name."""
+        self._invoke("scene", {"operation": "save"})
+
+    def _undo(self) -> None:
+        """Take back the last edit."""
+        self._invoke("history", {"operation": "undo"})
+
+    def _redo(self) -> None:
+        """Make the last undone edit again."""
+        self._invoke("history", {"operation": "redo"})
+
+    def _duplicate(self) -> None:
+        """Copy the selected entity, if one is selected."""
+        selected = self._selected_id()
+        if selected is not None:
+            self._invoke("duplicate_entity", {"entity_id": selected})
+
+    def _delete(self) -> None:
+        """Remove the selected entity, if one is selected."""
+        selected = self._selected_id()
+        if selected is not None:
+            self._invoke("destroy_entity", {"entity_id": selected})
+
     # ----------------------------------------------------------------
     # The menus
     # ----------------------------------------------------------------
@@ -100,7 +178,7 @@ class StudioMenus:
 
         can_write = session is not None and session.scene_io is not None
         if imgui.menu_item("Save Scene", "Ctrl+S", False, can_write)[0]:
-            self._invoke("scene", {"operation": "save"})
+            self._save()
 
         if imgui.begin_menu("Open Scene", can_write):
             try:
@@ -112,7 +190,7 @@ class StudioMenus:
             self._invoke("scene", {"operation": "new"})
 
         imgui.separator()
-        if imgui.menu_item_simple("Quit", "Alt+F4"):
+        if imgui.menu_item_simple("Quit"):
             self._quit()
 
     def _scene_items(self) -> None:
@@ -132,20 +210,22 @@ class StudioMenus:
         """Edit: the history, and acting on the selection."""
         session = self._session()
         stack = session.stack if session is not None else None
-        can_undo = bool(stack and stack.can_undo)
-        can_redo = bool(stack and stack.can_redo)
+        editable = session is not None and not session.playing
+        can_undo = bool(editable and stack and stack.can_undo)
+        can_redo = bool(editable and stack and stack.can_redo)
 
         if imgui.menu_item("Undo", "Ctrl+Z", False, can_undo)[0]:
-            self._invoke("history", {"operation": "undo"})
+            self._undo()
         if imgui.menu_item("Redo", "Ctrl+Y", False, can_redo)[0]:
-            self._invoke("history", {"operation": "redo"})
+            self._redo()
         imgui.separator()
 
         selected = self._selected_id()
-        if imgui.menu_item("Duplicate", "Ctrl+D", False, selected is not None)[0]:
-            self._invoke("duplicate_entity", {"entity_id": selected})
-        if imgui.menu_item("Delete Entity", "Del", False, selected is not None)[0]:
-            self._invoke("destroy_entity", {"entity_id": selected})
+        can_edit = editable and selected is not None
+        if imgui.menu_item("Duplicate", "Ctrl+D", False, can_edit)[0]:
+            self._duplicate()
+        if imgui.menu_item("Delete Entity", "Del", False, can_edit)[0]:
+            self._delete()
         if imgui.menu_item("Deselect", "Esc", False, selected is not None)[0]:
             self._selection().clear()
 
@@ -177,7 +257,7 @@ class StudioMenus:
         result = self._invoke("list_components", {}, record=False)
         names = []
         if result is not None and isinstance(result.get("components"), list):
-            names = [str(item.get("name", item)) for item in result["components"]]
+            names = [str(name) for name in result["components"]]
         if not names:
             imgui.text_disabled("no components registered")
             return
@@ -201,9 +281,13 @@ class StudioMenus:
             imgui.text_disabled("no application attached")
             return
 
-        label = "Resume" if play.paused else "Pause"
+        label = "Play"
+        if play.playing:
+            label = "Resume" if play.paused else "Pause"
         if imgui.menu_item_simple(label, "F5"):
             play.toggle_pause()
+        if imgui.menu_item("Stop", "Shift+F5", False, play.playing)[0]:
+            play.stop()
         if imgui.menu_item("Step One Frame", "F10", False, play.paused)[0]:
             play.request_step()
 
@@ -404,8 +488,8 @@ class StudioMenus:
                 logger.warning(f"Menu action '{name}' failed: {error}")
                 self._attachment.layer.toasts.error(f"{name}: {error}")
             return None
-        data = payload.get("data")
-        return data if isinstance(data, dict) else payload
+        returned = payload["result"]
+        return returned if isinstance(returned, dict) else {}
 
 
 def _version() -> str:

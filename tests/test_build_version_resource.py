@@ -21,7 +21,7 @@ import pytest
 from click.testing import CliRunner
 
 from pyguara.cli import version_resource
-from pyguara.cli.build import build
+from pyguara.cli.build import _version_text, build
 from pyguara.cli.version_resource import VersionInfo
 
 pytest.importorskip("PyInstaller")
@@ -142,19 +142,21 @@ def test_the_version_comes_from_the_games_pyproject(tmp_path: Path) -> None:
     result = _dry_run(entry, tmp_path, "--name", "Game")
 
     assert result.exit_code == 0, result.output
-    written = tmp_path / "dist" / "build" / "version_info.txt"
+    written = tmp_path / "dist" / ".pyguara-build" / "version_info.txt"
     assert f"--version-file {written}" in result.output
-    assert "'0.3.1'" in written.read_text(encoding="utf-8")
-    assert "'Game.exe'" in written.read_text(encoding="utf-8")
+    assert not written.exists(), "a dry run writes nothing"
+    text = _version_text(entry, "Game", None, None, None)
+    assert text is not None
+    assert "'0.3.1'" in text
+    assert "'Game.exe'" in text
 
 
 def test_the_flag_overrides_the_pyproject(tmp_path: Path) -> None:
     entry = _game(tmp_path, '[project]\nname = "game"\nversion = "0.3.1"\n')
 
-    result = _dry_run(entry, tmp_path, "--game-version", "1.0.0")
+    text = _version_text(entry, "Game", "1.0.0", None, None)
 
-    assert result.exit_code == 0, result.output
-    text = (tmp_path / "dist" / "build" / "version_info.txt").read_text("utf-8")
+    assert text is not None
     assert "'1.0.0'" in text
     assert "0.3.1" not in text
 

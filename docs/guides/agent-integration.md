@@ -175,9 +175,15 @@ pyguara studio mcp --mode ask --journal .studio/journal.jsonl
 
 In `ask` mode every edit is queued rather than applied, carrying **the
 diff it would produce** — so you decide against the consequence rather
-than the request. Approve or reject them from the Journal panel, or from
-`approvals` over the wire. A rejection reason goes in the journal, where
-the agent can read it back and learn what not to propose again.
+than the request. In the editor, approve or reject them from the Journal
+panel. An agent cannot approve, its own edits or another's; it can only
+withdraw them. A rejection reason goes in the journal, where the agent can
+read it back and learn what not to propose again. A standalone server has
+nobody in it to approve, so there `ask` collects proposals.
+
+Running frames, capturing, saving and rewinding the history are refused in
+`ask` and `plan`: none of them can be shown to you first. See
+[Approval modes](../systems/studio.md#approval-modes).
 
 In `plan` mode nothing is applied at all and every edit comes back
 described. Useful for "tell me what you would do".

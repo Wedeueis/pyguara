@@ -35,18 +35,12 @@ def _history(session: StudioSession, arguments: dict[str, Any]) -> Any:
         return outcome.to_dict()
     if operation == "undo_to":
         index = arguments.get("index")
-        if not isinstance(index, int):
+        if not isinstance(index, int) or isinstance(index, bool):
             raise OperationError("'undo_to' needs an integer 'index'.")
-        before = session.snapshot()
-        reverted = session.stack.undo_to(index)
-        session.journal.record(
-            session.actor, "undo_to", detail={"index": index, "reverted": reverted}
-        )
-        from pyguara.studio.model.snapshot import diff_snapshots
-
+        outcome = session.undo_to(index)
         return {
-            "reverted": reverted,
-            "diff": diff_snapshots(before, session.snapshot()).to_dict(),
+            "reverted": outcome.description["reverted"],
+            "diff": outcome.diff.to_dict(),
         }
 
     raise OperationError(
@@ -90,14 +84,22 @@ OPERATIONS: tuple[Operation, ...] = (
         summary="List, undo, redo or rewind the edit history.",
         detail=(
             "operation: 'list' shows the stacks, 'undo'/'redo' move one "
-            "step, 'undo_to' takes an 'index' and rewinds to it."
+            "step, 'undo_to' takes an 'index' and rewinds to it. Outside "
+            "'auto' mode only a person may move it."
         ),
         risk=RiskClass.EDIT,
+        verb_risks={
+            "list": RiskClass.READ,
+            "undo": RiskClass.EDIT,
+            "redo": RiskClass.EDIT,
+            "undo_to": RiskClass.EDIT,
+        },
         parameters=schema(
             {
                 "operation": {
                     "type": "string",
                     "enum": ["list", "undo", "redo", "undo_to"],
+                    "default": "list",
                 },
                 "index": {
                     "type": "integer",
@@ -134,14 +136,21 @@ OPERATIONS: tuple[Operation, ...] = (
         summary="List, approve or reject edits waiting for a person.",
         detail=(
             "Only used when the session's approval mode is 'ask', in which "
-            "case every edit is queued with the diff it would make."
+            "case every edit is queued with the diff it would make. Only a "
+            "person can approve; anyone can reject, to withdraw an edit."
         ),
         risk=RiskClass.EDIT,
+        verb_risks={
+            "list": RiskClass.READ,
+            "approve": RiskClass.EDIT,
+            "reject": RiskClass.EDIT,
+        },
         parameters=schema(
             {
                 "operation": {
                     "type": "string",
                     "enum": ["list", "approve", "reject"],
+                    "default": "list",
                 },
                 "pending_id": {
                     "type": "string",

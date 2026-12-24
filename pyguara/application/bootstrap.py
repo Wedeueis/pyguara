@@ -287,6 +287,16 @@ def create_sandbox_application(
     return _sandbox_on(container)
 
 
+def create_headless_container() -> DIContainer:
+    """Build the engine container on the headless graphics backend.
+
+    What `create_headless_application()` runs on, handed over before an
+    `Application` is built from it, as `create_container()` does. It draws
+    nothing and loads no texture, so it needs no GPU.
+    """
+    return _setup_container(headless=True)
+
+
 def create_headless_application(
     register_sections: RegisterSections | None = None,
 ) -> Application:

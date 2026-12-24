@@ -1,8 +1,8 @@
 """Reflection-based component editing for the selected entity.
 
-Dispatches on each field's runtime value type, not its annotation,
-which is a string under `from __future__ import annotations`. A frozen
-dataclass is drawn read-only.
+The fields are the ones `describe_component` reports, so what is shown
+here is what an agent is told: a class with properties is included, and
+private state is not. A field with no JSON form is drawn read-only.
 
 Where an accepted edit goes depends on who attached the panel. Under
 `attach_studio` it becomes the `set_field` operation, with history,
@@ -13,18 +13,20 @@ A refused or failed edit is reported.
 
 from __future__ import annotations
 
-import dataclasses
+import enum
+import weakref
 from typing import Any
 
 from imgui_bundle import imgui
 
-from pyguara.common.types import Color, Vector2
 from pyguara.ecs.component import Component
 from pyguara.ecs.manager import EntityManager
 from pyguara.log import get_logger
 from pyguara.studio.agent.journal import Actor
+from pyguara.studio.model.schema import ComponentSchema, describe_component
 from pyguara.studio.model.values import encode
 from pyguara.studio.panels.base import EditorPanel, PanelContext
+from pyguara.studio.panels.widgets import ValueEditor
 
 logger = get_logger(__name__)
 
@@ -45,6 +47,11 @@ class InspectorPanel(EditorPanel):
         """
         super().__init__("Inspector", visible=visible)
         self._attachment = attachment
+        self._editor = ValueEditor()
+        # Reflecting over a class each frame costs more than drawing it.
+        self._schemas: weakref.WeakKeyDictionary[type[Component], ComponentSchema] = (
+            weakref.WeakKeyDictionary()
+        )
 
     def draw(self, context: PanelContext) -> None:
         """Draw the selected entity's components.
@@ -82,10 +89,22 @@ class InspectorPanel(EditorPanel):
                 imgui.text_disabled("No components.")
                 return
 
-            for component in sorted(components, key=lambda c: type(c).__name__):
-                self._draw_component(manager, entity_id, component)
+            playing = self._is_playing()
+            if playing:
+                imgui.text_disabled("Playing. Press Stop to edit.")
+            imgui.begin_disabled(playing)
+            try:
+                for component in sorted(components, key=lambda c: type(c).__name__):
+                    self._draw_component(manager, entity_id, component)
+            finally:
+                imgui.end_disabled()
         finally:
             imgui.end()
+
+    def _is_playing(self) -> bool:
+        """Whether the session would refuse an edit because the game plays."""
+        session = None if self._attachment is None else self._attachment.session
+        return session is not None and getattr(session, "playing", False)
 
     def _draw_component(
         self, manager: EntityManager, entity_id: str, component: Component
@@ -97,41 +116,47 @@ class InspectorPanel(EditorPanel):
             entity_id: The owning entity.
             component: The component to draw.
         """
-        component_type = type(component)
-        name = component_type.__name__
-        frozen = self._is_frozen(component)
-        header = f"{name}  [frozen]" if frozen else name
-
-        if not imgui.collapsing_header(header):
+        schema = self._schema_of(type(component))
+        name = schema.name
+        if not imgui.collapsing_header(f"{name}  [frozen]" if schema.frozen else name):
             return
 
         imgui.push_id(name)
         try:
-            # Widened to `object` first: `is_dataclass` is a TypeGuard, and
-            # narrowing the `Component` protocol through it leaves mypy with
-            # an empty intersection, so it calls the rest of this block
-            # unreachable.
-            instance: object = component
-            if not dataclasses.is_dataclass(instance):
-                # Not every component is a dataclass; there is nothing to
-                # reflect over, so show the value rather than nothing.
-                imgui.text_disabled(repr(component))
-                return
-
-            fields = dataclasses.fields(instance)
-            if not fields:
+            if not schema.fields:
                 imgui.text_disabled("No fields.")
                 return
 
-            for field in fields:
+            for field in schema.fields:
                 value = getattr(component, field.name, None)
-                changed, new_value = self._draw_field(
-                    field.name, value, read_only=frozen
+                if not field.editable:
+                    imgui.text_disabled(f"{field.name}: {value!r}")
+                    continue
+                edited = self._editor.draw(
+                    f"{entity_id}.{name}.{field.name}",
+                    field.name,
+                    value,
+                    real=field.type_name == "float",
                 )
-                if changed:
-                    self.write(manager, entity_id, component, field.name, new_value)
+                if edited is not None:
+                    self.write(
+                        manager,
+                        entity_id,
+                        component,
+                        field.name,
+                        edited.value,
+                        coalesce=edited.coalesce,
+                    )
         finally:
             imgui.pop_id()
+
+    def _schema_of(self, component_type: type[Component]) -> ComponentSchema:
+        """Return a component's schema, reflecting over each class once."""
+        schema = self._schemas.get(component_type)
+        if schema is None:
+            schema = describe_component(component_type)
+            self._schemas[component_type] = schema
+        return schema
 
     def write(
         self,
@@ -140,6 +165,8 @@ class InspectorPanel(EditorPanel):
         component: Component,
         field_name: str,
         value: Any,
+        *,
+        coalesce: bool = False,
     ) -> None:
         """Apply one accepted field edit.
 
@@ -159,6 +186,8 @@ class InspectorPanel(EditorPanel):
             component: The component being edited.
             field_name: The field that changed.
             value: Its new value.
+            coalesce: Fold into the previous edit of the same field, for one
+                step of a drag.
         """
         if self._attachment is None:
             setattr(component, field_name, value)
@@ -180,8 +209,10 @@ class InspectorPanel(EditorPanel):
                 # Through the same encoder the operation surface uses, so a
                 # `Vector2` or a `Color` crosses as the object shape an
                 # agent would send rather than as a Python instance the
-                # schema does not describe.
-                "value": encode(value),
+                # schema does not describe. An enum goes by name, as the
+                # schema lists it.
+                "value": value.name if isinstance(value, enum.Enum) else encode(value),
+                "coalesce": coalesce,
             },
             actor=Actor.HUMAN,
         )
@@ -189,96 +220,3 @@ class InspectorPanel(EditorPanel):
             self.report(
                 f"{entity_id}.{type(component).__name__}.{field_name}: {result.error}"
             )
-
-    @staticmethod
-    def _is_frozen(component: Component) -> bool:
-        """Whether `component` is a frozen dataclass.
-
-        Args:
-            component: The component to test.
-
-        Returns:
-            True if assignment to its fields would raise.
-        """
-        params = getattr(type(component), "__dataclass_params__", None)
-        return bool(getattr(params, "frozen", False))
-
-    def _draw_field(
-        self, label: str, value: Any, *, read_only: bool
-    ) -> tuple[bool, Any]:
-        """Draw one field, returning whether it changed and its new value.
-
-        Dispatch is on `type(value)` exactly -- not `isinstance` -- for
-        `bool`/`int`, because `bool` is a subclass of `int` and an
-        `isinstance(value, int)` arm would draw every checkbox as a number
-        field.
-
-        Args:
-            label: The field name.
-            value: Its current value.
-            read_only: Draw it without editing.
-
-        Returns:
-            `(changed, new_value)`. `new_value` is `value` when unchanged.
-        """
-        if read_only or not self._is_editable(value):
-            imgui.text_disabled(f"{label}: {value!r}")
-            return False, value
-
-        # Each arm binds its own names: ImGui returns `(changed, value)`
-        # with a different value type per widget, and reusing one pair
-        # would pin it to whichever came first.
-        if type(value) is bool:
-            bool_changed, bool_value = imgui.checkbox(label, value)
-            return bool_changed, bool_value
-
-        if type(value) is int:
-            int_changed, int_value = imgui.input_int(label, value)
-            return int_changed, int_value
-
-        if type(value) is float:
-            float_changed, float_value = imgui.drag_float(label, value)
-            return float_changed, float_value
-
-        if type(value) is str:
-            str_changed, str_value = imgui.input_text(label, value)
-            return str_changed, str_value
-
-        if isinstance(value, Vector2):
-            # Vector2 is immutable, so an edit replaces the whole value rather than assigning to .x/.y.
-            vec_changed, vec_value = imgui.drag_float2(label, [value.x, value.y])
-            if not vec_changed:
-                return False, value
-            return True, Vector2(vec_value[0], vec_value[1])
-
-        if isinstance(value, Color):
-            col_changed, col_value = imgui.color_edit4(
-                label,
-                [value.r / 255.0, value.g / 255.0, value.b / 255.0, value.a / 255.0],
-            )
-            if not col_changed:
-                return False, value
-            return True, Color(
-                int(round(col_value[0] * 255)),
-                int(round(col_value[1] * 255)),
-                int(round(col_value[2] * 255)),
-                int(round(col_value[3] * 255)),
-            )
-
-        # _is_editable gates every arm above, so this is unreachable.
-        imgui.text_disabled(f"{label}: {value!r}")
-        return False, value
-
-    @staticmethod
-    def _is_editable(value: Any) -> bool:
-        """Whether `_draw_field` has an editor for this value.
-
-        Args:
-            value: The value to test.
-
-        Returns:
-            True if an editing widget exists for it.
-        """
-        return type(value) in (bool, int, float, str) or isinstance(
-            value, Vector2 | Color
-        )

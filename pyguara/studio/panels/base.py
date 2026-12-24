@@ -11,12 +11,16 @@ selection without a window anywhere.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pyguara.ecs.manager import EntityManager
 from pyguara.log import get_logger
 from pyguara.studio.selection import Selection
+
+if TYPE_CHECKING:
+    from pyguara.studio.session import StudioSession
 
 logger = get_logger(__name__)
 
@@ -37,6 +41,14 @@ class PanelContext:
 
     entity_manager: EntityManager | None
     selection: Selection
+
+
+SessionProvider = Callable[[], "StudioSession | None"]
+"""Returns the session over the scene on screen, or None before there is one.
+
+What a panel keeps instead of a session, which is replaced on every scene
+switch: one that is held goes on editing a world that is gone.
+"""
 
 
 class EditorPanel(ABC):

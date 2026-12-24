@@ -76,11 +76,19 @@ def _scene(session: StudioSession, arguments: dict[str, Any]) -> Any:
 def _save_scene(session: StudioSession, arguments: dict[str, Any]) -> Any:
     """Write the open scene to storage."""
     scene_io = _scene_io(session)
-    name = str(arguments.get("name") or session.scene_name or "")
+    session.require_editing("save")
+    name = str(arguments.get("name") or scene_io.open_name or session.scene_name or "")
     if not name:
         raise OperationError(
             "No name to save under, and the session does not know the "
             "scene's either. Pass 'name'."
+        )
+    lost = scene_io.left_out(name)
+    if lost:
+        raise OperationError(
+            f"Saving over '{name}' would lose what could not be read from it: "
+            f"{', '.join(lost)}. Register those components (see the "
+            f"log), or save under another 'name'."
         )
     if not scene_io.save(name):
         raise OperationError(
@@ -97,6 +105,7 @@ def _save_scene(session: StudioSession, arguments: dict[str, Any]) -> Any:
 def _open_scene(session: StudioSession, arguments: dict[str, Any]) -> Any:
     """Replace the open scene's contents with a save."""
     scene_io = _scene_io(session)
+    session.require_editing("open")
     name = str(require(arguments, "name"))
     if not scene_io.exists(name):
         known = ", ".join(scene_io.saves()) or "none"
@@ -110,6 +119,7 @@ def _open_scene(session: StudioSession, arguments: dict[str, Any]) -> Any:
     return {
         "opened": name,
         "entities": sum(1 for _ in session.world.get_all_entities()),
+        "left_out": list(scene_io.left_out(name)),
     }
 
 
@@ -144,16 +154,24 @@ OPERATIONS: tuple[Operation, ...] = (
         name="scene",
         summary="Save, open, empty or list scenes.",
         detail=(
-            "operation: 'save' writes the open scene (defaulting to its "
-            "own name) and clears the history, because undoing past a "
-            "save leaves the file and the world disagreeing. 'open' "
-            "replaces the open scene's contents with a saved one -- not "
-            "undoable, and it clears the history too, since every command "
-            "on it describes a world that no longer exists. 'new' empties "
+            "operation: 'save' writes the open scene (defaulting to the "
+            "save it was opened from, else its own name) and clears the "
+            "history, because undoing past a save leaves the file and the "
+            "world disagreeing. 'open' replaces the open scene's contents "
+            "with a saved one -- not undoable, and it clears the history "
+            "too, since every command on it describes a world that no "
+            "longer exists. Its 'left_out' names what could not be built, "
+            "and saving over that file is then refused. 'new' empties "
             "the scene, which *is* one undoable entry. 'list' reports the "
             "names 'open' accepts."
         ),
         risk=RiskClass.WRITE_DISK,
+        verb_risks={
+            "save": RiskClass.WRITE_DISK,
+            "open": RiskClass.RUN,
+            "new": RiskClass.EDIT,
+            "list": RiskClass.READ,
+        },
         parameters=schema(
             {
                 "operation": {
@@ -164,8 +182,8 @@ OPERATIONS: tuple[Operation, ...] = (
                 "name": {
                     "type": "string",
                     "description": (
-                        "The save's name. Required by 'open'; 'save' "
-                        "defaults to the open scene's own name."
+                        "The save's name. Required by 'open'; for 'save', "
+                        "where to write it."
                     ),
                 },
             },

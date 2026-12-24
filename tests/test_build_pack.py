@@ -96,8 +96,8 @@ def test_build_with_pack_bundles_the_pack_not_the_folder(
         ],
     )
     assert result.exit_code == 0, result.output
-    pack = tmp_path / "dist" / "build" / "Game.pak"
-    assert pack.is_file(), "the pack is baked even on a dry run, to be inspected"
+    pack = tmp_path / "dist" / ".pyguara-build" / "Game.pak"
+    assert not (tmp_path / "dist").exists(), "a dry run writes nothing"
     separator = ";" if sys.platform == "win32" else ":"
     assert f"{pack}{separator}." in result.output
     assert f"{project / 'assets'}{separator}assets" not in result.output

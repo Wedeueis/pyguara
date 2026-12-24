@@ -15,13 +15,13 @@ import json
 
 from imgui_bundle import imgui
 
+from pyguara.studio.agent.journal import Actor
 from pyguara.studio.ops.registry import (
     OperationRegistry,
     OperationResult,
     RiskClass,
 )
-from pyguara.studio.panels.base import EditorPanel, PanelContext
-from pyguara.studio.session import StudioSession
+from pyguara.studio.panels.base import EditorPanel, PanelContext, SessionProvider
 
 _RISK_COLOURS: dict[RiskClass, tuple[float, float, float, float]] = {
     RiskClass.READ: (0.7, 0.85, 1.0, 1.0),
@@ -44,7 +44,7 @@ class CommandPalette(EditorPanel):
 
     def __init__(
         self,
-        session: StudioSession,
+        session_provider: SessionProvider,
         registry: OperationRegistry,
         *,
         visible: bool = False,
@@ -52,13 +52,13 @@ class CommandPalette(EditorPanel):
         """Initialize the palette.
 
         Args:
-            session: The session operations act on.
+            session_provider: Returns the session operations act on.
             registry: The operations to offer.
             visible: Whether it draws from the first frame. Hidden by
                 default: it is summoned, not watched.
         """
         super().__init__("Commands", visible=visible)
-        self._session = session
+        self._session_provider = session_provider
         self._registry = registry
         self._filter = ""
         self._selected: str | None = None
@@ -231,11 +231,14 @@ class CommandPalette(EditorPanel):
             )
             return
 
+        session = self._session_provider()
+        if session is None:
+            self._argument_error = "No scene is open."
+            return
+
         self._argument_error = None
-        # Attributed to the session's current actor, which for a palette
-        # click is the human at the keyboard.
         self._result = self._registry.invoke(
-            self._session, self._selected, arguments, actor=self._session.actor
+            session, self._selected, arguments, actor=Actor.HUMAN
         )
 
     @staticmethod

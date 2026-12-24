@@ -39,6 +39,30 @@ class SceneIO:
         """
         self._serializer = serializer
         self._scene_provider = scene_provider
+        self._open_name: str | None = None
+        self._left_out: dict[str, tuple[str, ...]] = {}
+
+    @property
+    def open_name(self) -> str | None:
+        """The save the open scene's contents came from or last went to.
+
+        None until one is opened or saved: the scene is then its own code's.
+        """
+        return self._open_name
+
+    def left_out(self, name: str) -> tuple[str, ...]:
+        """Return what opening the save `name` could not build.
+
+        Saving over that file would lose it for good.
+
+        Args:
+            name: The save key.
+
+        Returns:
+            Each as `entity.Component`. Empty when nothing was left out, or
+            the save was not opened here.
+        """
+        return self._left_out.get(name, ())
 
     @property
     def scene(self) -> Any:
@@ -63,9 +87,11 @@ class SceneIO:
             True when the data reached storage.
         """
         scene = self.scene
-        if scene is None:
+        if scene is None or not self._serializer.save_scene(scene, name):
             return False
-        return bool(self._serializer.save_scene(scene, name))
+        self._open_name = name
+        self._left_out.pop(name, None)
+        return True
 
     def load(self, name: str) -> bool:
         """Replace the open scene's contents with the save under `name`.
@@ -77,9 +103,11 @@ class SceneIO:
             True when the save was found and applied.
         """
         scene = self.scene
-        if scene is None:
+        if scene is None or not self._serializer.load_scene(scene, name):
             return False
-        return bool(self._serializer.load_scene(scene, name))
+        self._open_name = name
+        self._left_out[name] = tuple(self._serializer.left_out)
+        return True
 
     def saves(self) -> list[str]:
         """Return every save key the backend holds.

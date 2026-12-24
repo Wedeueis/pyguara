@@ -755,13 +755,13 @@ class TestApprovalsOperation:
         self, ops: OperationRegistry, asking: StudioSession, populated: EntityManager
     ) -> None:
         queued = _call(ops, asking, "set_enabled", entity_id="root", enabled=False)
-        _call(
-            ops,
+        approved = ops.invoke(
             asking,
             "approvals",
-            operation="approve",
-            pending_id=queued["pending_id"],
+            {"operation": "approve", "pending_id": queued["pending_id"]},
+            actor=Actor.HUMAN,
         )
+        assert approved.ok, approved.error
         assert populated.is_entity_enabled("root") is False
 
     def test_rejecting_discards_it(
