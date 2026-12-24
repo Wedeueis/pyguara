@@ -46,7 +46,12 @@ class PygameTextureFactory:
     """Factory for creating PygameTexture instances from raw image data."""
 
     def create_from_bytes(
-        self, path: str, data: bytes, width: int, height: int
+        self,
+        path: str,
+        data: bytes,
+        width: int,
+        height: int,
+        smooth: bool = False,
     ) -> Texture:
         """Create a PygameTexture from raw RGBA pixel data.
 
@@ -55,6 +60,8 @@ class PygameTextureFactory:
             data: Raw RGBA pixel data (4 bytes per pixel).
             width: Width of the image in pixels.
             height: Height of the image in pixels.
+            smooth: Sample it bilinearly when scaled or turned, as
+                `filter: linear` in an image's meta does.
 
         Returns:
             A PygameTexture wrapping a pygame.Surface.
@@ -71,4 +78,4 @@ class PygameTextureFactory:
         if pygame.display.get_surface() is not None:
             surface = surface.convert_alpha()
 
-        return PygameTexture(path, surface)
+        return PygameTexture(path, surface, smooth=smooth)
