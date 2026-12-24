@@ -175,14 +175,22 @@ def test_the_silent_clock_ends_with_its_mixer_closed_or_not() -> None:
                 continue
         return names.count("pyguara-silent")
 
+    def settles_at(count: int) -> bool:
+        # A thread names itself once it runs, and leaves the list once it is
+        # gone: both a moment after the call that asked for it.
+        deadline = time.perf_counter() + 5
+        while clocks() != count and time.perf_counter() < deadline:
+            time.sleep(0.001)
+        return clocks() == count
+
     before = clocks()
     closed = module.NativeMixer(RATE, "silent")
     dropped = module.NativeMixer(RATE, "silent")
-    assert clocks() == before + 2
+    assert settles_at(before + 2)
     closed.close()
     del dropped
     gc.collect()
-    assert clocks() == before
+    assert settles_at(before)
 
 
 def test_the_silent_clock_keeps_time() -> None:
