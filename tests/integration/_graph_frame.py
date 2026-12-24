@@ -115,7 +115,7 @@ def composite(backend: Backend) -> Any:
 
 
 def composite_unlit(backend: Backend) -> Any:
-    """With no light map the world is multiplied by itself, as it always was."""
+    """With no light map the world is copied as it is."""
     from pyguara.graphics.pipeline.passes import CompositePass
 
     manager = backend.graph.fbo_manager

@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from pyguara.graphics.pipeline.buffers import COMPOSITE_FBO_NAME  # re-exported
 from pyguara.graphics.pipeline.device import FullscreenShader
+from pyguara.graphics.pipeline.passes.final_pass import BLIT
 from pyguara.graphics.pipeline.render_pass import BaseRenderPass
 
 if TYPE_CHECKING:
@@ -29,7 +30,7 @@ fn fragment(in: Varying) -> @location(0) vec4<f32> {
 }
 """,
 )
-"""World times light map, the same in both sources."""
+"""World times light map."""
 
 
 class CompositePass(BaseRenderPass):
@@ -37,10 +38,9 @@ class CompositePass(BaseRenderPass):
 
     This pass:
     1. Reads from the world FBO (rendered sprites)
-    2. Reads from the light FBO (accumulated lights), or the world again
-       when there is none, so an unlit scene passes through squared --
-       as it always has
-    3. Multiplies them together (world * light)
+    2. Reads from the light FBO (accumulated lights)
+    3. Multiplies them together (world * light), or copies the world when
+       nothing has made a light map
     4. Writes to the composite FBO (or screen if no post-processing)
     """
 
@@ -77,12 +77,15 @@ class CompositePass(BaseRenderPass):
         world_fbo = manager.get(self._world_fbo_name)
         if world_fbo is None:
             return
-        light_fbo = manager.get(self._light_fbo_name) or world_fbo
+        light_fbo = manager.get(self._light_fbo_name)
         output = (
             manager.get_or_create(self._output_fbo_name)
             if self._output_fbo_name is not None
             else None
         )
+        if light_fbo is None:
+            graph.device.run(BLIT, {"u_texture": world_fbo}, {}, output)
+            return
         graph.device.run(
             COMPOSITE, {"u_world": world_fbo, "u_lightmap": light_fbo}, {}, output
         )

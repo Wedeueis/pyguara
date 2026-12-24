@@ -877,13 +877,10 @@ impl NativeGpu {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        // Linear and repeating: ModernGL's defaults for a framebuffer's
-        // texture, which every effect was written against. An effect that
-        // offsets its UVs near an edge reads the far side, there and here.
+        // Linear, and clamped: an effect that offsets its UVs near an edge
+        // reads the edge, not the far side of the screen.
         let input_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("pyguara inputs"),
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()

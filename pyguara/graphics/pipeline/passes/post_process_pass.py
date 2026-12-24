@@ -84,10 +84,7 @@ class PostProcessPass(BaseRenderPass):
         result_fbo = self._stack.process(input_fbo) if enabled_effects else input_fbo
         if result_fbo.name != self._output_fbo_name:
             output_fbo = graph.fbo_manager.get_or_create(self._output_fbo_name)
-            # A copy: no blending.
-            graph.device.run(
-                BLIT, {"u_texture": result_fbo}, {}, output_fbo, blend="replace"
-            )
+            graph.device.run(BLIT, {"u_texture": result_fbo}, {}, output_fbo)
 
     def on_resize(self, width: int, height: int) -> None:
         """Handle viewport resize.

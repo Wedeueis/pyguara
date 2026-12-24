@@ -57,7 +57,7 @@ class RecordingDevice(GraphicsDevice):
         uniforms: Any,
         output: Any,
         *,
-        blend: Any = "alpha",
+        blend: Any = "replace",
         viewport: Any = None,
         clear: Any = None,
     ) -> None:

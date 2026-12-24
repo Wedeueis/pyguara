@@ -63,6 +63,20 @@ class TestLightCollection:
         assert green == 200 / 255 * 0.5
         assert blue == 250 / 255 * 0.5
 
+    def test_removing_the_ambient_light_brings_the_default_back(self) -> None:
+        entity_manager = EntityManager()
+        system = LightingSystem(entity_manager)
+        default = system.get_ambient_normalized()
+        entity = entity_manager.create_entity()
+        entity.add_component(AmbientLight(color=Color(255, 0, 0), intensity=1.0))
+        system.update(0.016)
+        assert system.get_ambient_normalized() != default
+
+        entity_manager.remove_entity(entity.id)
+        system.update(0.016)
+
+        assert system.get_ambient_normalized() == default
+
 
 class TestScreenSpaceTransform:
     """The transform must be `Camera2D`'s, and only applied once."""

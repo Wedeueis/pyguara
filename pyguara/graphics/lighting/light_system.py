@@ -82,8 +82,9 @@ class LightingSystem:
         """
         self._entity_manager = entity_manager
         self._lights: list[LightData] = []
-        self._ambient_color: Color = Color(30, 30, 40)
-        self._ambient_intensity: float = 0.3
+        self._no_ambient = AmbientLight()
+        self._ambient_color: Color = self._no_ambient.color
+        self._ambient_intensity: float = self._no_ambient.intensity
         # Per-light flicker phase, keyed by entity id. Pruned each frame
         # so a destroyed light does not leave its phase behind forever.
         self._flicker_phases: dict[str, float] = {}
@@ -133,13 +134,14 @@ class LightingSystem:
         self._lights.clear()
         self._occluders.update()
 
-        # Query ambient light (use first found)
+        # The first ambient light found, or the default when there is none
+        # (any more).
+        ambient = self._no_ambient
         for entity in self._entity_manager.get_entities_with(AmbientLight):
             ambient = entity.get_component(AmbientLight)
-            if ambient is not None:
-                self._ambient_color = ambient.color
-                self._ambient_intensity = ambient.intensity
-                break
+            break
+        self._ambient_color = ambient.color
+        self._ambient_intensity = ambient.intensity
 
         # Query all lights
         live_flickers: set[str] = set()

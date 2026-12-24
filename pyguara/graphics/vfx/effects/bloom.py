@@ -27,14 +27,11 @@ THRESHOLD = FullscreenShader(
 fn fragment(in: Varying) -> @location(0) vec4<f32> {
     let color = textureSample(u_texture, input_sampler, in.uv);
     let luminance = dot(color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
-    if (luminance > params.u_threshold) {
-        // Soft knee - gradual transition
-        let knee = params.u_threshold * 0.5;
-        var soft = clamp((luminance - params.u_threshold + knee) / (2.0 * knee), 0.0, 1.0);
-        soft = soft * soft;
-        return vec4<f32>(color.rgb * soft, 1.0);
-    }
-    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    // Nothing at the threshold, all of it half as far again. The knee has a
+    // least width: smoothstep between two equal edges is not a number.
+    let knee = max(params.u_threshold * 0.5, 0.0001);
+    let glow = smoothstep(params.u_threshold, params.u_threshold + knee, luminance);
+    return vec4<f32>(color.rgb * glow, 1.0);
 }
 """,
 )
@@ -66,8 +63,9 @@ COMPOSITE = FullscreenShader(
     "bloom_composite",
     inputs=("u_scene", "u_bloom"),
     uniforms=(Uniform("u_intensity"),),
-    # The tonemap is `bloom_composite.frag`'s: identity below the knee,
-    # asymptotic to 1.0 above it. See that file for why.
+    # The tonemap is the identity below the knee, so mid-tones keep the
+    # brightness they were lit for, and asymptotic to 1.0 above it, so two
+    # over-bright pixels stay different.
     wgsl="""
 const KNEE: f32 = 0.8;
 
@@ -92,7 +90,8 @@ class BloomEffect(PostProcessEffect):
     """Bloom effect for glowing bright areas.
 
     Parameters:
-        threshold: Brightness level above which pixels glow (default: 0.8).
+        threshold: Brightness level above which pixels glow (default: 0.8),
+            faintly just past it and fully from 1.5 times it.
         intensity: Strength of the glow (default: 1.0).
         blur_passes: Number of blur iterations (default: 2).
     """
