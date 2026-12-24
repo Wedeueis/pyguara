@@ -10,7 +10,7 @@ import msgpack
 from pyguara.common.types import Color, Rect, Vector2
 from pyguara.persistence.types import SerializationFormat
 
-_HASHABLE_TAGS = frozenset({"Vector2", "frozenset"})
+_HASHABLE_TAGS = frozenset({"Vector2", "Color", "frozenset"})
 """The tagged values that can be members of a set once decoded."""
 
 # --- Pre-processing for JSON ---

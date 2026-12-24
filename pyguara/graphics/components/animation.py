@@ -478,9 +478,13 @@ def _step_cursor(
     mode = clip.playback_mode
 
     if total_frames == 1:
-        # Nothing to advance through; a one-frame ONCE clip still has to
-        # stop, or `is_finished` never becomes true.
-        if mode is PlaybackMode.ONCE:
+        # Nothing to advance through; a one-frame clip that ends still has
+        # to stop, or `is_finished` never becomes true.
+        if mode is PlaybackMode.LOOP_TIMES:
+            animator._loops_done += frames_advanced
+        if mode is PlaybackMode.ONCE or (
+            mode is PlaybackMode.LOOP_TIMES and animator._loops_done >= clip.loop_count
+        ):
             animator._playing = False
             animator._current_time = 0.0
         return []
@@ -505,6 +509,9 @@ def _step_cursor(
     if mode is PlaybackMode.LOOP_TIMES:
         raw = previous_index + frames_advanced
         crossed = list(range(previous_index + 1, raw + 1))
+        # The last frame there is, counted as `raw` is, from the start of
+        # the loop now playing.
+        last = (clip.loop_count - animator._loops_done) * total_frames - 1
         animator._loops_done += raw // total_frames
         if animator._loops_done >= clip.loop_count:
             animator._current_frame_index = total_frames - 1
@@ -512,8 +519,7 @@ def _step_cursor(
             animator._playing = False
             # Trim what never played: the clip stopped at the end of its
             # last loop, so anything past that was not crossed.
-            allowed = clip.loop_count * total_frames - 1
-            return [index for index in crossed if index <= allowed]
+            return [index for index in crossed if index <= last]
         animator._current_frame_index = raw % total_frames
         return crossed
 

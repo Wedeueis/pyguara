@@ -290,11 +290,12 @@ Coordinate = tuple[float, float] | list[float] | Vector2
 """Anything accepted where a 2D coordinate is expected."""
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True, init=False)
 class Color:
     """An RGBA colour, one byte per channel.
 
-    A backend-agnostic value type. Channels are coerced to `int` and clamped
+    A backend-agnostic value type, immutable like `Vector2`: `Color.WHITE` is
+    one object everybody shares. `with_alpha()` makes a variant. Channels are coerced to `int` and clamped
     to 0-255 on construction, so colour arithmetic that overshoots -- a fade,
     a brightness multiplier, an out-of-range HSV conversion -- saturates
     instead of handing a backend a value it cannot represent.
@@ -330,12 +331,14 @@ class Color:
     LIGHT_GREY: ClassVar[Color]
     DARK_GREY: ClassVar[Color]
 
-    def __post_init__(self) -> None:
-        """Coerce every channel to an int within 0-255."""
-        self.r = _clamp_channel(self.r)
-        self.g = _clamp_channel(self.g)
-        self.b = _clamp_channel(self.b)
-        self.a = _clamp_channel(self.a)
+    def __init__(self, r: float, g: float, b: float, a: float = 255) -> None:
+        """Take each channel, coerced to an int within 0-255."""
+        # The only way to set a field of a frozen dataclass.
+        write = object.__setattr__
+        write(self, "r", _clamp_channel(r))
+        write(self, "g", _clamp_channel(g))
+        write(self, "b", _clamp_channel(b))
+        write(self, "a", _clamp_channel(a))
 
     @staticmethod
     def from_hex(hex_str: str) -> Color:

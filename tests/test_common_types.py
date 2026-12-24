@@ -5,6 +5,7 @@ tests cover the surface the decision (ticket 05) called for, since no
 dedicated test file existed for `common/types.py` before this ticket.
 """
 
+import dataclasses
 import math
 import platform
 
@@ -22,10 +23,14 @@ class TestColor:
         assert Color(1, 2, 3, 4) == Color(1, 2, 3, 4)
         assert Color(1, 2, 3, 4) != Color(1, 2, 3, 5)
 
-    def test_mutability(self) -> None:
-        c = Color(1, 2, 3)
-        c.r = 200
-        assert c.r == 200
+    def test_it_cannot_be_changed_in_place(self) -> None:
+        """`Color.WHITE` is one object the whole process shares."""
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            Color.WHITE.a = 0  # type: ignore[misc]
+        assert Color(255, 255, 255, 255) == Color.WHITE
+
+    def test_it_can_be_a_key(self) -> None:
+        assert {Color(1, 2, 3): "x"}[Color(1, 2, 3)] == "x"
 
     def test_from_hex_six_digit(self) -> None:
         assert Color.from_hex("#FF00AA") == Color(255, 0, 170)

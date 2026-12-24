@@ -15,12 +15,14 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from pyguara.animation.easing import EasingType
 from pyguara.animation.timeline import Animatable
-from pyguara.animation.tween import Tween
+from pyguara.animation.tween import Tween, TweenState
 from pyguara.common.components import Transform
+from pyguara.common.types import Color, Vector2
 from pyguara.ecs.component import BaseComponent
 from pyguara.ecs.entity import Entity
 from pyguara.ecs.manager import EntityManager
@@ -34,7 +36,7 @@ class PropertyPathError(Exception):
     """Raised when a property path does not resolve on an entity."""
 
 
-@dataclass
+@dataclass(eq=False)
 class Binding:
     """One tween, plus where to write its value.
 
@@ -52,12 +54,15 @@ class Binding:
             drives `transform.position` on a transform that was not already
             interpolating, so `TweenSystem` can put it back when the tween
             ends and never clears a flag something else owns.
+        ran: Whether the tween has played. One that has, and is stopped, is
+            over; one that has not is still to be started.
     """
 
     animatable: Animatable
     apply: Callable[[Any], None]
     path: str = ""
     interpolated: Transform | None = None
+    ran: bool = False
 
 
 class Tweener(BaseComponent):
@@ -100,10 +105,8 @@ def resolve_property(entity: Entity, path: str) -> TweenTarget:
     the rest walk attributes from there, so `"transform.position"`,
     `"sprite.color"` and `"sprite.color.a"` all work.
 
-    The write goes through the *last* container, replacing the final
-    attribute rather than mutating it. That is the only approach that
-    works for a value type: `Vector2` is immutable and `Color`'s channels
-    are clamped on construction, so neither can be changed in place.
+    A channel of a `Vector2` or a `Color` is written by replacing the whole
+    value where it is held, since neither can be changed in place.
 
     Args:
         entity: The entity to resolve against.
@@ -134,9 +137,11 @@ def resolve_property(entity: Entity, path: str) -> TweenTarget:
             f"{path!r}. Add the component before tweening it."
         ) from error
 
+    # What holds `container`, and under which name.
+    holder: Any = entity
     for segment in segments[1:-1]:
         try:
-            container = getattr(container, segment)
+            holder, container = container, getattr(container, segment)
         except AttributeError as error:
             raise PropertyPathError(
                 f"Property path {path!r} does not resolve: "
@@ -151,12 +156,27 @@ def resolve_property(entity: Entity, path: str) -> TweenTarget:
         )
 
     held = container
+    apply: Callable[[Any], None] = partial(setattr, held, final)
+    if isinstance(held, (Color, Vector2)):
+        apply = partial(_write_channel, holder, segments[-2], final)
     return TweenTarget(
         current=getattr(container, final),
-        apply=lambda value: setattr(held, final, value),
+        apply=apply,
         container=held,
         attribute=final,
     )
+
+
+def _write_channel(holder: Any, name: str, channel: str, value: float) -> None:
+    """Give `holder` the colour or vector it has under `name`, one channel changed."""
+    held = getattr(holder, name)
+    if isinstance(held, Color):
+        channels = {"r": held.r, "g": held.g, "b": held.b, "a": held.a}
+        channels[channel] = round(value)
+        setattr(holder, name, Color(**channels))
+    else:
+        axes = {"x": held.x, "y": held.y, channel: value}
+        setattr(holder, name, Vector2(axes["x"], axes["y"]))
 
 
 def _interpolate_position_tween(target: TweenTarget) -> Transform | None:
@@ -233,8 +253,9 @@ def tween_property(
         entity.add_component(Tweener())
     tweener = entity.get_component(Tweener)
 
-    if replace:
-        stop_property(entity, path)
+    # A tween taking over from another on the same path takes its transform
+    # too, without a break in how it is drawn.
+    interpolated = _stop(tweener, path) if replace else None
 
     tween = Tween(
         start_value=target.current,
@@ -252,7 +273,7 @@ def tween_property(
             animatable=tween,
             apply=target.apply,
             path=path,
-            interpolated=_interpolate_position_tween(target),
+            interpolated=interpolated or _interpolate_position_tween(target),
         )
     )
     return tween
@@ -286,11 +307,49 @@ def bind_tween(
     if not entity.has_component(Tweener):
         entity.add_component(Tweener())
     tweener = entity.get_component(Tweener)
-    if replace:
-        stop_property(entity, path)
-    binding = Binding(animatable=animatable, apply=target.apply, path=path)
+    interpolated = _stop(tweener, path) if replace else None
+    binding = Binding(
+        animatable=animatable,
+        apply=target.apply,
+        path=path,
+        interpolated=interpolated or _interpolate_position_tween(target),
+    )
     tweener.bindings.append(binding)
     return binding
+
+
+def _stop(tweener: Tweener, path: str | None) -> Transform | None:
+    """Stop and drop the bindings on `path`, or all of them.
+
+    Returns:
+        The transform one of them had switched into interpolation, for the
+        caller to put back or to pass on.
+    """
+    interpolated: Transform | None = None
+    kept: list[Binding] = []
+    for binding in tweener.bindings:
+        if path is not None and binding.path != path:
+            kept.append(binding)
+            continue
+        binding.animatable.stop()
+        interpolated = binding.interpolated or interpolated
+        binding.interpolated = None
+    tweener.bindings[:] = kept
+    return interpolated
+
+
+def _restore_interpolation(transform: Transform | None, entity: Entity) -> None:
+    """Switch off the interpolation a position tween switched on.
+
+    Never for an entity with a `RigidBody`: physics owns the flag for the
+    life of the body, and that body still needs it.
+
+    Args:
+        transform: What the tween had switched on, or None.
+        entity: Its entity.
+    """
+    if transform is not None and not entity.has_component(RigidBody):
+        transform.interpolate = False
 
 
 def stop_property(entity: Entity, path: str) -> int:
@@ -306,11 +365,9 @@ def stop_property(entity: Entity, path: str) -> int:
     if not entity.has_component(Tweener):
         return 0
     tweener = entity.get_component(Tweener)
-    doomed = [b for b in tweener.bindings if b.path == path]
-    for binding in doomed:
-        binding.animatable.stop()
-        tweener.bindings.remove(binding)
-    return len(doomed)
+    before = len(tweener.bindings)
+    _restore_interpolation(_stop(tweener, path), entity)
+    return before - len(tweener.bindings)
 
 
 def stop_tweens(entity: Entity) -> int:
@@ -330,9 +387,7 @@ def stop_tweens(entity: Entity) -> int:
         return 0
     tweener = entity.get_component(Tweener)
     count = len(tweener.bindings)
-    for binding in tweener.bindings:
-        binding.animatable.stop()
-    tweener.bindings.clear()
+    _restore_interpolation(_stop(tweener, None), entity)
     return count
 
 
@@ -344,7 +399,8 @@ class TweenSystem:
 
     A finished binding is dropped the tick it finishes, after its final
     value has been written -- so a tween to an exact destination lands on
-    that destination rather than one frame short of it.
+    that destination rather than one frame short of it. A tween's callbacks
+    run after its value is written, so what they set stays set.
     """
 
     def __init__(self, entity_manager: EntityManager) -> None:
@@ -368,10 +424,8 @@ class TweenSystem:
 
             finished: list[Binding] = []
             for binding in list(tweener.bindings):
-                running = binding.animatable.update(dt)
-                if not self._write(binding, entity):
-                    running = False
-                if not running:
+                # A callback of an earlier one may have stopped it.
+                if binding in tweener.bindings and not self._tick(binding, entity, dt):
                     finished.append(binding)
 
             for binding in finished:
@@ -379,31 +433,27 @@ class TweenSystem:
                 # stopped it, or started a replacement on the same path.
                 if binding in tweener.bindings:
                     tweener.bindings.remove(binding)
-                self._restore_interpolation(binding, entity)
+                    _restore_interpolation(binding.interpolated, entity)
+                    binding.interpolated = None
 
-    @staticmethod
-    def _restore_interpolation(binding: Binding, entity: Entity) -> None:
-        """Put `interpolate` back after a position tween ends.
+    def _tick(self, binding: Binding, entity: Entity, dt: float) -> bool:
+        """Advance one binding, write its value, and run its callbacks.
 
-        Only for a transform this binding switched on itself -- `Binding`
-        records that, so a transform that was already interpolating is left
-        alone. And never for an entity with a `RigidBody`: physics owns
-        that flag and sets it for the life of the body, so clearing it here
-        would stop interpolating a body that still needs it. A tween can
-        finish on a physics entity if something tweened its position
-        directly.
-
-        Args:
-            binding: The finished binding.
-            entity: Its entity, checked for a `RigidBody`.
+        Returns:
+            Whether to keep it.
         """
-        transform = binding.interpolated
-        if transform is None:
-            return
-        binding.interpolated = None
-        if entity.has_component(RigidBody):
-            return
-        transform.interpolate = False
+        animatable = binding.animatable
+        if not isinstance(animatable, Tween):
+            running = animatable.update(dt)
+            return self._write(binding, entity) and running
+        if animatable.state is TweenState.IDLE:
+            return not binding.ran
+        binding.ran = True
+        if animatable._advance(dt):
+            if not self._write(binding, entity):
+                return False
+            animatable._settle()
+        return animatable.state is not TweenState.COMPLETE
 
     @staticmethod
     def _write(binding: Binding, entity: Entity) -> bool:

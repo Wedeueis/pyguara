@@ -269,6 +269,8 @@ class Timeline:
         self._loop = 0
         self._running = False
         self._complete = False
+        # Changes on each start and stop, to notice one made by a callback.
+        self._run = 0
 
     # -- Composition --
 
@@ -357,6 +359,7 @@ class Timeline:
             This timeline, so `Timeline().then(t).start()` reads as one
             expression.
         """
+        self._run += 1
         self._index = 0
         self._loop = 0
         self._complete = False
@@ -378,6 +381,7 @@ class Timeline:
         """
         for step in self._steps:
             step.halt()
+        self._run += 1
         self._running = False
         self._complete = False
         self._index = 0
@@ -405,10 +409,14 @@ class Timeline:
             return False
 
         remaining = dt
+        run = self._run
         budget = len(self._steps) + 1
         while budget > 0:
             budget -= 1
             leftover = self._steps[self._index].advance(remaining)
+            if self._run != run:
+                # A callback stopped the timeline, or started it again.
+                return self._running
             if leftover < 0:
                 return True
 
@@ -427,7 +435,8 @@ class Timeline:
         give.
 
         Returns:
-            True if a step is now current, False if the timeline finished.
+            True if a step is now current, False if the timeline finished
+            and `on_complete` did not start it again.
         """
         self._index += 1
         if self._index < len(self._steps):
@@ -444,4 +453,4 @@ class Timeline:
         self._complete = True
         if self.on_complete:
             self.on_complete()
-        return False
+        return self.is_playing
