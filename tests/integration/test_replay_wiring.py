@@ -172,8 +172,9 @@ def test_recorded_session_replays_to_the_same_entity_state(tmp_path):
     seed = record_app.start_recording(seed=42)
     assert seed == 42
 
+    record_app.begin(scene)
     for _ in range(NUM_FRAMES):
-        record_app._process_input(FIXED_DT)
+        record_app.step()
 
     replay_data = record_app.stop_recording()
     assert replay_data is not None
@@ -248,12 +249,13 @@ def test_playback_restores_the_recorded_seed(tmp_path):
     """The whole point of recording a seed. Before this it was consumed by
     nothing, so a replay re-ran the inputs against fresh randomness."""
     record_app = create_application()
-    _boot(record_app)
+    scene = _boot(record_app)
     record_app._window.poll_events = _make_poll_events(_scripted_frames())
     record_app.start_recording(seed=31337)
 
+    record_app.begin(scene)
     for _ in range(NUM_FRAMES):
-        record_app._process_input(FIXED_DT)
+        record_app.step()
 
     replay_data = record_app.stop_recording()
     assert replay_data is not None

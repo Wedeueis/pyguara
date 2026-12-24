@@ -1,6 +1,7 @@
 """Tests for the replay system."""
 
 import gzip
+import json
 import os
 import tempfile
 from datetime import datetime
@@ -16,6 +17,7 @@ from pyguara.replay.player import ReplayPlayer
 from pyguara.replay.recorder import ReplayRecorder
 from pyguara.replay.serializer import ReplaySerializer, load_replay, save_replay
 from pyguara.replay.types import (
+    FORMAT_VERSION,
     InputEventType,
     InputFrame,
     RecordedInputEvent,
@@ -849,4 +851,104 @@ class TestTheRecordedStore:
 
     def test_the_format_version_moved(self) -> None:
         """A newer replay should be recognisably newer to an older build."""
-        assert ReplayRecorder.FORMAT_VERSION >= 3
+        assert FORMAT_VERSION >= 4
+        recorder = ReplayRecorder()
+        recorder.start_recording()
+        assert recorder.stop_recording().metadata.version == FORMAT_VERSION
+
+
+def _document(**changes: object) -> dict:
+    """A valid replay file's content, with parts of it changed."""
+    document = ReplayData(
+        metadata=ReplayMetadata(version=FORMAT_VERSION, frame_count=1),
+        frames=[InputFrame(0, 0.0, 0.016)],
+    ).to_dict()
+    return {**document, **changes}
+
+
+def _frame(**event: object) -> list[dict]:
+    """One frame with one event, a key press unless changed."""
+    press = {"event_type": "KEY_DOWN", "device": "keyboard", "code": 32}
+    return [{"frame_id": 0, "timestamp": 0.0, "events": [{**press, **event}]}]
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        [],
+        "text",
+        None,
+        _document(metadata=[]),
+        _document(metadata={"version": "4"}),
+        _document(metadata={"version": 1, "seed": None}),
+        _document(frames={"0": 1}),
+        _document(frames=[1]),
+        _document(frames=[{"timestamp": 0.0}]),
+        _document(frames=[{"frame_id": 0, "timestamp": 0.0, "delta_time": -1.0}]),
+        _document(frames=[{"frame_id": 0, "timestamp": 0.0, "events": 3}]),
+        _document(frames=_frame(code="32")),
+        _document(frames=_frame(code=True)),
+        _document(frames=_frame(event_type="EXPLODE")),
+        _document(frames=_frame(event_type=["KEY_DOWN"])),
+        _document(frames=_frame(value=float("nan"))),
+        _document(frames=_frame(position=[1])),
+        _document(frames=_frame(event_type="GAMEPAD_AXIS", controller_id=0, code=99)),
+        _document(start={"accumulator": 0.0, "random_state": []}),
+        _document(start={"accumulator": 0.0, "random_state": {"root_seed": "x"}}),
+    ],
+)
+def test_a_replay_that_makes_no_sense_is_refused(
+    tmp_path: Path, document: object
+) -> None:
+    """With None, as for a missing file, and never half-way through playing."""
+    path = tmp_path / "bad.replay"
+    path.write_text(json.dumps(document))
+    assert load_replay(str(path)) is None
+
+
+@pytest.mark.parametrize("content", [b"", b"{", b"\xff\xfe", b"[" * 200_000])
+def test_a_replay_that_is_not_json_is_refused(tmp_path: Path, content: bytes) -> None:
+    for name, data in (("a.replay", content), ("a.replay.gz", content)):
+        (tmp_path / name).write_bytes(data)
+        assert load_replay(str(tmp_path / name)) is None
+    (tmp_path / "b.replay.gz").write_bytes(gzip.compress(content))
+    assert load_replay(str(tmp_path / "b.replay.gz")) is None
+
+
+def test_a_replay_that_unpacks_to_too_much_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A small archive of nothing but spaces can fill the memory."""
+    monkeypatch.setattr("pyguara.replay.serializer.MAX_REPLAY_BYTES", 10_000)
+    path = tmp_path / "bomb.replay.gz"
+    path.write_bytes(gzip.compress(b" " * 1_000_000 + b"{}"))
+    assert path.stat().st_size < 10_000
+    assert load_replay(str(path)) is None
+
+
+def test_a_save_that_fails_leaves_the_replay_that_was_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A full disk used to leave half a file under the name."""
+    path = tmp_path / "run.replay"
+    replay = ReplayData(ReplayMetadata(version=FORMAT_VERSION, seed=1), [])
+    assert save_replay(replay, str(path))
+    before = path.read_bytes()
+
+    def full(*args: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(os, "replace", full)
+    replay.metadata.seed = 2
+    assert not save_replay(replay, str(path))
+    assert path.read_bytes() == before
+    assert [p.name for p in tmp_path.iterdir()] == ["run.replay"]
+
+
+def test_an_older_replay_plays_with_what_it_lacks_left_out(tmp_path: Path) -> None:
+    path = tmp_path / "old.replay"
+    path.write_text(json.dumps(_document(metadata={"version": 1, "seed": 3})))
+    replay = load_replay(str(path))
+    assert replay is not None
+    assert replay.start is None
+    assert replay.frames[0].simulated_time is None

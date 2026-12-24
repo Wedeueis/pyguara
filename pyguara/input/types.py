@@ -5,11 +5,18 @@ from enum import Enum, auto
 
 
 class InputDevice(Enum):
-    """Physical device types."""
+    """Where an input comes from.
+
+    A gamepad's buttons and its sticks and triggers are numbered separately,
+    so a binding tells them apart: `GAMEPAD` with a `GamepadButton`, or
+    `GAMEPAD_AXIS` with a `GamepadAxis`. The device is `GAMEPAD` everywhere
+    else, such as in `PlayerRouter`.
+    """
 
     KEYBOARD = auto()
     MOUSE = auto()
     GAMEPAD = auto()
+    GAMEPAD_AXIS = auto()
 
 
 class GamepadButton(Enum):
@@ -79,18 +86,26 @@ class ActionType(Enum):
 
 @dataclass
 class InputAction:
-    """Definition of a semantic action."""
+    """Definition of a semantic action.
+
+    Attributes:
+        name: Its name.
+        action_type: What it answers to.
+        deadzone: How far an axis must go before an analog action feels it,
+            on top of the gamepad's own `GamepadConfig.deadzone`.
+    """
 
     name: str
     action_type: ActionType = ActionType.PRESS
-    deadzone: float = 0.1  # New: Ignore small stick drifts
+    deadzone: float = 0.0
 
 
 @dataclass
 class GamepadConfig:
     """Configuration for gamepad behavior."""
 
-    deadzone: float = 0.15  # Ignore analog values below this threshold
+    enabled: bool = True  # False reads no gamepad at all
+    deadzone: float = 0.2  # How far a stick is pushed before it counts
     trigger_deadzone: float = 0.05  # Separate deadzone for triggers
     vibration_enabled: bool = True
     axis_sensitivity: float = 1.0  # Multiplier for axis values

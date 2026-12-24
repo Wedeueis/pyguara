@@ -289,7 +289,7 @@ class TestSerialization:
 
         data = binding_manager.export_bindings()
 
-        assert data["version"] == 1
+        assert data["version"] == KeyBindingManager.BINDING_FORMAT_VERSION
         assert "gameplay" in data["bindings"]
         assert "jump" in data["bindings"]["gameplay"]
         assert "attack" in data["bindings"]["gameplay"]

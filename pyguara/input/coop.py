@@ -121,12 +121,20 @@ class PlayerRouter:
         return self._device_to_player.get((device, controller_id))
 
     def is_pressed(self, action: str, player: int) -> bool:
-        """Return whether `player`'s last dispatched value for `action` was truthy."""
+        """Return whether `player` holds `action` down, or its axis above 0."""
         return self._action_state.get((player, action), 0.0) > 0.0
 
     def value_for(self, action: str, player: int) -> float:
         """Return `player`'s last dispatched value for `action` (0.0 if none yet)."""
         return self._action_state.get((player, action), 0.0)
+
+    def set_state(self, action: str, player: int, value: float) -> None:
+        """Set what `is_pressed()` and `value_for()` read for `player`.
+
+        `InputManager` calls it as keys and buttons go down and up, since the
+        release of a `PRESS` action dispatches no event.
+        """
+        self._action_state[(player, action)] = value
 
     def _next_free_player(self) -> int:
         """Return the lowest player slot not currently held by any device."""

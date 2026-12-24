@@ -89,8 +89,6 @@ class SandboxApplication(Application):
 
     def _process_input(self, frame_time: float) -> None:
         """Process input events, prioritizing developer tools."""
-        self._begin_replay_frame(frame_time)
-
         for event in self._window.poll_events():
             # 1. Update Internal State (Quit, resize)
             if isinstance(event, QuitEvent):
@@ -114,8 +112,6 @@ class SandboxApplication(Application):
                     self._replay_controls.handle_key(event.key_code)
             elif self._replay_player is None:
                 self._input_manager.process_event(event)
-
-        self._end_replay_frame(frame_time)
 
     def _fixed_update(self, fixed_dt: float) -> None:
         """Fixed-rate update for physics and game logic."""
