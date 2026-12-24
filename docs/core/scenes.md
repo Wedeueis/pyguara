@@ -134,6 +134,7 @@ it is.
 
 **`push_scene()` keeps the scene beneath alive.** It is paused, not exited, and
 `pop_scene()` resumes it. This is the pause-menu, dialog and inventory shape.
+A scene already on the stack cannot be pushed again: that raises `ValueError`.
 
 ### `pause_below`
 
@@ -312,6 +313,11 @@ implementing `cleanup()` gets it called exactly once.
 first (they draw on top), then the current scene, then the stack top-down —
 including a scene a transition has started entering but not yet made current,
 so an application shutting down mid-fade does not leave one holding its world.
+A scene the transition has not entered yet is not exited, and the transition
+itself is dropped.
+
+An exit always runs to its end. If `on_exit()`, a teardown callback or a
+system's `cleanup()` raises, that is logged and the rest still happens.
 
 `Application.shutdown()` calls it for you.
 

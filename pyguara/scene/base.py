@@ -176,13 +176,24 @@ class Scene:
         """Call by the Application/SceneManager to inject the container.
 
         Builds this scene's engine systems, camera, render system, prefab
-        factory, and DI scope (`self.scope`, for resolving `SCOPED`
-        registrations tied to this scene's lifetime) -- all live by the time
-        this returns, before `on_enter()` runs. Override this if you want to
-        grab additional services immediately; call
-        `super().resolve_dependencies(container)` first so the engine
-        defaults are in place.
+        factory, and DI scope (`self.scope`, for `SCOPED` services that live
+        as long as the scene), before `on_enter()` runs. An override calls
+        `super().resolve_dependencies(container)` first.
+
+        Called again with the same container while the scene is wired, it
+        changes nothing.
+
+        Raises:
+            RuntimeError: If the scene is still wired to another container.
         """
+        if self.scope is not None and not self.scope.disposed:
+            if container is self.container:
+                return
+            raise RuntimeError(
+                f"Scene {self.name!r} is already wired to another container; "
+                f"its systems and subscriptions are there. Exit it first, or "
+                f"make a new one."
+            )
         self.container = container
         self.scope = container.create_scope()
         if self._event_dispatcher is None:
