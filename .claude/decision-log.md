@@ -1526,3 +1526,24 @@ edit this file; see `docs/agents/branching.md`.
 - **Alternatives:** MaxRects; `PollingFileWatcher`; file times.
 - **Chose:** skyline by default, with shelf as an option. MaxRects saved a page or two on 256 px pages but filled a cropped last page worst and took up to 1.4 s for 400 sprites. No rotation, which needs both renderers to sample rotated regions (#583). The watch compares every file's path, time and size, since `PollingFileWatcher` misses new files and treats deleted ones as unchanged. The skip hashes bytes, settings and engine version, so a fresh checkout skips too. #578 and #580 were replaced by #581 when they conflicted with #577 and #579.
 - **Tags:** atlas, cli, performance
+
+## 0.9.0 revised after the engine assessment (#587)
+- **Context:** `project/backlog/active/engine_assessment_0_9.md`, an assessment of 0.9.0 before its tag.
+- **Chose:**
+  - Scene features are methods (`use_physics`, `use_lighting`, `load`), not a `Scene2D` subclass; they cost nothing until called.
+  - Maps bake into chunk textures rather than batches of tile sprites: no seams at any zoom, and few draw calls.
+  - Shadows compare a distance by angle for each light, worked out in Rust, rather than shadow volumes, so any number of lights stays one draw. Light reaches 8 px into an occluder by default, so walls are lit on the side facing the lamp.
+  - The UI marks a press `consumed` and actions skip it, so a game's raw handlers still hear it.
+  - A game with an `app_name` uses the player's folders in development too, so a shipped game has already been tried.
+  - `load` returns a status, and `load_data` keeps returning the data or None.
+  - Smooth shapes are off by default: whole pixels suit pixel art, and the two renderers agree on them.
+  - Native stubs are generated from the Rust source by a small script, with no new Rust dependency.
+  - `pack`, `echolocation` and `trail` stay in `kits/`; moving them breaks imports for no gain.
+  - The columnar spike is removed, to come back as tables (#588).
+- **Tags:** release, scene, graphics, physics, input
+
+## Tables beside the ECS, with NumPy columns (#588, ADR 0014)
+- **Context:** thousands of things with the game's own rules had no home between entities (2,000 to 3,000 a frame) and `Swarm` (its own rules only).
+- **Alternatives:** columns inside `EntityManager` (rejected in ADR 0013); the spike's sparse set per component, with Rust owning the columns; one aligned table per kind of thing.
+- **Chose:** one aligned table per kind, drawn through a `TableView`, so a rule is one array expression with no join and `ecs/` is untouched. NumPy owns the columns: Rust only draws and finds neighbours, and an array from before a resize turns read-only instead of blocking it. Ids only rise, so a sorted id column finds a row by binary search with nothing to keep in step. The view reads fields with fixed names, type-checked when made. The wgpu renderer takes a native `RowBatch` (0.5 ms for 10,000, against 5.3 ms as a `RenderBatch`). A scene file leaves a table's rows out with a warning: rows are state of play, saved by the game through `to_dict()` and `restore()`.
+- **Tags:** columnar, architecture, native
