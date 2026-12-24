@@ -20,8 +20,8 @@ class KeyboardEvent:
 
     Attributes:
         key_code: SDL key code for the key (see `pyguara.input.keys`).
-        modifiers: The shift/ctrl/alt flags held when the event fired, as
-            SDL `KMOD_*` values.
+        modifiers: The modifiers held when the event fired: `MOD_SHIFT`,
+            `MOD_CTRL`, `MOD_ALT` and `MOD_GUI` of `pyguara.input.keys`.
         timestamp: Unix time the event was created.
         source: Whatever raised the event, if it identified itself.
     """
@@ -51,7 +51,8 @@ class MouseButtonEvent:
         x: Cursor X position in window pixels.
         y: Cursor Y position in window pixels.
         is_down: True on press, False on release.
-        modifiers: The shift/ctrl/alt flags held when the event fired.
+        modifiers: The modifiers held when the event fired, as a key event
+            has them.
         timestamp: Unix time the event was created.
         source: Whatever raised the event, if it identified itself.
     """

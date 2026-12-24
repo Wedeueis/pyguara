@@ -233,6 +233,10 @@ impl Face {
     }
 }
 
+/// How many glyphs a font keeps rasterised: more than any one language's
+/// text is written in at a time.
+const GLYPH_LIMIT: usize = 4096;
+
 #[pyclass(unsendable)]
 pub struct NativeFont {
     /// The font's own face first, then its fallbacks in order.
@@ -324,6 +328,9 @@ impl NativeFont {
 
     fn glyph(&mut self, character: char) -> &Glyph {
         if !self.glyphs.contains_key(&character) {
+            if self.glyphs.len() >= GLYPH_LIMIT {
+                self.glyphs.clear();
+            }
             let made = self.rasterise_glyph(character);
             self.glyphs.insert(character, made);
         }

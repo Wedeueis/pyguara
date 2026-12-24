@@ -24,7 +24,9 @@ World Pass → Light Pass → Composite Pass → Post-Process Pass → Final Pas
 
 The `FramebufferManager` handles FBO lifecycle:
 - Automatic creation on first request
-- Resize handling when window dimensions change
+- Resize handling when window dimensions change. A buffer asked for with a
+  `width` or `height` of its own keeps it; a minimised window, which reports a
+  size of zero, resizes nothing
 - Proper cleanup on shutdown
 
 ## Core Pipeline
@@ -388,7 +390,10 @@ player shakes against the world on a fast display.
 `position` is where the camera is; `view_position` is where it *looks* this
 frame, which is `position` plus the current shake. Every transform is expressed
 against `view_position`, so a shake moves the picture without moving the
-camera.
+camera. Its `frequency` is how many times a second the view is thrown a new way.
+
+A `smooth_time`, of a follow or of framing, is how long the camera takes to
+close about two thirds of its distance, at any frame rate.
 
 #### Framing
 
@@ -454,6 +459,9 @@ Defines the drawable region on the screen. Used for:
 - Minimaps.
 - Aspect ratio enforcement (Letterboxing).
 
+`RenderSystem.flush(camera, viewport)` draws the scene into one, and afterwards
+drawing goes to the whole target again.
+
 ### Geometry
 Procedural shapes (`Box`, `Circle`) that lazy-generate their textures. This allows them to be batched alongside standard sprites.
 
@@ -495,6 +503,15 @@ The engine uses the `IRenderer` protocol, allowing for different implementations
 - **WgpuRenderer** (Recommended): GPU-accelerated through wgpu (Vulkan, Metal, DirectX 12). Supports all advanced features (lighting, post-processing, materials). `display.backend: moderngl` was retired and raises `RetiredBackendError` at startup.
 - **PygameBackend**: CPU-based `pygame-ce` rendering. Uses stub implementations for advanced features (renders fully lit, no post-processing). Needs the `pygame` extra: `pip install 'pyguara[pygame]'`.
 - **HeadlessBackend**: Discards draw calls. Useful for CI/CD and server-side simulation.
+
+### When the GPU fails
+
+An error the GPU reports is raised as a `RuntimeError` by the call that caused
+it, or by `Window.present()` at the end of the frame at the latest; the next
+frame starts empty. A device that is **lost** -- unplugged, or reset by its
+driver -- raises on every frame from then on, and `NativeGpu.lost` says why. If
+the window itself cannot be drawn to, the engine logs an error saying it stays
+blank and renders offscreen.
 
 ### Graceful Degradation
 

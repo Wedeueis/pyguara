@@ -555,6 +555,15 @@ class IDisplayControl(Protocol):
         """The size in pixels of the window's monitor, or None if unknown."""
         ...
 
+    @property
+    def scale_factor(self) -> float | None:
+        """Physical pixels to each the desktop lays out by, or None if unknown.
+
+        1.5 on a display set to 150%. A window's size is in physical pixels,
+        so an interface as large as the desktop's multiplies by this.
+        """
+        ...
+
     def set_fullscreen(self, fullscreen: bool) -> None:
         """Cover the monitor, borderless, or go back to a window."""
         ...

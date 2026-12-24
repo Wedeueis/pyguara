@@ -48,10 +48,12 @@ use winit::platform::pump_events::EventLoopExtPumpEvents;
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use winit::window::{Fullscreen, Window, WindowAttributes, WindowId};
 
-/// SDL's `KMOD_SHIFT`, `KMOD_CTRL` and `KMOD_ALT`.
+/// SDL's `KMOD_SHIFT`, `KMOD_CTRL`, `KMOD_ALT` and `KMOD_GUI`: the last is
+/// Command on macOS, and the Windows key.
 const KMOD_SHIFT: u32 = 0x0003;
 const KMOD_CTRL: u32 = 0x00c0;
 const KMOD_ALT: u32 = 0x0300;
+const KMOD_GUI: u32 = 0x0c00;
 
 /// How far one notch of a pixel-precise wheel (a trackpad) scrolls, in the
 /// wheel's own unit. SDL reports such deltas in lines too.
@@ -110,11 +112,12 @@ struct App {
 impl App {
     fn create_requested(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(attributes) = self.request.take() {
-            self.created = Some(
-                event_loop
-                    .create_window(attributes)
-                    .map_err(|error| error.to_string()),
-            );
+            let created = event_loop.create_window(attributes);
+            if let Ok(window) = &created {
+                // Now, as its first events may come with this same pump.
+                self.inboxes.insert(window.id(), Inbox::default());
+            }
+            self.created = Some(created.map_err(|error| error.to_string()));
         }
     }
 }
@@ -129,6 +132,9 @@ fn kmod(state: ModifiersState) -> u32 {
     }
     if state.alt_key() {
         mods |= KMOD_ALT;
+    }
+    if state.super_key() {
+        mods |= KMOD_GUI;
     }
     mods
 }
@@ -256,7 +262,9 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, _event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-        let inbox = self.inboxes.entry(id).or_default();
+        let Some(inbox) = self.inboxes.get_mut(&id) else {
+            return; // Closed, with events still on their way to it.
+        };
         let mods = kmod(inbox.modifiers);
         match event {
             WindowEvent::CloseRequested => inbox.events.push(Event::Quit),
@@ -553,7 +561,6 @@ impl NativeWindow {
                 None => return Err(PyRuntimeError::new_err("the window system never became ready")),
             };
             let id = window.id();
-            platform.app.inboxes.insert(id, Inbox::default());
             Ok(Self { window: Some(Rc::new(window)), id, queued: Vec::new() })
         })
     }
@@ -607,6 +614,13 @@ impl NativeWindow {
     fn size(&self) -> PyResult<(u32, u32)> {
         let size = self.window()?.inner_size();
         Ok((size.width, size.height))
+    }
+
+    /// How many physical pixels the window system draws for one of its own:
+    /// 1.5 on a display set to 150%.
+    #[getter]
+    fn scale_factor(&self) -> PyResult<f64> {
+        Ok(self.window()?.scale_factor())
     }
 
     /// Ask for a new inner size in physical pixels.
@@ -735,6 +749,21 @@ impl NativeWindow {
                 Ok(())
             });
         }
+    }
+}
+
+impl Drop for NativeWindow {
+    /// Forget the window's events with it, for one that was never closed.
+    fn drop(&mut self) {
+        // At the end of the thread the loop may be gone already, and a pump
+        // that dropped this holds it: it has nothing left to forget then.
+        let _ = PLATFORM.try_with(|cell| {
+            if let Ok(mut slot) = cell.try_borrow_mut() {
+                if let Some(platform) = slot.as_mut() {
+                    platform.app.inboxes.remove(&self.id);
+                }
+            }
+        });
     }
 }
 

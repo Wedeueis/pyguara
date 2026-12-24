@@ -32,6 +32,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use bytemuck::{Pod, Zeroable};
 use pyo3::exceptions::{PyKeyError, PyRuntimeError, PyValueError};
@@ -333,12 +334,71 @@ fn raw_handles(
     }
 }
 
+/// What went wrong on the GPU since somebody last asked.
+///
+/// wgpu reports most errors to a callback, not to the call that caused them,
+/// and panics when there is none.
+#[derive(Default)]
+struct Faults {
+    /// The first error, and how many followed it.
+    seen: Mutex<Option<(String, usize)>>,
+    lost: Mutex<Option<String>>,
+}
+
+impl Faults {
+    fn lock<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
+        slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn note(&self, error: String) {
+        match &mut *Self::lock(&self.seen) {
+            Some((_, more)) => *more += 1,
+            seen => *seen = Some((error, 0)),
+        }
+    }
+
+    /// Raise what was noted, once; a lost device is raised every time.
+    fn check(&self) -> PyResult<()> {
+        let seen = Self::lock(&self.seen).take();
+        if let Some(reason) = &*Self::lock(&self.lost) {
+            return Err(PyRuntimeError::new_err(format!("the graphics device was lost: {reason}")));
+        }
+        match seen {
+            None => Ok(()),
+            Some((error, 0)) => Err(PyRuntimeError::new_err(format!("the GPU reported an error: {error}"))),
+            Some((error, more)) => Err(PyRuntimeError::new_err(format!(
+                "the GPU reported {} errors, the first of them: {error}",
+                more + 1
+            ))),
+        }
+    }
+}
+
+/// The part of a rectangle that is on a target of this size, if any is.
+fn on_target(x: i64, y: i64, width: i64, height: i64, target: (u32, u32)) -> Option<[u32; 4]> {
+    let left = x.clamp(0, i64::from(target.0));
+    let top = y.clamp(0, i64::from(target.1));
+    let right = x.saturating_add(width).clamp(left, i64::from(target.0));
+    let bottom = y.saturating_add(height).clamp(top, i64::from(target.1));
+    (right > left && bottom > top)
+        .then_some([left as u32, top as u32, (right - left) as u32, (bottom - top) as u32])
+}
+
+/// A scissor taken on a target that may have been resized since.
+fn still_on([x, y, width, height]: [u32; 4], target: &Target) -> Option<[u32; 4]> {
+    let size = (target.width, target.height);
+    on_target(x.into(), y.into(), width.into(), height.into(), size)
+}
+
 /// The window's swapchain and what copies a frame onto it.
 struct Presenter {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     pipeline: wgpu::RenderPipeline,
     group: wgpu::BindGroup,
+    /// Whether a swapchain that no longer quite fits was made again already.
+    /// Some platforms call every one of them suboptimal.
+    refitted: bool,
 }
 
 /// One primitive. 18 floats, matching the shader's `Instance`.
@@ -354,6 +414,17 @@ struct Instance {
     params: [f32; 4],
 }
 
+/// How quads combine with what their target holds.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Blend {
+    /// Cover it, by alpha.
+    Over,
+    /// Add to it.
+    Add,
+    /// Put the colour there, alpha and all: a clear.
+    Replace,
+}
+
 /// A run of instances sharing a texture and a scissor rectangle.
 struct Run {
     texture: u32,
@@ -361,8 +432,7 @@ struct Run {
     /// Index into the frame's material bindings, or None for the default
     /// fragment.
     material: Option<usize>,
-    /// Add to what the target holds rather than cover it.
-    additive: bool,
+    blend: Blend,
     start: u32,
     count: u32,
 }
@@ -404,7 +474,7 @@ enum Step {
         target: u32,
         pipeline: wgpu::RenderPipeline,
         group: wgpu::BindGroup,
-        viewport: Option<[u32; 4]>,
+        viewport: Option<[i64; 4]>,
         clear: Option<wgpu::Color>,
         instances: Option<(wgpu::Buffer, u32)>,
     },
@@ -432,8 +502,8 @@ struct Material {
     pipelines: QuadPipelines,
 }
 
-/// The quad pipeline by target format, and by whether it adds.
-type QuadPipelines = HashMap<(wgpu::TextureFormat, bool), wgpu::RenderPipeline>;
+/// The quad pipeline by target format and blend.
+type QuadPipelines = HashMap<(wgpu::TextureFormat, Blend), wgpu::RenderPipeline>;
 
 struct Image {
     // Held so the view and bind group stay valid; never read back.
@@ -557,6 +627,7 @@ static LIVE_DEVICES: AtomicUsize = AtomicUsize::new(0);
 pub struct NativeGpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
+    faults: Arc<Faults>,
     adapter: String,
     /// The instanced quad pipeline.
     pipelines: QuadPipelines,
@@ -587,12 +658,12 @@ pub struct NativeGpu {
     /// This frame's material uses: which material, and its bind group of
     /// uniforms and texture. A run names one by index.
     material_bindings: Vec<(u32, wgpu::BindGroup)>,
-    /// The binding pushes are made with, if any.
     /// Whether circles, lines and rounded corners have smooth edges.
     smooth: bool,
+    /// The binding pushes are made with, if any.
     current_material: Option<usize>,
-    /// Whether pushes add to the target rather than cover it.
-    additive: bool,
+    /// How pushes combine with the target.
+    blend: Blend,
     instances: Vec<Instance>,
     instance_buffer: wgpu::Buffer,
     instance_capacity: usize,
@@ -637,16 +708,17 @@ fn make_target(device: &wgpu::Device, width: u32, height: u32, format: wgpu::Tex
     }
 }
 
-/// Every quad pipeline over one module: both target formats, both blends.
+/// The quad pipelines over one module: both target formats, these blends.
 fn make_quad_pipelines(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     module: &wgpu::ShaderModule,
+    blends: &[Blend],
 ) -> QuadPipelines {
     let mut pipelines = HashMap::new();
     for format in [TARGET_FORMAT, HDR_FORMAT] {
-        for additive in [false, true] {
-            pipelines.insert((format, additive), make_quad_pipeline(device, layout, module, format, additive));
+        for &blend in blends {
+            pipelines.insert((format, blend), make_quad_pipeline(device, layout, module, format, blend));
         }
     }
     pipelines
@@ -659,11 +731,11 @@ fn make_quad_pipeline(
     layout: &wgpu::PipelineLayout,
     module: &wgpu::ShaderModule,
     format: wgpu::TextureFormat,
-    additive: bool,
+    blend: Blend,
 ) -> wgpu::RenderPipeline {
     // Adding scales the source by its alpha too, so a faded glow is faint,
     // and leaves the target's own alpha as it was.
-    let (over, own_alpha) = if additive {
+    let (over, own_alpha) = if blend == Blend::Add {
         (wgpu::BlendFactor::One, wgpu::BlendFactor::Zero)
     } else {
         (wgpu::BlendFactor::OneMinusSrcAlpha, wgpu::BlendFactor::One)
@@ -693,7 +765,7 @@ fn make_quad_pipeline(
                 format,
                 // Straight alpha, which is what the textures hold: a
                 // glyph is its colour with coverage in alpha.
-                blend: Some(wgpu::BlendState {
+                blend: (blend != Blend::Replace).then_some(wgpu::BlendState {
                     color: wgpu::BlendComponent {
                         src_factor: wgpu::BlendFactor::SrcAlpha,
                         dst_factor: over,
@@ -815,6 +887,16 @@ impl NativeGpu {
             ..Default::default()
         }))
         .map_err(|error| runtime_error("the graphics device could not be opened", error))?;
+        let faults = Arc::new(Faults::default());
+        let noting = Arc::clone(&faults);
+        device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| noting.note(error.to_string())));
+        let losing = Arc::clone(&faults);
+        device.set_device_lost_callback(move |reason, message| {
+            // Dropping the device ends it too, and that is no fault.
+            if reason != wgpu::DeviceLostReason::Destroyed {
+                *Faults::lock(&losing.lost) = Some(message);
+            }
+        });
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("pyguara quads"),
@@ -860,7 +942,8 @@ impl NativeGpu {
             bind_group_layouts: &[Some(&globals_layout), Some(&image_layout)],
             ..Default::default()
         });
-        let pipelines = make_quad_pipelines(&device, &layout, &shader);
+        let pipelines =
+            make_quad_pipelines(&device, &layout, &shader, &[Blend::Over, Blend::Add, Blend::Replace]);
         // Nearest, as pygame scales: a pixel-art sprite stays pixel art,
         // and text drawn at its own size samples texel for texel.
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -894,6 +977,7 @@ impl NativeGpu {
         let mut gpu = Self {
             device,
             queue,
+            faults,
             adapter: format!("{:?}: {}", info.backend, info.name),
             pipelines,
             image_layout,
@@ -915,7 +999,7 @@ impl NativeGpu {
             material_bindings: Vec::new(),
             smooth: false,
             current_material: None,
-            additive: false,
+            blend: Blend::Over,
             instances: Vec::with_capacity(instance_capacity),
             instance_buffer,
             instance_capacity,
@@ -936,6 +1020,7 @@ impl NativeGpu {
             let vsync = window.is_some_and(|(_, _, _, vsync)| vsync);
             gpu.presenter = Some(gpu.make_presenter(surface, &adapter, vsync)?);
         }
+        gpu.faults.check()?;
         Ok(gpu)
     }
 
@@ -998,6 +1083,7 @@ impl NativeGpu {
             config,
             pipeline,
             group,
+            refitted: false,
         })
     }
 
@@ -1130,11 +1216,17 @@ impl NativeGpu {
         inputs: &[u32],
         uniforms: &[u8],
         blend: u8,
-        viewport: Option<(u32, u32, u32, u32)>,
+        viewport: Option<(i64, i64, i64, i64)>,
         clear: Option<(f64, f64, f64, f64)>,
         instances: Option<(wgpu::Buffer, u32)>,
         images: &[u32],
     ) -> PyResult<()> {
+        let largest = i64::from(self.device.limits().max_texture_dimension_2d);
+        if let Some((_, _, width, height)) = viewport.filter(|(_, _, w, h)| *w > largest || *h > largest) {
+            return Err(PyValueError::new_err(format!(
+                "a viewport is at most {largest} pixels a side here, got {width}x{height}"
+            )));
+        }
         let Some(format) = self.targets.get(&target).map(|found| found.format) else {
             return Err(PyKeyError::new_err(format!("no target {target}")));
         };
@@ -1221,7 +1313,7 @@ impl NativeGpu {
             clear,
             instances,
         });
-        Ok(())
+        self.faults.check()
     }
 
     /// The mesh pipeline for a target format, and the display layout.
@@ -1295,6 +1387,17 @@ impl NativeGpu {
         (pipeline, group_layout)
     }
 
+    /// Forget the frame being built, and everything set for drawing it.
+    fn start_frame(&mut self) {
+        self.instances.clear();
+        self.steps.clear();
+        self.material_bindings.clear();
+        self.current_material = None;
+        self.blend = Blend::Over;
+        self.current = MAIN;
+        self.scissor = None;
+    }
+
     fn main(&self) -> &Target {
         &self.targets[&MAIN]
     }
@@ -1321,7 +1424,7 @@ impl NativeGpu {
         let index = self.instances.len() as u32;
         let scissor = self.scissor;
         let material = self.current_material;
-        let additive = self.additive;
+        let blend = self.blend;
         // The step before the instance, so a step it opens starts at this
         // instance; and found once, since this runs for every primitive.
         let runs = self.draw_runs();
@@ -1330,7 +1433,7 @@ impl NativeGpu {
                 if last.texture == texture
                     && last.scissor == scissor
                     && last.material == material
-                    && last.additive == additive =>
+                    && last.blend == blend =>
             {
                 last.count += 1
             }
@@ -1338,7 +1441,7 @@ impl NativeGpu {
                 texture,
                 scissor,
                 material,
-                additive,
+                blend,
                 start: index,
                 count: 1,
             }),
@@ -1409,6 +1512,9 @@ impl NativeGpu {
             Some((rx, ry, rw, rh)) => (rx.trunc(), ry.trunc(), rw.trunc(), rh.trunc()),
             None => (0.0, 0.0, f64::from(full_width), f64::from(full_height)),
         };
+        if width <= 0.0 || height <= 0.0 {
+            return;
+        }
         let (scale_x, scale_y) = scale.unwrap_or((1.0, 1.0));
         let mut drawn_width = width * scale_x * zoom;
         let mut drawn_height = height * scale_y * zoom;
@@ -1431,8 +1537,8 @@ impl NativeGpu {
                 let radians = turn.to_radians();
                 let (cos, sin) = (radians.cos().abs(), radians.sin().abs());
                 (
-                    (width * cos + height * sin) * (drawn_width.abs() / width),
-                    (width * sin + height * cos) * (drawn_height.abs() / height),
+                    drawn_width.abs() * cos + drawn_height.abs() * sin,
+                    drawn_width.abs() * sin + drawn_height.abs() * cos,
                 )
             } else {
                 (drawn_width.abs(), drawn_height.abs())
@@ -1624,18 +1730,26 @@ impl NativeGpu {
     /// Returns False when there was nothing to show it on this time -- no
     /// window, a minimised one, or a swapchain that had to be rebuilt --
     /// which is a frame skipped, not an error.
-    fn present(&mut self) -> bool {
-        let Some(presenter) = &self.presenter else {
-            return false;
+    ///
+    /// Raises:
+    ///     RuntimeError: If the GPU reported an error, or was lost.
+    fn present(&mut self) -> PyResult<bool> {
+        self.faults.check()?;
+        let Some(presenter) = &mut self.presenter else {
+            return Ok(false);
         };
-        let frame = match presenter.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(frame)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+        let (frame, refit) = match presenter.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(frame) => (frame, false),
+            wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (frame, !presenter.refitted),
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 presenter.surface.configure(&self.device, &presenter.config);
-                return false;
+                self.faults.check()?;
+                return Ok(false);
             }
-            _ => return false,
+            _ => {
+                self.faults.check()?;
+                return Ok(false);
+            }
         };
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self
@@ -1661,8 +1775,20 @@ impl NativeGpu {
         }
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
+        if refit {
+            // After the frame is gone: it belongs to the old swapchain.
+            presenter.surface.configure(&self.device, &presenter.config);
+            presenter.refitted = true;
+        }
         self.presented += 1;
-        true
+        self.faults.check()?;
+        Ok(true)
+    }
+
+    /// Why the device was lost, or None while it is there.
+    #[getter]
+    fn lost(&self) -> Option<String> {
+        Faults::lock(&self.faults.lost).clone()
     }
 
     /// Which backend and adapter the device is on, for the boot log.
@@ -1723,14 +1849,12 @@ impl NativeGpu {
                 presenter.group = group;
                 presenter.config.width = width;
                 presenter.config.height = height;
+                presenter.refitted = false;
                 presenter.surface.configure(&self.device, &presenter.config);
             }
         }
-        self.instances.clear();
-        self.steps.clear();
-        self.current = MAIN;
-        self.scissor = None;
-        Ok(())
+        self.start_frame();
+        self.faults.check()
     }
 
     /// Wait for the display's refresh when presenting, or do not.
@@ -1753,6 +1877,7 @@ impl NativeGpu {
         let id = self.next_image;
         self.next_image += 1;
         self.images.insert(id, image);
+        self.faults.check()?;
         Ok(id)
     }
 
@@ -1772,7 +1897,7 @@ impl NativeGpu {
             let smooth = image.smooth;
             let replaced = self.upload_image(width, height, pixels, smooth)?;
             self.images.insert(id, replaced);
-            return Ok(());
+            return self.faults.check();
         }
         if pixels.len() != width as usize * height as usize * 4 {
             return Err(PyValueError::new_err(format!(
@@ -1800,7 +1925,7 @@ impl NativeGpu {
                 depth_or_array_layers: 1,
             },
         );
-        Ok(())
+        self.faults.check()
     }
 
     /// Queue an indexed triangle list into a target: Dear ImGui's output.
@@ -1832,6 +1957,10 @@ impl NativeGpu {
                 "vertices are 20 bytes each and indices 4; the lengths do not divide",
             ));
         }
+        if vertices.is_empty() || !(display.2 > 0.0 && display.3 > 0.0) {
+            // A minimised window's display has no size.
+            return Ok(());
+        }
         let index_count = (indices.len() / 4) as u32;
         let (pipeline, display_layout) = self.mesh_pipeline(format);
         let mut draws = Vec::with_capacity(commands.len());
@@ -1839,13 +1968,9 @@ impl NativeGpu {
             if count == 0 || first.saturating_add(count) > index_count {
                 continue;
             }
-            let left = x.clamp(0, i64::from(target_width));
-            let top = y.clamp(0, i64::from(target_height));
-            let right = (x + width).clamp(left, i64::from(target_width));
-            let bottom = (y + height).clamp(top, i64::from(target_height));
-            if right <= left || bottom <= top {
+            let Some(scissor) = on_target(x, y, width, height, (target_width, target_height)) else {
                 continue;
-            }
+            };
             let group = match kind {
                 0 => match self.images.get(&id) {
                     Some(image) => image.bind_group.clone(),
@@ -1869,7 +1994,6 @@ impl NativeGpu {
                     _ => continue,
                 },
             };
-            let scissor = [left as u32, top as u32, (right - left) as u32, (bottom - top) as u32];
             draws.push((group, scissor, first, count));
         }
         if draws.is_empty() {
@@ -1908,7 +2032,7 @@ impl NativeGpu {
             draws,
             clear: None,
         });
-        Ok(())
+        self.faults.check()
     }
 
     /// Free a texture. Unknown ids are ignored, so a cache can evict freely.
@@ -1932,40 +2056,38 @@ impl NativeGpu {
     /// With no scissor set this discards everything pushed so far, since
     /// it would all be painted over. With one set it clears only that
     /// rectangle, which is what `IRenderer.clear` means inside a viewport.
-    fn clear(&mut self, red: u8, green: u8, blue: u8, alpha: u8) {
+    fn clear(&mut self, red: u8, green: u8, blue: u8, alpha: u8) -> PyResult<()> {
         match self.scissor {
             None => self.clear_target(
                 f64::from(red) / 255.0,
                 f64::from(green) / 255.0,
                 f64::from(blue) / 255.0,
                 f64::from(alpha) / 255.0,
-            ),
+                None,
+            )?,
             Some([x, y, width, height]) => {
-                // Opaque by construction: a clear replaces, it does not blend.
+                // Whatever sprites are being drawn with meanwhile.
+                let material = self.current_material.take();
+                let blend = std::mem::replace(&mut self.blend, Blend::Replace);
                 self.solid(
                     x as f32,
                     y as f32,
                     width as f32,
                     height as f32,
-                    [unit(red), unit(green), unit(blue), 1.0],
+                    [unit(red), unit(green), unit(blue), unit(alpha)],
                 );
+                self.current_material = material;
+                self.blend = blend;
             }
         }
+        Ok(())
     }
 
     /// Restrict what follows to a rectangle, clamped to the target.
     fn set_scissor(&mut self, x: i64, y: i64, width: i64, height: i64) {
-        let (target_width, target_height) = self.target_size(self.current);
-        let left = x.clamp(0, i64::from(target_width));
-        let top = y.clamp(0, i64::from(target_height));
-        let right = (x + width).clamp(left, i64::from(target_width));
-        let bottom = (y + height).clamp(top, i64::from(target_height));
-        self.scissor = Some([
-            left as u32,
-            top as u32,
-            (right - left) as u32,
-            (bottom - top) as u32,
-        ]);
+        let on = on_target(x, y, width, height, self.target_size(self.current));
+        // Wholly outside it, nothing may be drawn.
+        self.scissor = Some(on.unwrap_or([0; 4]));
     }
 
     /// Give circles, lines and rounded corners edges spread over a pixel, at
@@ -1985,32 +2107,38 @@ impl NativeGpu {
         self.scissor = None;
     }
 
-    /// Clear the current target, whatever the scissor, to a colour given
-    /// in 0-1 floats.
+    /// Clear a target, whatever the scissor, to a colour given in 0-1
+    /// floats: the current one, or `target`, which does not become current.
     ///
     /// What was pushed into this target since the last step that did
     /// something else is dropped, since it would all be painted over.
     /// The main target keeps the colour: it is cleared to it at the start
     /// of every frame, until told otherwise, as it always was.
-    fn clear_target(&mut self, red: f64, green: f64, blue: f64, alpha: f64) {
+    #[pyo3(signature = (red, green, blue, alpha, target = None))]
+    fn clear_target(&mut self, red: f64, green: f64, blue: f64, alpha: f64, target: Option<u32>) -> PyResult<()> {
+        let cleared = target.unwrap_or(self.current);
+        if !self.targets.contains_key(&cleared) {
+            return Err(PyKeyError::new_err(format!("no target {cleared}")));
+        }
         let fill = color(red, green, blue, alpha);
-        if self.current == MAIN {
+        if cleared == MAIN {
             self.main_clear = fill;
         }
         if let Some(Step::Draw { target, clear, runs, first }) = self.steps.last_mut() {
-            if *target == self.current {
+            if *target == cleared {
                 self.instances.truncate(*first);
                 runs.clear();
                 *clear = Some(fill);
-                return;
+                return Ok(());
             }
         }
         self.steps.push(Step::Draw {
-            target: self.current,
+            target: cleared,
             clear: Some(fill),
             runs: Vec::new(),
             first: self.instances.len(),
         });
+        Ok(())
     }
 
     /// Make an offscreen target and return its id.
@@ -2025,6 +2153,7 @@ impl NativeGpu {
         let id = self.next_target;
         self.next_target += 1;
         self.targets.insert(id, make_target(&self.device, width, height, format));
+        self.faults.check()?;
         Ok(id)
     }
 
@@ -2038,7 +2167,7 @@ impl NativeGpu {
             return Err(PyKeyError::new_err(format!("no target {id}")));
         };
         self.targets.insert(id, make_target(&self.device, width, height, format));
-        Ok(())
+        self.faults.check()
     }
 
     /// Free an offscreen target. Unknown ids, and the main one, are ignored.
@@ -2050,6 +2179,7 @@ impl NativeGpu {
         }
         if self.current == id {
             self.current = MAIN;
+            self.scissor = None;
         }
     }
 
@@ -2144,7 +2274,7 @@ impl NativeGpu {
             bind_group_layouts: &[Some(&self.globals_layout), Some(&self.image_layout), Some(&group_layout)],
             ..Default::default()
         });
-        let pipelines = make_quad_pipelines(&self.device, &layout, &module);
+        let pipelines = make_quad_pipelines(&self.device, &layout, &module, &[Blend::Over, Blend::Add]);
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(PyValueError::new_err(format!("the material does not compile: {error}")));
         }
@@ -2225,12 +2355,37 @@ impl NativeGpu {
         });
         self.material_bindings.push((material, group));
         self.current_material = Some(self.material_bindings.len() - 1);
-        Ok(())
+        self.faults.check()
     }
 
     /// Draw what is pushed from now on with the default fragment again.
     fn clear_material(&mut self) {
         self.current_material = None;
+    }
+
+    /// Free a sprite material. Unknown ids are ignored.
+    ///
+    /// Sprites already pushed with it this frame are dropped with it.
+    fn destroy_material(&mut self, id: u32) {
+        self.materials.remove(&id);
+    }
+
+    /// How many sprite materials are held.
+    #[getter]
+    fn material_count(&self) -> usize {
+        self.materials.len()
+    }
+
+    /// Free an effect. Unknown ids are ignored, and a step already queued
+    /// with it is still drawn.
+    fn destroy_effect(&mut self, id: u32) {
+        self.effects.remove(&id);
+    }
+
+    /// How many effects are held.
+    #[getter]
+    fn effect_count(&self) -> usize {
+        self.effects.len()
     }
 
     /// Compile a fullscreen shader and return its id.
@@ -2358,7 +2513,7 @@ impl NativeGpu {
         inputs: Vec<u32>,
         uniforms: &[u8],
         blend: u8,
-        viewport: Option<(u32, u32, u32, u32)>,
+        viewport: Option<(i64, i64, i64, i64)>,
         clear: Option<(f64, f64, f64, f64)>,
     ) -> PyResult<()> {
         if self.effects.get(&effect).is_some_and(|found| found.stride > 0) {
@@ -2786,7 +2941,7 @@ impl NativeGpu {
         let scales = scales.unwrap_or_default();
         let colors = colors.unwrap_or_default();
         self.instances.reserve(destinations.len());
-        self.additive = additive;
+        self.blend = if additive { Blend::Add } else { Blend::Over };
 
         for (index, (x, y)) in destinations.into_iter().enumerate() {
             self.push_sprite(
@@ -2801,7 +2956,7 @@ impl NativeGpu {
                 zoom,
             );
         }
-        self.additive = false;
+        self.blend = Blend::Over;
         Ok(())
     }
 
@@ -2819,7 +2974,7 @@ impl NativeGpu {
         let size = self.image_size(texture)?;
         let zoom = rows.zoom();
         let run = rows.run(run)?;
-        self.additive = additive;
+        self.blend = if additive { Blend::Add } else { Blend::Over };
         for (placed, region) in run {
             self.push_sprite(
                 texture,
@@ -2833,7 +2988,7 @@ impl NativeGpu {
                 zoom,
             );
         }
-        self.additive = false;
+        self.blend = Blend::Over;
         Ok(())
     }
 
@@ -2853,7 +3008,11 @@ impl NativeGpu {
     /// runs its shader over the target. The main target is cleared to its
     /// colour by whichever step reaches it first, or on its own if none
     /// does, so a frame that draws nothing still shows the clear colour.
-    fn end_frame(&mut self) {
+    ///
+    /// Raises:
+    ///     RuntimeError: If the GPU reported an error, or was lost. The next
+    ///         frame starts empty all the same.
+    fn end_frame(&mut self) -> PyResult<()> {
         if self.instances.len() > self.instance_capacity {
             self.instance_capacity = self.instances.len().next_power_of_two();
             self.instance_buffer = make_instance_buffer(&self.device, self.instance_capacity);
@@ -2930,31 +3089,31 @@ impl NativeGpu {
                     pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
                     // The pipeline changes only where a run's material or
                     // blending does.
-                    let mut drawing: Option<(Option<usize>, bool)> = None;
+                    let mut drawing: Option<(Option<usize>, Blend)> = None;
                     for run in runs {
                         let Some(image) = self.images.get(&run.texture) else {
                             continue;
                         };
-                        if drawing != Some((run.material, run.additive)) {
+                        if drawing != Some((run.material, run.blend)) {
                             match run.material {
-                                None => pass.set_pipeline(&self.pipelines[&(target.format, run.additive)]),
+                                None => pass.set_pipeline(&self.pipelines[&(target.format, run.blend)]),
                                 Some(binding) => {
                                     let (material, group) = &self.material_bindings[binding];
                                     let Some(found) = self.materials.get(material) else {
                                         continue;
                                     };
-                                    pass.set_pipeline(&found.pipelines[&(target.format, run.additive)]);
+                                    pass.set_pipeline(&found.pipelines[&(target.format, run.blend)]);
                                     pass.set_bind_group(2, group, &[]);
                                 }
                             }
                             pass.set_bind_group(0, &self.globals_group, &[globals_offset]);
-                            drawing = Some((run.material, run.additive));
+                            drawing = Some((run.material, run.blend));
                         }
-                        match run.scissor {
-                            Some([_, _, 0, _] | [_, _, _, 0]) => continue,
-                            Some([x, y, width, height]) => pass.set_scissor_rect(x, y, width, height),
-                            None => pass.set_scissor_rect(0, 0, target.width, target.height),
-                        }
+                        let whole = [0, 0, target.width, target.height];
+                        let Some([x, y, width, height]) = still_on(run.scissor.unwrap_or(whole), target) else {
+                            continue;
+                        };
+                        pass.set_scissor_rect(x, y, width, height);
                         pass.set_bind_group(1, &image.bind_group, &[]);
                         pass.draw(0..6, run.start..run.start + run.count);
                     }
@@ -2971,8 +3130,11 @@ impl NativeGpu {
                     pass.set_bind_group(0, display, &[]);
                     pass.set_vertex_buffer(0, vertices.slice(..));
                     pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                    for (group, [x, y, width, height], first, count) in draws {
-                        pass.set_scissor_rect(*x, *y, *width, *height);
+                    for (group, scissor, first, count) in draws {
+                        let Some([x, y, width, height]) = still_on(*scissor, target) else {
+                            continue;
+                        };
+                        pass.set_scissor_rect(x, y, width, height);
                         pass.set_bind_group(1, group, &[]);
                         pass.draw_indexed(*first..*first + *count, 0, 0..1);
                     }
@@ -2985,13 +3147,14 @@ impl NativeGpu {
                     ..
                 } => {
                     if let Some([x, y, width, height]) = *viewport {
-                        let right = (x + width).min(target.width);
-                        let bottom = (y + height).min(target.height);
-                        if right <= x || bottom <= y {
+                        let size = (target.width, target.height);
+                        let Some([left, top, wide, high]) = on_target(x, y, width, height, size) else {
                             continue;
-                        }
+                        };
+                        // All of it, so what shows keeps its scale: the GPU
+                        // takes one that hangs over the target's edge.
                         pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
-                        pass.set_scissor_rect(x, y, right - x, bottom - y);
+                        pass.set_scissor_rect(left, top, wide, high);
                     }
                     pass.set_pipeline(pipeline);
                     pass.set_bind_group(0, group, &[]);
@@ -3022,14 +3185,9 @@ impl NativeGpu {
             });
         }
         self.queue.submit([encoder.finish()]);
-        self.instances.clear();
-        self.steps.clear();
-        self.material_bindings.clear();
-        self.current_material = None;
-        self.additive = false;
-        self.current = MAIN;
-        self.scissor = None;
+        self.start_frame();
         self.frames += 1;
+        self.faults.check()
     }
 
     /// Copy a target out as tightly packed rows: the main one by default.
@@ -3082,6 +3240,7 @@ impl NativeGpu {
         self.device
             .poll(wgpu::PollType::wait_indefinitely())
             .map_err(|error| runtime_error("waiting for the frame to be copied out failed", error))?;
+        self.faults.check()?;
         let mapped = slice
             .get_mapped_range()
             .map_err(|error| runtime_error("the copied frame could not be read", error))?;

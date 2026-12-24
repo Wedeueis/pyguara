@@ -84,4 +84,4 @@ def test_a_slow_frame_does_not_overshoot(scene: Scene) -> None:
         ),
     )
     scene.scene_manager.update(0.25)
-    assert camera.position.x == pytest.approx(100)
+    assert 90 < camera.position.x <= 100

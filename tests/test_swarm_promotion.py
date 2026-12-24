@@ -57,6 +57,9 @@ class _Backend:
     def set_viewport(self, viewport: Viewport) -> None:
         pass
 
+    def reset_viewport(self) -> None:
+        pass
+
     def begin_frame(self) -> None:
         pass
 

@@ -23,17 +23,18 @@ from pyguara.events.input import (
 )
 from pyguara.events.lifecycle import QuitEvent
 from pyguara.events.window import WindowFocusEvent, WindowResizeEvent
+from pyguara.input import keys
 
-_KMOD = ((pygame.KMOD_SHIFT,), (pygame.KMOD_CTRL,), (pygame.KMOD_ALT,))
+_KMOD = (keys.MOD_SHIFT, keys.MOD_CTRL, keys.MOD_ALT, keys.MOD_GUI)
 
 
 def _held_modifiers() -> set[int]:
-    """Return the shift/ctrl/alt masks held now, or empty if SDL video is down."""
+    """Return the modifier masks held now, or empty if SDL video is down."""
     try:
         mods = pygame.key.get_mods()
     except pygame.error:
         return set()
-    return {mask for (mask,) in _KMOD if mods & mask}
+    return {mask for mask in _KMOD if mods & mask}
 
 
 def translate_event(raw: Any) -> object | None:

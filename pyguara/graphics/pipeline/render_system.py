@@ -152,6 +152,7 @@ class RenderSystem:
 
         Draws over what the frame already holds: the frame's own clear, a
         colour the scene cleared to, or a scene beneath this one's layer.
+        Afterwards drawing goes to the whole target again.
 
         Args:
             camera: The active camera for the scene.
@@ -201,6 +202,7 @@ class RenderSystem:
             else:
                 self._backend.render_batch(batch.as_render_batch(camera.zoom))
         self._backend.end_frame()
+        self._backend.reset_viewport()
 
         # 5. Cleanup
         # We clear the queue so it's ready for the next frame

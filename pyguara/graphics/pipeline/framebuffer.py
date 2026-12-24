@@ -37,6 +37,8 @@ class FramebufferManager:
         self._height = height
         self._framebuffers: dict[str, Framebuffer] = {}
         self._declared: dict[str, str] = {}
+        # The width and height each was asked for with; None is the viewport's.
+        self._asked: dict[str, tuple[int | None, int | None]] = {}
 
     @property
     def device(self) -> GraphicsDevice:
@@ -72,8 +74,9 @@ class FramebufferManager:
 
         Args:
             name: Unique identifier for the framebuffer.
-            width: Required width in pixels. None uses the viewport's.
-            height: Required height in pixels. None uses the viewport's.
+            width: Required width in pixels, kept when the viewport is
+                resized. None uses the viewport's.
+            height: The same, vertically.
             samples: Required MSAA sample count. None accepts any.
             dtype: Required texture data type, e.g. `"f1"` or `"f2"`.
                 None accepts whatever exists, and creates the declared
@@ -103,6 +106,7 @@ class FramebufferManager:
             dtype=self._format_for(name, dtype),
         )
         self._framebuffers[name] = fbo
+        self._asked[name] = (width, height)
         return fbo
 
     def declare(self, name: str, *, dtype: str) -> None:
@@ -220,22 +224,29 @@ class FramebufferManager:
         return self._framebuffers.get(name)
 
     def resize_all(self, width: int, height: int) -> None:
-        """Resize all managed framebuffers to new dimensions.
+        """Resize the framebuffers that take their size from the viewport.
 
-        Should be called when the window is resized.
+        Should be called when the window is resized. A size of zero, which
+        a minimised window reports, is ignored.
 
         Args:
             width: New viewport width.
             height: New viewport height.
         """
+        if width <= 0 or height <= 0:
+            return
         if width == self._width and height == self._height:
             return
 
         self._width = width
         self._height = height
 
-        for fbo in self._framebuffers.values():
-            fbo.resize(width, height)
+        for name, fbo in self._framebuffers.items():
+            own_width, own_height = self._asked[name]
+            fbo.resize(
+                width if own_width is None else own_width,
+                height if own_height is None else own_height,
+            )
 
     def release_all(self) -> None:
         """Release all framebuffers.
@@ -245,6 +256,7 @@ class FramebufferManager:
         for fbo in self._framebuffers.values():
             fbo.release()
         self._framebuffers.clear()
+        self._asked.clear()
 
     def release(self, name: str) -> None:
         """Release a specific framebuffer.
@@ -255,3 +267,4 @@ class FramebufferManager:
         if name in self._framebuffers:
             self._framebuffers[name].release()
             del self._framebuffers[name]
+            del self._asked[name]
