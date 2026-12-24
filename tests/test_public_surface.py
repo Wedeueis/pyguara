@@ -111,6 +111,7 @@ def test_the_stub_names_everything_the_extension_has() -> None:
         elif isinstance(node, ast.AnnAssign):
             declared[node.target.id] = set()  # type: ignore[union-attr]
 
+    declared.pop("__version__")
     exposed = {name: item for name, item in vars(module).items() if name[0] != "_"}
     assert set(exposed) - {"Vector2"} == set(declared)
     for name, item in exposed.items():

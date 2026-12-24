@@ -165,13 +165,15 @@ impl NativeFlowField {
             &NEIGHBORS[..4]
         };
         for &(dx, dy) in candidates {
-            let (nx, ny) = (x + dx, y + dy);
+            // Saturating, because a goal may be anywhere: at the edge of `i32`
+            // it stays there, which is off every grid.
+            let (nx, ny) = (x.saturating_add(dx), y.saturating_add(dy));
             if !self.walkable(nx, ny) {
                 continue;
             }
             if dx.abs() == 1
                 && dy.abs() == 1
-                && (!self.walkable(x + dx, y) || !self.walkable(x, y + dy))
+                && (!self.walkable(nx, y) || !self.walkable(x, ny))
             {
                 continue;
             }
@@ -315,11 +317,13 @@ impl NativeFlowField {
     ///     allow_diagonal: Whether the eight-neighbourhood is used.
     ///     blocked: One flag per cell, row-major, true for a wall.
     ///     weights: One terrain multiplier per cell, row-major, 1.0 for
-    ///         ordinary ground.
+    ///         ordinary ground. Infinity is ground that can be crossed at no
+    ///         finite cost.
     ///
     /// Raises:
     ///     ValueError: If the dimensions are negative or implausibly large,
-    ///         or either array is not exactly `width * height` long.
+    ///         either array is not exactly `width * height` long, or a
+    ///         weight is negative or NaN.
     fn set_grid(
         &mut self,
         width: i32,
@@ -348,6 +352,16 @@ impl NativeFlowField {
                 weights.len()
             )));
         }
+        // A route through a negative weight is cheaper every time round, and
+        // nothing compares below NaN: the sweep would not end on either.
+        if let Some(cell) = weights.iter().position(|weight| !(*weight >= 0.0)) {
+            return Err(PyValueError::new_err(format!(
+                "the weight of cell ({}, {}) is {}; a weight is zero or more",
+                cell % width as usize,
+                cell / width as usize,
+                weights[cell]
+            )));
+        }
 
         self.width = width;
         self.height = height;
@@ -371,6 +385,9 @@ impl NativeFlowField {
     ///         grid, which `dijkstra_map` also permits.
     ///     max_cost: Stop expanding past this cost, if given.
     ///
+    /// Raises:
+    ///     ValueError: If `max_cost` is NaN, which would limit nothing.
+    ///
     /// Returns:
     ///     How many nodes the cost map holds, off-grid goals included --
     ///     the length of `dijkstra_map`'s dict, which is what
@@ -381,11 +398,14 @@ impl NativeFlowField {
         py: Python<'_>,
         goals: Vec<(i32, i32)>,
         max_cost: Option<f64>,
-    ) -> usize {
-        py.detach(|| {
+    ) -> PyResult<usize> {
+        if max_cost.is_some_and(f64::is_nan) {
+            return Err(PyValueError::new_err("max_cost is not a number"));
+        }
+        Ok(py.detach(|| {
             self.sweep(&goals, max_cost);
             self.reached.iter().filter(|r| **r).count() + self.outside.len()
-        })
+        }))
     }
 
     /// Return the normalised step direction out of cell `(x, y)`.
@@ -413,6 +433,10 @@ impl NativeFlowField {
     /// Returns:
     ///     A unit vector toward the next cell, or `(0.0, 0.0)` where the
     ///     cell is off the grid, unreached, or a goal.
+    ///
+    /// Raises:
+    ///     ValueError: If `cell_size` is not finite and positive, or the
+    ///         offset is not finite.
     fn direction_at(
         &self,
         x: i32,
@@ -420,13 +444,23 @@ impl NativeFlowField {
         cell_size: f64,
         offset_x: f64,
         offset_y: f64,
-    ) -> (f64, f64) {
+    ) -> PyResult<(f64, f64)> {
+        if !(cell_size.is_finite() && cell_size > 0.0) {
+            return Err(PyValueError::new_err(format!(
+                "cell_size must be finite and positive, got {cell_size}"
+            )));
+        }
+        if !(offset_x.is_finite() && offset_y.is_finite()) {
+            return Err(PyValueError::new_err(format!(
+                "the grid's offset must be finite, got ({offset_x}, {offset_y})"
+            )));
+        }
         if !self.in_bounds(x, y) {
-            return (0.0, 0.0);
+            return Ok((0.0, 0.0));
         }
         let chosen = self.next[self.index(x, y)];
         if chosen < 0 {
-            return (0.0, 0.0);
+            return Ok((0.0, 0.0));
         }
         let next_x = chosen % self.width;
         let next_y = chosen / self.width;
@@ -437,9 +471,9 @@ impl NativeFlowField {
             - (f64::from(y) * cell_size + half + offset_y);
         let length = (dx * dx + dy * dy).sqrt();
         if length < 0.001 {
-            return (0.0, 0.0);
+            return Ok((0.0, 0.0));
         }
-        (dx / length, dy / length)
+        Ok((dx / length, dy / length))
     }
 
     /// Return `(x, y)`'s descent neighbour, or None.

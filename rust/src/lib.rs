@@ -82,6 +82,7 @@ pub type Rgba = (u8, u8, u8, u8);
 /// Register the module's classes.
 #[pymodule]
 fn pyguara_core_rs(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add("__version__", env!("PYGUARA_VERSION"))?;
     module.add_class::<vector::Vector2>()?;
     vector::install_component_members(module.py())?;
     module.add_class::<flocking::NativeFlockingSolver>()?;
