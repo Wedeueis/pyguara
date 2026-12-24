@@ -1,14 +1,11 @@
 """Move a solid, carrying and pushing whatever it touches.
 
-`CharacterMover` moves a character under its own control. This moves
-one that is not driving: riding a platform, or shoved by one.
-
-Riders are found by their position before the solid moves and carried
-by the same delta. Anything else the solid's new footprint overlaps is
-pushed clear along the axis the solid is moving. An actor is placed,
-not swept, and then checked against everything but that solid; one
-that is not clear has been squished, which is reported for the game to
-decide. This mirrors Celeste's `Solid.MoveHExact`/`MoveVExact`.
+Riders are found by their position before the solid moves and carried by the
+same delta. Any other actor its new footprint overlaps is pushed clear along
+the axis it moves on, except by a solid their layers do not collide with, or
+the open side of a one-way one. An actor is placed, not swept, and then
+checked against everything but that solid; one that is not clear has been
+squished, which is reported for the game to decide.
 """
 
 from __future__ import annotations
@@ -20,11 +17,12 @@ from pyguara.common.types import Vector2
 from pyguara.ecs.entity import Entity
 from pyguara.ecs.manager import EntityManager
 from pyguara.events.dispatcher import EventDispatcher
-from pyguara.physics.bounds import collider_bounds
+from pyguara.physics.bounds import character_bounds, collider_bounds
 from pyguara.physics.character_mover import SKIN
 from pyguara.physics.components import CharacterBody, Collider
 from pyguara.physics.events import OnActorSquished
 from pyguara.physics.protocols import IPhysicsEngine
+from pyguara.physics.types import layers_collide
 
 # How close a resting gap can be and still count as riding. Matches the
 # mover's own SKIN allowance: a swept actor settles within this of a
@@ -34,19 +32,22 @@ RIDE_TOLERANCE = 1.0
 _DEFAULT_HALF_EXTENTS = Vector2(12.0, 20.0)
 
 
-def _bounds(entity: Entity) -> tuple[Vector2, Vector2]:
-    """`(centre, half_extents)` for an entity, with `Collider.offset` applied.
+def _collider(entity: Entity) -> Collider | None:
+    """The entity's collider, if it has one."""
+    return entity.get_component(Collider) if entity.has_component(Collider) else None
 
-    Goes through `collider_bounds` so the solid mover, the character movers
-    and the debug overlay all agree on where a collider is. They did not:
-    this module read `transform.position` as the centre while
-    `debug_draw.py` added the offset.
-    """
-    collider = (
-        entity.get_component(Collider) if entity.has_component(Collider) else None
-    )
+
+def _solid_bounds(entity: Entity) -> tuple[Vector2, Vector2]:
+    """`(centre, half_extents)` of the box around a solid, turned as it is."""
     return collider_bounds(
-        entity.get_component(Transform), collider, _DEFAULT_HALF_EXTENTS
+        entity.get_component(Transform), _collider(entity), _DEFAULT_HALF_EXTENTS
+    )
+
+
+def _actor_bounds(entity: Entity) -> tuple[Vector2, Vector2]:
+    """`(centre, half_extents)` of the box an actor's own mover sweeps."""
+    return character_bounds(
+        entity.get_component(Transform), _collider(entity), _DEFAULT_HALF_EXTENTS
     )
 
 
@@ -63,6 +64,17 @@ def _is_riding(
     actor_bottom = actor_pos.y + actor_half.y
     solid_top = solid_pos.y - solid_half.y
     return within_x and abs(actor_bottom - solid_top) <= RIDE_TOLERANCE
+
+
+def _overlap(
+    actor_pos: Vector2, actor_half: Vector2, solid_pos: Vector2, solid_half: Vector2
+) -> bool:
+    """Report whether an actor and a solid are more than touching."""
+    clear = actor_half + solid_half - Vector2(SKIN, SKIN)
+    return (
+        abs(actor_pos.x - solid_pos.x) < clear.x
+        and abs(actor_pos.y - solid_pos.y) < clear.y
+    )
 
 
 def _push_delta(
@@ -138,9 +150,15 @@ class SolidMover:
         if delta.x == 0.0 and delta.y == 0.0:
             return
 
-        solid_centre, solid_half = _bounds(solid_entity)
+        solid = _collider(solid_entity)
+        solid_centre, solid_half = _solid_bounds(solid_entity)
         solid_pos_before = solid_centre - delta
         solid_pos_after = solid_centre
+        pushing, rideable = delta, True
+        if solid is not None and solid.one_way:
+            face = solid.one_way_normal
+            pushing = face * max(delta.dot(face), 0.0)
+            rideable = face.y < 0.0
 
         for actor in self._entity_manager.get_entities_with(
             CharacterBody, Transform, Collider
@@ -149,14 +167,21 @@ class SolidMover:
                 continue
             body = actor.get_component(CharacterBody)
             transform = actor.get_component(Transform)
-            centre, half = _bounds(actor)
+            layer = actor.get_component(Collider).layer
+            if solid is not None and not layers_collide(layer, solid.layer):
+                continue
+            centre, half = _actor_bounds(actor)
 
-            if _is_riding(centre, half, solid_pos_before, solid_half):
+            if rideable and _is_riding(centre, half, solid_pos_before, solid_half):
                 self._displace(actor, body, transform, delta, solid_entity.id)
                 body.riding = solid_entity.id
                 continue
 
-            push = _push_delta(centre, half, solid_pos_after, solid_half, delta)
+            if pushing is not delta and _overlap(
+                centre, half, solid_pos_before, solid_half
+            ):
+                continue  # Passing through a one-way solid already.
+            push = _push_delta(centre, half, solid_pos_after, solid_half, pushing)
             if push.x != 0.0 or push.y != 0.0:
                 self._displace(actor, body, transform, push, solid_entity.id)
 
@@ -183,14 +208,19 @@ class SolidMover:
             which case its Transform is left exactly where it started.
         """
         transform = entity.get_component(Transform)
-        centre, half = _bounds(entity)
+        collider = _collider(entity)
+        centre, half = _solid_bounds(entity)
         origin = transform.position
-        transform.position = origin + delta
+        transform.world_position = transform.world_position + delta
 
         # The box is tested at the collider's centre, which moved with the
         # transform; `transform.position` alone is the entity's origin.
         blocker = self._engine.overlap_box(
-            centre + delta, _shrink(half), ignore_entity_id=entity.id
+            centre + delta,
+            _shrink(half),
+            ignore_entity_id=entity.id,
+            layer=collider.layer if collider is not None else None,
+            moving=delta,
         )
         if blocker is not None:
             transform.position = origin
@@ -208,10 +238,14 @@ class SolidMover:
         solid_id: int | str,
     ) -> None:
         """Move an actor directly and check what that left it overlapping."""
-        transform.position = transform.position + delta
-        centre, half = _bounds(actor)
+        transform.world_position = transform.world_position + delta
+        centre, half = _actor_bounds(actor)
         blocker = self._engine.overlap_box(
-            centre, _shrink(half), ignore_entity_id=solid_id
+            centre,
+            _shrink(half),
+            ignore_entity_id=solid_id,
+            layer=actor.get_component(Collider).layer,
+            moving=delta,
         )
         if blocker is not None:
             body.squished = True

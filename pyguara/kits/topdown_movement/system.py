@@ -16,7 +16,7 @@ from pyguara.common.spatial import SpatialHash
 from pyguara.common.types import Vector2
 from pyguara.ecs.manager import EntityManager
 from pyguara.kits.topdown_movement.body import TopDownBody
-from pyguara.physics.bounds import collider_bounds, local_bounds
+from pyguara.physics.bounds import character_bounds, local_bounds
 from pyguara.physics.character_mover import SKIN, CharacterMover
 from pyguara.physics.components import Collider
 from pyguara.physics.protocols import IPhysicsEngine
@@ -58,7 +58,7 @@ def step_body(
     """
     # The collider's centre, not the entity's origin: `offset` moves the box the
     # mover sweeps, and is subtracted again on the way out.
-    centre, half_extents = collider_bounds(transform, collider, _DEFAULT_HALF_EXTENTS)
+    centre, half_extents = character_bounds(transform, collider, _DEFAULT_HALF_EXTENTS)
     collider_offset = collider.offset if collider else Vector2(0.0, 0.0)
     result = mover.move(
         centre,
@@ -66,18 +66,20 @@ def step_body(
         body.velocity * delta_time,
         body._remainder,
         entity_id,
+        layer=collider.layer if collider else None,
     )
-    transform.position = result.position - collider_offset
+    transform.world_position = result.position - collider_offset
     before, body._remainder = body._remainder, result.remainder
     if result.hit_x or result.hit_y:
         # From where it was put, as the batched step has it: the same last bit.
-        made = transform.position + collider_offset - centre
+        made = transform.world_position + collider_offset - centre
         _slide(
             mover,
             entity_id,
             body,
             transform,
             half_extents,
+            collider,
             collider_offset,
             before.x + body.velocity.x * delta_time - made.x if result.hit_x else 0.0,
             before.y + body.velocity.y * delta_time - made.y if result.hit_y else 0.0,
@@ -90,15 +92,20 @@ def _slide(
     body: TopDownBody,
     transform: Transform,
     half_extents: Vector2,
+    collider: Collider | None,
     offset: Vector2,
     lost_x: float,
     lost_y: float,
 ) -> None:
     """Spend the motion a solid stopped along it, where it is diagonal."""
     position, unspent = mover.slide(
-        transform.position + offset, half_extents, Vector2(lost_x, lost_y), entity_id
+        transform.world_position + offset,
+        half_extents,
+        Vector2(lost_x, lost_y),
+        entity_id,
+        collider.layer if collider else None,
     )
-    transform.position = position - offset
+    transform.world_position = position - offset
     remainder = body._remainder
     body._remainder = Vector2(
         unspent.x if lost_x else remainder.x, unspent.y if lost_y else remainder.y
@@ -180,8 +187,8 @@ class TopDownSystem:
         have put it, to the bit. The engine only answers while every solid is
         static, so the order bodies are stepped in cannot matter.
 
-        A body is left for `step_body` if its centre is not a pair of floats,
-        or its velocity or remainder is not a plain `float` or `int` (a NumPy
+        A body is left for `step_body` if its transform has a parent, its
+        centre is not a pair of floats, or its velocity or remainder is not a plain `float` or `int` (a NumPy
         scalar, say): the ordinary path computes in the body's own types, and
         a native double cannot.
 
@@ -211,7 +218,8 @@ class TopDownSystem:
             velocity = body.velocity
             remainder = body._remainder
             if (
-                type(centre_x) is not float
+                transform.parent is not None
+                or type(centre_x) is not float
                 or type(centre_y) is not float
                 or type(velocity[0]) not in _PLAIN_NUMBERS
                 or type(velocity[1]) not in _PLAIN_NUMBERS
@@ -233,6 +241,7 @@ class TopDownSystem:
                     remainder[0],
                     remainder[1],
                     entity_id,
+                    collider.layer if collider else None,
                 )
             )
             batched.append(entry)
@@ -265,6 +274,7 @@ class TopDownSystem:
                     body,
                     transform,
                     Vector2(row[4], row[5]),
+                    entry[3],
                     Vector2(row[2], row[3]),
                     asked_x - made_x if hit_x else 0.0,
                     asked_y - made_y if hit_y else 0.0,
@@ -315,7 +325,7 @@ class TopDownSystem:
         a: Transform, b: Transform, radius_a: float, radius_b: float
     ) -> None:
         """Move `a` and `b` apart by half their overlap each, if they overlap."""
-        offset = b.position - a.position
+        offset = b.world_position - a.world_position
         distance = offset.magnitude
         overlap = radius_a + radius_b - distance
         if overlap <= 0:
@@ -323,5 +333,5 @@ class TopDownSystem:
         direction = (
             offset.normalize() if distance > 1e-6 else _DEGENERATE_PUSH_DIRECTION
         )
-        a.position -= direction * (overlap / 2)
-        b.position += direction * (overlap / 2)
+        a.world_position -= direction * (overlap / 2)
+        b.world_position += direction * (overlap / 2)

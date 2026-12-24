@@ -529,6 +529,9 @@ class NativePhysicsWorld:
         damping: float,
         max_force: float,
         collide: bool,
+        axis: tuple[float, float] = ...,
+        ratio: float = ...,
+        motor_speed: float = ...,
     ) -> int: ...
     def joint_count(self) -> int: ...
     def overlap_box(
@@ -539,6 +542,8 @@ class NativePhysicsWorld:
         half_height: float,
         mask: int = ...,
         ignore: int | None = ...,
+        layer: tuple[int, int, int] | None = ...,
+        moving: tuple[float, float] | None = ...,
     ) -> list[int]: ...
     def overlap_circle(
         self,
@@ -613,6 +618,7 @@ class NativePhysicsWorld:
                 float,
                 float,
                 int | None,
+                tuple[int, int, int],
             ]
         ],
         delta_time: float,
@@ -630,6 +636,7 @@ class NativePhysicsWorld:
         remainder_x: float,
         remainder_y: float,
         ignore: int | None = ...,
+        layer: tuple[int, int, int] | None = ...,
     ) -> tuple[float, float, float, float, int | None, int | None] | None: ...
     def take_events(
         self,

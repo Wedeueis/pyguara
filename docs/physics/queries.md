@@ -30,6 +30,14 @@ Common parameters, on every query:
   the querier itself (a character probing for ground would otherwise find its
   own collider).
 
+`overlap_box` takes two more, for a mover of your own:
+
+- **`layer`** — the box's own `CollisionLayer`, in place of `mask`. Only
+  shapes that would collide with it are found.
+- **`moving`** — the step that brought the box there. A one-way shape then
+  counts only if the step enters it by its solid face; without it, one
+  counts like any other shape.
+
 Shared behaviour:
 
 - **Sensors are never returned.** A sensor (`Collider(is_sensor=True)`,
