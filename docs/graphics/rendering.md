@@ -345,6 +345,35 @@ Each of these owns only how the effect *looks*. What the weather or the heat is
 *doing* stays with the caller — which is what lets a game tie a strike, a camera
 shake and a thunderclap to the same frame.
 
+### Particles
+
+`ParticleSystem` is a bounded pool of textured particles, moved and packed in
+Rust. `emit` starts many alike, scattered by its random stream:
+
+```python
+particles.emit(
+    sheet,
+    position,
+    count=20,
+    direction=-90.0,          # upwards; 0 is right, 90 is down
+    spread=40.0,
+    life=(0.5, 1.2),          # each draws its own
+    delay=(0.0, 0.3),
+    fade_out=0.4,             # over the last 40% of its life
+    source_rect=[ember, ash], # each picks one
+)
+```
+
+`spawn` starts particles the game has laid out itself, as `Particle` values:
+a ring, a trail, sparks drawn to a point. Nothing about them is random.
+
+```python
+particles.spawn(sheet, [Particle(at, velocity, drag=0.6) for at, velocity in ring])
+```
+
+`render` draws them through a camera. `batches(zoom, offset)` returns the
+batches instead, for a game that draws them between other things.
+
 ### Feedback primitives
 
 `pyguara.graphics.vfx` also holds the two small pooled things a game reaches for

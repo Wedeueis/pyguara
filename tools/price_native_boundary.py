@@ -557,8 +557,8 @@ def price_render_batcher(sprites: int) -> Row | None:
     printed here.
 
     The bracket worth knowing is the other end: `NativeParticlePool.emit`
-    takes *seventeen* arguments and costs 0.405 us a call. That is not
-    what argument count does -- three of them are Python lists, and
+    took *seventeen* arguments and cost 0.405 us a call. That is not
+    what argument count does -- three of them were Python lists, and
     extracting each into a `Vec<f32>` is an allocation. Scalars are
     nearly free to cross; containers are not, which is the same finding
     as the paragraph above arrived at from the other direction.

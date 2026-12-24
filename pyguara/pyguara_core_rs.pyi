@@ -430,22 +430,14 @@ class NativeParticlePool:
     def emit(
         self,
         texture_id: int,
-        x: float,
-        y: float,
+        shared: Sequence[float],
         vel_x: Sequence[float],
         vel_y: Sequence[float],
-        rotation: Sequence[float],
-        life: float,
-        acc_x: float = ...,
-        acc_y: float = ...,
-        damping: float = ...,
-        angular_velocity: float = ...,
-        scale_x: float = ...,
-        scale_y: float = ...,
-        scale_vel_x: float = ...,
-        scale_vel_y: float = ...,
-        color_start: tuple[int, int, int, int] | None = ...,
-        color_end: tuple[int, int, int, int] | None = ...,
+        rotations: Sequence[float],
+        lives: Sequence[float] = ...,
+        delays: Sequence[float] = ...,
+        rects: Sequence[int] = ...,
+        tint: tuple[tuple[int, int, int, int], tuple[int, int, int, int]] | None = ...,
     ) -> int: ...
     def live_count(self) -> int: ...
     def pack_for_render(
@@ -457,11 +449,21 @@ class NativeParticlePool:
             list[tuple[int, int, int, int]],
             list[float],
             list[tuple[float, float]],
+            list[int],
         ]
     ]: ...
     def slot(
         self, index: int
     ) -> tuple[float, float, float, float, float, float, bool]: ...
+    def spawn(
+        self,
+        texture_id: int,
+        rows: Sequence[Sequence[float]],
+        rects: Sequence[int] = ...,
+        tints: Sequence[
+            tuple[tuple[int, int, int, int], tuple[int, int, int, int]]
+        ] = ...,
+    ) -> int: ...
     def update(self, dt: float) -> None: ...
 
 class NativePhysicsWorld:
