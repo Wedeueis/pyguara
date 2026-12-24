@@ -167,6 +167,7 @@ def test_the_budget_does_not_evict_a_dependency_in_use(tmp_path: Path) -> None:
     pack = _write(tmp_path, "p.pack", "a.leaf")
     manager = _manager()
     manager.load(pack, _Pack)
+    manager.acquire(pack)
 
     manager.set_cache_budget(0)
 

@@ -11,12 +11,12 @@ of truth for all game assets. It handles:
 import json
 import math
 import os
-import time
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from concurrent.futures import FIRST_COMPLETED, wait
 from functools import partial
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, NamedTuple, TypeVar
 
 from pyguara import assets
 from pyguara.common.types import Rect
@@ -31,7 +31,12 @@ from .async_load import (
     LoadRequest,
     LoadState,
 )
-from .exceptions import InvalidMetadataError, ResourceError, ResourceLoadError
+from .exceptions import (
+    AmbiguousResourceError,
+    InvalidMetadataError,
+    ResourceError,
+    ResourceLoadError,
+)
 from .loader import IMetaAwareLoader, IResourceLoader, ITwoPhaseLoader
 from .meta import AssetMeta, MetaLoader, get_meta_loader
 from .types import Resource, Texture
@@ -40,6 +45,13 @@ logger = get_logger(__name__)
 
 # T must be a subclass of Resource (e.g., Texture)
 T = TypeVar("T", bound=Resource)
+
+
+class _Decoded(NamedTuple):
+    """What a two-phase loader's first phase leaves for its second."""
+
+    payload: object
+    meta: AssetMeta | None
 
 
 class ResourceManager:
@@ -77,6 +89,8 @@ class ResourceManager:
         self._cache: OrderedDict[str, Resource] = OrderedDict()
         self._extension_map: dict[str, IResourceLoader] = {}
         self._path_index: dict[str, str] = {}
+        # Names more than one indexed file has, with the files.
+        self._ambiguous: dict[str, list[str]] = {}
         self._reference_counts: dict[str, int] = {}
         self._meta_loader = meta_loader or get_meta_loader()
 
@@ -129,11 +143,9 @@ class ResourceManager:
         This allows requesting assets by name (e.g., 'hero') instead of full path
         (e.g., 'assets/chars/hero.png'), mimicking Godot's resource system.
 
-        Two files that share a stem (``chars/hero.png`` and ``fx/hero.png``)
-        would both claim the bare name ``hero``. That is ambiguous, so the
-        bare-stem entry is dropped and a warning is logged naming both paths;
-        the unambiguous full-name keys (``hero.png``) are always kept. Resolve
-        the clash by loading the colliding asset via its full name or path.
+        A name two files share, `chars/hero.png` and `fx/hero.png` or the
+        bare `hero` of `hero.png` and `hero.wav`, names neither: a warning
+        gives both paths, and asking for it raises `AmbiguousResourceError`.
 
         Args:
             root_path (str): The directory to scan.
@@ -143,8 +155,6 @@ class ResourceManager:
             logger.warning("Directory does not exist: %s", root_path)
             return
 
-        ambiguous_stems: set[str] = set()
-
         # Through the asset layer: a mounted pack's files are indexed under
         # the same paths they would have on disk.
         for listed in assets.files_under(root_path, recursive=recursive):
@@ -152,27 +162,66 @@ class ResourceManager:
             # Only index files we know how to load
             if self._match_loader(file_path.name) is None:
                 continue
+            path = _normal_key(listed)
+            for name in dict.fromkeys((file_path.stem, file_path.name)):
+                self._index_name(name, path)
 
-            str_path = str(file_path)
-            stem = file_path.stem  # e.g., 'hero' from 'hero.png'
-            existing = self._path_index.get(stem)
-            if existing is not None and existing != str_path:
-                logger.warning(
-                    "Ambiguous asset name '%s': both '%s' and '%s' claim it; "
-                    "load one by its full name or path.",
-                    stem,
-                    existing,
-                    str_path,
-                )
-                ambiguous_stems.add(stem)
-            elif stem not in ambiguous_stems:
-                self._path_index[stem] = str_path
+    def _index_name(self, name: str, path: str) -> None:
+        """Let `name` stand for `path`, unless it stands for another already."""
+        shared = self._ambiguous.get(name)
+        if shared is not None:
+            if path not in shared:
+                shared.append(path)
+            return
+        existing = self._path_index.setdefault(name, path)
+        if existing != path:
+            logger.warning(
+                "Ambiguous asset name '%s': both '%s' and '%s' claim it; "
+                "load one by its path.",
+                name,
+                existing,
+                path,
+            )
+            del self._path_index[name]
+            self._ambiguous[name] = [existing, path]
 
-            # The full filename is unambiguous; always index it.
-            self._path_index[file_path.name] = str_path
+    def _resolve(self, path_or_name: str) -> str:
+        """Return the cache key for a name or a path.
 
-        for stem in ambiguous_stems:
-            self._path_index.pop(stem, None)
+        Every spelling of a path has one key: `./a//b.png` is `a/b.png`. A
+        relative and an absolute path to one file are still two.
+
+        Raises:
+            AmbiguousResourceError: If more than one indexed file has the name.
+        """
+        indexed = self._path_index.get(path_or_name)
+        if indexed is not None:
+            return indexed
+        key = _normal_key(path_or_name)
+        shared = self._ambiguous.get(path_or_name)
+        if shared is not None and key not in shared:
+            raise AmbiguousResourceError(path_or_name, shared)
+        return key
+
+    def source_files(self, path_or_name: str) -> list[str]:
+        """Return the files whose change means this resource is out of date.
+
+        The file it was read from, and the `.meta` sidecar if its loader
+        reads one, whether or not there is one yet. For a part of a file,
+        such as `world.ldtk#Level_0`, the whole file. Empty when it came
+        from no loose file.
+        """
+        key = self._resolve(path_or_name)
+        cached = self._cache.get(key)
+        origin = cached.path if cached is not None else key
+        for path in dict.fromkeys((origin, origin.partition("#")[0])):
+            if os.path.isfile(path):
+                files = [path]
+                loader = None if key in self._builders else self._match_loader(key)
+                if isinstance(loader, IMetaAwareLoader | ITwoPhaseLoader):
+                    files.append(str(self._meta_loader.get_meta_path(key)))
+                return files
+        return []
 
     def load(self, path_or_name: str, resource_type: type[T]) -> T:
         """Retrieve a resource from the cache or loads it from disk if necessary.
@@ -190,10 +239,11 @@ class ResourceManager:
         Raises:
             ValueError: If no loader is registered for the file extension.
             TypeError: If the loaded resource does not match `resource_type`.
-            FileNotFoundError: If the file is not found on disk.
+            ResourceLoadError: If the file is missing or does not load.
+            AmbiguousResourceError: If more than one indexed file has the name.
         """
         # 1. Resolve Path
-        actual_path = self._path_index.get(path_or_name, path_or_name)
+        actual_path = self._resolve(path_or_name)
 
         # 2. Check Cache
         if actual_path in self._cache:
@@ -212,20 +262,23 @@ class ResourceManager:
             actual_path, resource_type, requested_as=path_or_name
         )
 
-        self._cache[actual_path] = resource
-
-        # A load is a cache-get, not an acquire: the resource enters the cache
-        # unpinned (ref count 0). Callers that need it to survive
-        # unload_unused() must acquire() it explicitly.
-        self._reference_counts[actual_path] = 0
-
-        # After inserting, and protecting what was just inserted: the thing
-        # the caller asked for should never be the thing evicted to make
-        # room for itself, however small the budget.
-        self.evict_to_budget(protect=actual_path)
-        self._record_dependency(actual_path)
-
+        self._store(actual_path, resource)
         return resource
+
+    def _store(self, key: str, resource: Resource) -> None:
+        """Put a resource that was not cached into the cache, unpinned.
+
+        A load is a cache-get, not an acquire: a caller that needs it to
+        survive `unload_unused()` must `acquire()` it.
+        """
+        self._cache[key] = resource
+        self._reference_counts[key] = 0
+        # Before making room, so what a resource now loading has already
+        # loaded is not evicted from under it.
+        self._record_dependency(key)
+        # Protecting what was just inserted: the thing the caller asked for
+        # should never be evicted to make room for itself.
+        self.evict_to_budget(protect=key)
 
     def build(
         self, key: str, resource_type: type[T], builder: Callable[[], Resource]
@@ -247,6 +300,7 @@ class ResourceManager:
         Raises:
             TypeError: If the cached or built resource is not `resource_type`.
         """
+        key = self._resolve(key)
         if key in self._cache:
             cached = self._cache[key]
             if not isinstance(cached, resource_type):
@@ -260,15 +314,12 @@ class ResourceManager:
 
         resource = self._run_builder(key, builder, resource_type)
         self._builders[key] = builder
-        self._cache[key] = resource
-        self._reference_counts[key] = 0
-        self.evict_to_budget(protect=key)
-        self._record_dependency(key)
+        self._store(key, resource)
         return resource
 
     def dependencies_of(self, path_or_name: str) -> list[str]:
         """Return the keys a resource loaded while it loaded, sorted."""
-        key = self._path_index.get(path_or_name, path_or_name)
+        key = self._resolve(path_or_name)
         return sorted(self._dependencies.get(key, ()))
 
     def dependents_of(self, path_or_name: str) -> list[str]:
@@ -277,7 +328,7 @@ class ResourceManager:
         Direct and indirect dependents, each after everything it depends on
         in the list, which is the order `reload()` rebuilds them in.
         """
-        key = self._path_index.get(path_or_name, path_or_name)
+        key = self._resolve(path_or_name)
         order: list[str] = []
         seen = {key}
 
@@ -319,8 +370,11 @@ class ResourceManager:
                 self._dependents.setdefault(dependency, set()).add(key)
 
     def _has_cached_dependent(self, key: str) -> bool:
-        """Whether a cached resource depends on `key`."""
-        return any(d in self._cache for d in self._dependents.get(key, ()))
+        """Whether a resource that is cached, or now loading, depends on `key`."""
+        return any(
+            d in self._cache or d in self._loading
+            for d in self._dependents.get(key, ())
+        )
 
     def _enter_loading(self, key: str, requested_as: str | None) -> None:
         """Push `key` onto the loading stack, refusing a cycle.
@@ -353,6 +407,7 @@ class ResourceManager:
             self._loading.pop()
         if not isinstance(resource, resource_type):
             self._forget_dependencies(key)
+            self._discard(key, resource)
             raise TypeError(
                 f"The builder for '{key}' returned {type(resource).__name__}, "
                 f"expected {resource_type.__name__}."
@@ -373,11 +428,13 @@ class ResourceManager:
     ) -> LoadRequest:
         """Queue a load and return immediately.
 
-        Nothing is read here. The caller drives progress with `pump()`,
-        normally once per frame, and watches the returned request's `state`.
+        Nothing is read here, not even the `.meta`. The caller drives
+        progress with `pump()`, normally once per frame, and watches the
+        returned request's `state`.
 
         A resource already in the cache yields a request that is already
-        `READY`, so a caller need not special-case the hit.
+        `READY`. Asking twice for one that is still loading reads it once,
+        and both requests get the same resource.
 
         Args:
             path_or_name: The full path or the indexed filename.
@@ -391,39 +448,42 @@ class ResourceManager:
             ValueError: If no loader is registered for the extension. Raised
                 here rather than deferred, since it is a programming error
                 and not a runtime failure.
+            AmbiguousResourceError: If more than one indexed file has the name.
         """
-        actual_path = self._path_index.get(path_or_name, path_or_name)
+        actual_path = self._resolve(path_or_name)
         request = LoadRequest(
             key=actual_path,
             requested_as=path_or_name,
             resource_type=resource_type,
         )
 
-        cached = self._cache.get(actual_path)
-        if cached is not None:
-            if isinstance(cached, resource_type):
-                # Same as the hit in `load()`: a hit is a use, and the
-                # budget's eviction order is only meaningful if uses
-                # refresh it. Without this, anything reached only through
-                # `load_async()` kept its original rank forever and was
-                # evicted as though it had never been touched.
-                self._cache.move_to_end(actual_path)
-                request.resource = cached
-                request.state = LoadState.READY
-            else:
-                request.error = TypeError(
-                    f"Resource '{path_or_name}' is cached as "
-                    f"{type(cached).__name__}, but {resource_type.__name__} "
-                    f"was requested."
-                )
-                request.state = LoadState.FAILED
+        if self._settle_from_cache(request):
             return request
 
         loader = self._loader_for(actual_path)
-        request._meta = self._meta_for(actual_path, loader)
         self._schedule_decode(request, loader)
         self._queue.append(request)
         return request
+
+    def _settle_from_cache(self, request: LoadRequest) -> bool:
+        """Finish a request whose resource is cached. Returns whether it is."""
+        cached = self._cache.get(request.key)
+        if cached is None:
+            return False
+        if isinstance(cached, request.resource_type):
+            # As in `load()`: a hit is a use, and the budget's eviction order
+            # is only meaningful if uses refresh it.
+            self._cache.move_to_end(request.key)
+            request.resource = cached
+            request.state = LoadState.READY
+        else:
+            request.error = TypeError(
+                f"Resource '{request.requested_as}' is cached as "
+                f"{type(cached).__name__}, but {request.resource_type.__name__} "
+                f"was requested."
+            )
+            request.state = LoadState.FAILED
+        return True
 
     def preload(self, items: Sequence[tuple[str, type[Resource]]]) -> LoadBatch:
         """Queue several loads and return a progress handle.
@@ -444,8 +504,8 @@ class ResourceManager:
 
         Call once per frame on the thread that owns the device context --
         uploads happen here. Work is started only while the budget holds,
-        but a single item is never interrupted part-way, so one slow upload
-        can overrun it; see `Budget`.
+        but one item is always finished if any can be, and never interrupted
+        part-way, so one slow upload can overrun it; see `Budget`.
 
         Requests whose decode is still running on a worker are skipped
         without consuming budget, so a pump never blocks on a thread.
@@ -465,19 +525,18 @@ class ResourceManager:
         finished = 0
         still_pending: list[LoadRequest] = []
 
-        for request in self._queue:
-            if request.done:
-                continue
-            if budget.spent:
+        # A loader may queue more while one of these loads.
+        queued, self._queue = self._queue, []
+        for request in queued:
+            if finished and budget.spent:
                 still_pending.append(request)
-                continue
-            if not self._advance(request):
+            elif self._advance(request):
+                finished += 1
+            else:
                 # Decode still in flight; costs no budget to skip.
                 still_pending.append(request)
-                continue
-            finished += 1
 
-        self._queue = still_pending
+        self._queue = still_pending + self._queue
         return finished
 
     @property
@@ -495,12 +554,25 @@ class ResourceManager:
         Args:
             batch: The batch to finish.
             budget_ms: Per-pump budget; 0 (the default) means unlimited.
+
+        Raises:
+            ValueError: If a request of the batch is not queued here, such as
+                one another manager made. Waiting for it would never end.
         """
         while not batch.done:
-            if self.pump(budget_ms) == 0 and self.pending_loads:
-                # Every remaining request is mid-decode on a worker. Yield
-                # rather than spin: the GIL is better spent on the decode.
-                time.sleep(0.001)
+            queued = {id(request) for request in self._queue}
+            lost = [r for r in batch.requests if not r.done and id(r) not in queued]
+            if lost:
+                raise ValueError(
+                    f"waiting for {lost[0].requested_as!r}, which this manager is "
+                    f"not loading"
+                )
+            if self.pump(budget_ms) == 0:
+                # Every remaining request is mid-decode on a worker.
+                wait(
+                    [r._future for r in self._queue if r._future is not None],
+                    return_when=FIRST_COMPLETED,
+                )
 
     def shutdown_decode_pool(self, wait: bool = True) -> None:
         """Stop the decode pool, if one was started.
@@ -519,14 +591,19 @@ class ResourceManager:
             loader: Its loader.
         """
         if isinstance(loader, ITwoPhaseLoader):
-            decode = partial(loader.decode, request.key, request._meta)
-            if loader.threaded_decode:
-                request._future = self._decode_pool.submit(decode)
-            else:
-                # Two-phase but GIL-bound: still worth splitting, because
-                # the pump can then do the decode and the upload in
-                # different frames rather than both in one.
+            decode = partial(self._decode, loader, request.key)
+            if not loader.threaded_decode:
                 request._inline_decode = decode
+                return
+            # One decode for however many asked for it.
+            request._future = next(
+                (
+                    other._future
+                    for other in self._queue
+                    if other.key == request.key and other._future is not None
+                ),
+                None,
+            ) or self._decode_pool.submit(decode)
             return
 
         # A single-phase loader cannot be split, so the whole thing runs on
@@ -540,6 +617,11 @@ class ResourceManager:
             request.requested_as,
         )
 
+    def _decode(self, loader: ITwoPhaseLoader, key: str) -> _Decoded:
+        """Read a file and its sidecar, on whichever thread decodes it."""
+        meta = self._meta_loader.load_meta(key)
+        return _Decoded(loader.decode(key, meta), meta)
+
     def _advance(self, request: LoadRequest) -> bool:
         """Move one request forward as far as it can go now.
 
@@ -550,6 +632,9 @@ class ResourceManager:
             True if it reached a terminal state, False if it is waiting on
             a worker.
         """
+        # Loaded since it was queued, by an earlier request or a `load()`.
+        if self._settle_from_cache(request):
+            return True
         try:
             if request._future is not None:
                 if not request._future.done():
@@ -581,37 +666,61 @@ class ResourceManager:
         Raises:
             TypeError: If the result is not the requested type.
         """
-        decoded = request._decoded
         loader = self._loader_for(request.key)
 
+        resource: Resource
         if isinstance(loader, ITwoPhaseLoader):
-            resource = loader.upload(request.key, decoded, request._meta)
-            resource.import_meta = request._meta
+            assert isinstance(request._decoded, _Decoded)
+            resource = self._upload(loader, request.key, request._decoded)
         else:
             # A single-phase loader's "decode" already produced the
             # finished, type-checked resource.
-            resource = decoded  # type: ignore[assignment]
+            resource = request._decoded  # type: ignore[assignment]
 
         if not isinstance(resource, request.resource_type):
+            self._discard(request.key, resource)
             raise TypeError(
                 f"Loader for '{request.requested_as}' returned "
                 f"{type(resource).__name__}, expected "
                 f"{request.resource_type.__name__}."
             )
 
-        self._cache[request.key] = resource
-        # Same lifecycle as load(): enters unpinned, as a cache-get.
-        self._reference_counts.setdefault(request.key, 0)
-
-        # And the same budget enforcement, protecting what just arrived --
-        # a resource should never be evicted to make room for itself. This
-        # was missing, so a game that loaded everything through
-        # `preload()` / `load_async()` had a cache budget that was never
-        # applied at all.
-        self.evict_to_budget(protect=request.key)
-
+        self._store(request.key, resource)
+        request._decoded = None
         request.resource = resource
         request.state = LoadState.READY
+
+    def _upload(
+        self,
+        loader: ITwoPhaseLoader,
+        key: str,
+        decoded: _Decoded,
+    ) -> Resource:
+        """Upload a decoded payload, noting what that loads as dependencies.
+
+        Raises:
+            ResourceLoadError: If the resource is already loading further down.
+        """
+        self._enter_loading(key, None)
+        try:
+            resource = loader.upload(key, decoded.payload, decoded.meta)
+        except BaseException:
+            self._forget_unless_cached(key)
+            raise
+        finally:
+            self._loading.pop()
+        resource.import_meta = decoded.meta
+        return resource
+
+    def _discard(self, key: str, resource: Resource) -> None:
+        """Free a resource that will not be cached, unless something else is it.
+
+        A loader or a builder may hand back what the cache already holds
+        under another key.
+        """
+        self._forget_unless_cached(key)
+        if not any(resource is cached for cached in self._cache.values()):
+            _free(key, resource)
 
     def _loader_for(self, actual_path: str) -> IResourceLoader:
         """Return the loader registered for a path's extension.
@@ -646,20 +755,6 @@ class ResourceManager:
                 if loader is not None:
                     return loader
                 start = name.find(".", start + 1)
-        return None
-
-    def _meta_for(self, actual_path: str, loader: IResourceLoader) -> AssetMeta | None:
-        """Load a path's sidecar metadata, if its loader uses metadata.
-
-        Args:
-            actual_path: The resolved filesystem path.
-            loader: The loader for it.
-
-        Returns:
-            The metadata, or None.
-        """
-        if isinstance(loader, IMetaAwareLoader | ITwoPhaseLoader):
-            return self._meta_loader.load_meta(actual_path)
         return None
 
     def _load_from_disk(
@@ -700,9 +795,11 @@ class ResourceManager:
         try:
             if isinstance(loader, IMetaAwareLoader):
                 meta = self._meta_loader.load_meta(actual_path)
-                if meta:
-                    logger.debug("Applying meta settings for '%s'", actual_path)
                 resource = loader.load_with_meta(actual_path, meta)
+            elif isinstance(loader, ITwoPhaseLoader):
+                decoded = self._decode(loader, actual_path)
+                meta = decoded.meta
+                resource = loader.upload(actual_path, decoded.payload, meta)
             else:
                 resource = loader.load(actual_path)
         except ResourceError:
@@ -722,7 +819,7 @@ class ResourceManager:
             self._loading.pop()
 
         if not isinstance(resource, resource_type):
-            self._forget_unless_cached(actual_path)
+            self._discard(actual_path, resource)
             raise TypeError(
                 f"Loader for {extension} returned {type(resource).__name__}, "
                 f"expected {resource_type.__name__}."
@@ -761,7 +858,7 @@ class ResourceManager:
             ResourceLoadError: If it or a dependent fails to load. Whatever
                 reloaded before the failure stays reloaded.
         """
-        actual_path = self._path_index.get(path_or_name, path_or_name)
+        actual_path = self._resolve(path_or_name)
 
         if actual_path not in self._cache:
             raise KeyError(
@@ -773,6 +870,7 @@ class ResourceManager:
         for dependent in dependents:
             if dependent in self._cache:
                 self._reload_one(dependent)
+        self.evict_to_budget(protect=actual_path)
         return resource
 
     def _reload_one(self, key: str) -> Resource:
@@ -813,7 +911,7 @@ class ResourceManager:
         Raises:
             KeyError: If the resource is not loaded in cache.
         """
-        actual_path = self._path_index.get(path_or_name, path_or_name)
+        actual_path = self._resolve(path_or_name)
 
         if actual_path not in self._cache:
             raise KeyError(
@@ -829,12 +927,8 @@ class ResourceManager:
         """Drop one cache entry, releasing whatever it holds first.
 
         Every eviction path goes through here. `del self._cache[key]` on its
-        own frees only the Python object: a `GLTexture` owns a
-        `moderngl.Texture` in VRAM that the garbage collector cannot see, so
-        dropping the reference without releasing it orphaned the allocation
-        for the life of the process. `size_bytes` counts that memory towards
-        the cache budget, so `evict_to_budget` was evicting to reclaim
-        memory it never actually reclaimed.
+        own frees only the Python object. A texture owns memory on the GPU
+        that the garbage collector cannot see.
 
         Args:
             key: The resolved cache key to evict. Absent keys are ignored,
@@ -845,15 +939,7 @@ class ResourceManager:
         """
         resource = self._cache.pop(key, None)
         if resource is not None:
-            try:
-                resource.release()
-            except Exception as exc:
-                # An eviction that cannot free its driver handle is worth
-                # knowing about, but it must not leave the entry in the
-                # cache or abort the caller's unload.
-                logger.error(
-                    "Releasing resource failed, evicting anyway: %s (%s)", key, exc
-                )
+            _free(key, resource)
 
         if drop_refcount:
             self._reference_counts.pop(key, None)
@@ -873,7 +959,7 @@ class ResourceManager:
             KeyError: If the resource is not loaded in cache.
             ValueError: If reference count is already zero.
         """
-        actual_path = self._path_index.get(path_or_name, path_or_name)
+        actual_path = self._resolve(path_or_name)
 
         if actual_path not in self._cache:
             raise KeyError(
@@ -910,7 +996,7 @@ class ResourceManager:
             path_or_name (str): The identifier used to load the resource.
             force (bool): If True, unload regardless of reference count. Use with caution.
         """
-        actual_path = self._path_index.get(path_or_name, path_or_name)
+        actual_path = self._resolve(path_or_name)
 
         if actual_path not in self._cache:
             return  # Already unloaded
@@ -946,7 +1032,7 @@ class ResourceManager:
         """
         below: list[str] = []
         for name in names:
-            key = self._path_index.get(name, name)
+            key = self._resolve(name)
             below.extend(self._dependencies.get(key, ()))
             self.unload(key)
         while below:
@@ -1038,6 +1124,9 @@ class ResourceManager:
     def evict_to_budget(self, protect: str | None = None) -> int:
         """Evict unpinned resources, oldest first, until under budget.
 
+        A resource of no size of its own, such as an atlas, goes when that
+        lets go of something it holds that has one.
+
         Args:
             protect: A resolved path to leave alone whatever the budget
                 says. `load()` passes the resource it has just produced:
@@ -1056,25 +1145,29 @@ class ResourceManager:
             return 0
 
         evicted = 0
-        for path in list(self._cache):
-            if total <= self._cache_budget_bytes:
+        remaining = iter(list(self._cache))
+        while total > self._cache_budget_bytes:
+            path = next(remaining, None)
+            if path is None:
                 break
-            if path == protect:
-                continue
-            if self._reference_counts.get(path, 0) > 0:
+            if path == protect or self._reference_counts.get(path, 0) > 0:
                 continue
             if self._has_cached_dependent(path):
                 continue
-            size = self._cache[path].size_bytes
-            if size <= 0:
+            size = max(0, self._cache[path].size_bytes)
+            if size == 0 and not self._holds_memory(path, protect):
                 # Evicting something of unknown size frees an unknown
                 # amount, which is not a step towards a target. Left alone
                 # rather than thrown away for no measurable gain.
                 continue
+            released = bool(self._dependencies.get(path))
             self._evict_entry(path)
             total -= size
             evicted += 1
             logger.debug("Evicted to stay under cache budget: %s", path)
+            if released:
+                # What it held is older than it, and now free to go.
+                remaining = iter(list(self._cache))
 
         if total > self._cache_budget_bytes and not self._warned_over_budget:
             self._warned_over_budget = True
@@ -1087,6 +1180,31 @@ class ResourceManager:
             )
 
         return evicted
+
+    def _holds_memory(self, key: str, protect: str | None) -> bool:
+        """Whether evicting `key` leads to evicting something with a size."""
+        return any(
+            dependency in self._cache
+            and self._could_go(dependency, protect)
+            and (
+                self._cache[dependency].size_bytes > 0
+                or self._holds_memory(dependency, protect)
+            )
+            for dependency in self._dependencies.get(key, ())
+        )
+
+    def _could_go(self, key: str, protect: str | None) -> bool:
+        """Whether nothing holds `key` but resources that could go themselves."""
+        return (
+            key != protect
+            and key not in self._loading
+            and self._reference_counts.get(key, 0) == 0
+            and all(
+                self._could_go(dependent, protect)
+                for dependent in self._dependents.get(key, ())
+                if dependent in self._cache or dependent in self._loading
+            )
+        )
 
     def get_cache_stats(self) -> dict[str, Any]:
         """Get statistics about the current resource cache state.
@@ -1162,7 +1280,7 @@ class ResourceManager:
             )
             region = atlas.get_region("player_idle")
         """
-        key = self._path_index.get(metadata_path, metadata_path)
+        key = self._resolve(metadata_path)
         atlas = self.build(key, Atlas, partial(self._read_atlas, atlas_path, key))
         self.acquire(key)
         return atlas
@@ -1264,6 +1382,32 @@ class ResourceManager:
         logger.debug("Loaded atlas '%s' with %d regions", atlas_path, len(regions))
 
         return atlas
+
+
+def _normal_key(path: str) -> str:
+    """Return the one spelling of a path the cache keeps it under.
+
+    A relative path has forward slashes on every platform, so a scene saved
+    on one names the same asset on another. What follows a `#`, naming a part
+    of the file, is left as it is.
+    """
+    head, mark, part = path.partition("#")
+    if not head:
+        return path
+    head = os.path.normpath(head)
+    if not os.path.isabs(head):
+        head = head.replace(os.sep, "/")
+    return head + mark + part
+
+
+def _free(key: str, resource: Resource) -> None:
+    """Release what a resource holds, logging rather than raising."""
+    try:
+        resource.release()
+    except Exception as exc:
+        # Worth knowing about, but it must not leave the entry in the cache
+        # or abort the caller's unload.
+        logger.error("Releasing resource failed, dropping it anyway: %s (%s)", key, exc)
 
 
 def _int_pair(value: Any) -> tuple[int, int]:

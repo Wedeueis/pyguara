@@ -6,7 +6,7 @@ device uploads happen. A loader that declares `threaded_decode` also
 has its decode phase run on a worker, which pays only for a decode
 that releases the GIL; see `docs/guides/performance.md`.
 
-A worker only turns a path into bytes. Call `load()`, `load_async()`
+A worker only turns a path, and its `.meta`, into a decoded payload. Call `load()`, `load_async()`
 and `pump()` from one thread; there is no cache lock.
 """
 
@@ -22,7 +22,6 @@ from typing import TYPE_CHECKING
 from pyguara.log import get_logger
 
 if TYPE_CHECKING:
-    from pyguara.resources.meta import AssetMeta
     from pyguara.resources.types import Resource
 
 logger = get_logger(__name__)
@@ -76,7 +75,6 @@ class LoadRequest:
     # A main-thread decode that has not run yet.
     _inline_decode: Callable[[], object] | None = field(default=None, repr=False)
     _decoded: object = field(default=None, repr=False)
-    _meta: AssetMeta | None = field(default=None, repr=False)
 
     @property
     def done(self) -> bool:
@@ -99,6 +97,11 @@ class LoadBatch:
             requests: The requests this batch tracks.
         """
         self._requests = requests
+
+    @property
+    def requests(self) -> tuple[LoadRequest, ...]:
+        """The requests this batch tracks."""
+        return tuple(self._requests)
 
     @property
     def total(self) -> int:

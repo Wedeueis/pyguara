@@ -6,15 +6,17 @@ enabling dynamic component instantiation from serialized data.
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import enum
+import math
 import sys
 import types
 from collections.abc import Callable
 from typing import Any, NamedTuple, Union, get_args, get_origin, get_type_hints
 
 from pyguara.common.modifiers import ModifiableValue
-from pyguara.common.types import Color, Vector2
+from pyguara.common.types import Color, Rect, Vector2
 from pyguara.ecs.component import Component
 from pyguara.log import get_logger
 
@@ -75,9 +77,10 @@ class ComponentRegistry:
 
         Args:
             name: Component name this deserializer handles.
-            deserializer: Function that takes dict and returns component.
+            deserializer: Function that takes dict and returns component. It
+                is given a copy, which it may keep or change.
         """
-        self._deserializers[name] = deserializer
+        self._deserializers[name] = lambda data: deserializer(copy.deepcopy(data))
 
     def register_type_converter(
         self,
@@ -90,9 +93,10 @@ class ComponentRegistry:
 
         Args:
             target_type: The type this converter produces.
-            converter: Function that converts raw data to the type.
+            converter: Function that converts raw data to the type. It is
+                given a copy, which it may keep or change.
         """
-        self._type_converters[target_type] = converter
+        self._type_converters[target_type] = lambda value: converter(_copied(value))
 
     def get(self, name: str) -> type[Component] | None:
         """Get a registered component type by name.
@@ -121,7 +125,8 @@ class ComponentRegistry:
 
         Args:
             name: Component class name.
-            data: Dictionary of component field values.
+            data: Dictionary of component field values. The component holds
+                none of it, only copies, so the same data makes any number.
 
         Returns:
             Instantiated component.
@@ -162,13 +167,14 @@ class ComponentRegistry:
             return built
 
         # Fallback: try direct instantiation
-        return component_type(**data)
+        return component_type(**copy.deepcopy(data))
 
     def _builtins(self) -> dict[type, Callable[[Any], Any]]:
         """Return the type converters every registry starts with."""
         return {
             Vector2: _convert_vector2,
             Color: _convert_color,
+            Rect: _convert_rect,
             ModifiableValue: self._convert_modifiable,
         }
 
@@ -269,9 +275,17 @@ class ComponentRegistry:
         return self._convert_items(value, target_type)
 
     def _convert_items(self, value: Any, target_type: Any) -> Any:
-        """Convert what a container holds; anything else comes back as it is."""
-        origin = get_origin(target_type)
+        """Convert what a container holds; anything else comes back as it is.
+
+        A container declared without saying what it holds is made, with a
+        copy of whatever is in the data.
+        """
+        origin = get_origin(target_type) or target_type
         inside = [_unwrap_optional(hint) for hint in get_args(target_type)]
+        if not inside:
+            if origin in (tuple, set, frozenset) and isinstance(value, (list, tuple)):
+                return origin(copy.deepcopy(value))
+            return _copied(value)
         if origin is dict and isinstance(value, dict):
             key_type, item_type = inside
             return {
@@ -279,7 +293,7 @@ class ComponentRegistry:
                 for k, v in value.items()
             }
         if not isinstance(value, (list, tuple, set, frozenset)):
-            return value
+            return _copied(value)
         if origin in (list, set, frozenset):
             return origin(self._convert_value(item, inside[0]) for item in value)
         if origin is tuple:
@@ -287,7 +301,7 @@ class ComponentRegistry:
                 return tuple(self._convert_value(item, inside[0]) for item in value)
             if len(inside) == len(value):
                 return tuple(map(self._convert_value, value, inside))
-        return value
+        return _copied(value)
 
     def _convert_modifiable(self, value: Any) -> Any:
         """Rebuild a `ModifiableValue` from the number that was stored.
@@ -307,7 +321,7 @@ class ComponentRegistry:
             a better message than this could.
         """
         if isinstance(value, ModifiableValue):
-            return value
+            return copy.deepcopy(value)
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             return ModifiableValue(float(value))
         return value
@@ -410,7 +424,7 @@ class ComponentRegistry:
 
         Removes every component type and custom deserializer/type converter
         added since construction, then re-seeds the built-ins (the ``Vector2``,
-        ``Color`` and ``ModifiableValue`` converters and the ``Transform``
+        ``Color``, ``Rect`` and ``ModifiableValue`` converters and the ``Transform``
         deserializer). Without the
         re-seed, a cleared registry could no longer round-trip ``Transform`` —
         it has a custom ``__init__`` and is not a dataclass, so the generic
@@ -477,6 +491,13 @@ def _unwrap_optional(hint: Any) -> Any:
     return hint
 
 
+def _copied(value: Any) -> Any:
+    """Return a value no other component holds. A resource is shared."""
+    if value is None or isinstance(value, str | int | float):
+        return value
+    return copy.deepcopy(value)
+
+
 def _is_number(value: Any) -> bool:
     return isinstance(value, int | float) and not isinstance(value, bool)
 
@@ -528,6 +549,29 @@ def _convert_color(value: Any) -> Color:
     if not all(_is_number(channel) for channel in channels):
         raise ValueError(f"a Color's channels are numbers, not {value!r}")
     return Color(*channels)
+
+
+def _convert_rect(value: Any) -> Rect:
+    """Build a `Rect` from a dict or `[x, y, width, height]`.
+
+    Raises:
+        ValueError: If the data is neither, or a value is not a finite number.
+    """
+    if isinstance(value, Rect):
+        return copy.copy(value)
+    names = ("x", "y", "width", "height")
+    if isinstance(value, dict) and set(value) == set(names):
+        numbers = [value[name] for name in names]
+    elif isinstance(value, list | tuple) and len(value) == 4:
+        numbers = list(value)
+    else:
+        raise ValueError(
+            f'a Rect is {{"x", "y", "width", "height"}} or [x, y, width, height], '
+            f"not {value!r}"
+        )
+    if not all(_is_number(number) and math.isfinite(number) for number in numbers):
+        raise ValueError(f"a Rect's values are finite numbers, not {value!r}")
+    return Rect(*numbers)
 
 
 # Global registry instance

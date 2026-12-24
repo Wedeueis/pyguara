@@ -46,6 +46,29 @@ class ResourceLoadError(ResourceError):
         super().__init__(message)
 
 
+class AmbiguousResourceError(ResourceError):
+    """Raised for a bare name that more than one indexed file has.
+
+    Attributes:
+        name: The name asked for.
+        paths: The files that have it, any of which can be asked for by path.
+    """
+
+    def __init__(self, name: str, paths: list[str]) -> None:
+        """Initialize the error.
+
+        Args:
+            name: The name asked for.
+            paths: The files that have it.
+        """
+        self.name = name
+        self.paths = paths
+        super().__init__(
+            f"'{name}' names {len(paths)} files; ask for one by its path: "
+            + ", ".join(paths)
+        )
+
+
 class InvalidMetadataError(ResourceError):
     """Raised when resource metadata is malformed or invalid.
 

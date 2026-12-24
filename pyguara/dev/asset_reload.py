@@ -12,8 +12,10 @@ turns it on and ``SandboxApplication`` calls that automatically.
 
 from __future__ import annotations
 
+import os
 import threading
 import time
+from collections.abc import Iterable
 from pathlib import Path
 
 from pyguara.dev.file_watcher import PollingFileWatcher
@@ -61,6 +63,8 @@ class AssetReloadWatcher:
         self._lock = threading.Lock()
         # Absolute file path -> the cache keys read from it.
         self._watched: dict[str, list[str]] = {}
+        # Every `.meta` a watched asset has or could have.
+        self._sidecars: set[str] = set()
         # Cache keys with a detected change, awaiting drain() on the main thread.
         self._pending: list[str] = []
         self._last_refresh = 0.0
@@ -91,25 +95,32 @@ class AssetReloadWatcher:
     def refresh(self) -> None:
         """Reconcile the watch set with the current ``ResourceManager`` cache.
 
-        Assets whose file exists on disk are watched; entries for resources
-        no longer cached are dropped. Called automatically from :meth:`start`
+        An asset's file is watched, and its `.meta` sidecar once there is one;
+        entries for resources no longer cached are dropped. Called automatically from :meth:`start`
         and throttled inside :meth:`drain`; safe to call directly.
         """
         current: dict[str, list[str]] = {}
-        for key, resource in self._rm.iter_cached():
-            try:
-                path = Path(resource.path)
-            except (TypeError, ValueError):
-                continue
-            if not path.is_file():
-                # One part of a file that holds many: `world.ldtk#Level_0`.
-                path = Path(resource.path.partition("#")[0])
-            if path.is_file():
-                current.setdefault(str(path.resolve()), []).append(key)
+        sidecars: set[str] = set()
+        for key, _ in self._rm.iter_cached():
+            for position, source in enumerate(self._rm.source_files(key)):
+                path = str(Path(source).resolve())
+                if position:
+                    sidecars.add(path)
+                if os.path.isfile(path):
+                    current.setdefault(path, []).append(key)
 
         with self._lock:
             previous = self._watched
             self._watched = current
+            # A sidecar that has appeared or gone since the last look changes
+            # the import settings as much as an edit does.
+            appeared = (current.keys() - previous.keys()) & sidecars & self._sidecars
+            gone = (previous.keys() & self._sidecars) - current.keys()
+            for path in appeared:
+                self._queue_keys(current[path])
+            for path in gone & sidecars:
+                self._queue_keys(previous[path])
+            self._sidecars = sidecars
 
         for abspath in previous.keys() - current.keys():
             self._watcher.unwatch(abspath)
@@ -152,6 +163,8 @@ class AssetReloadWatcher:
     def _on_file_changed(self, abspath: str) -> None:
         """Watcher-thread callback: queue the asset's keys for the next drain."""
         with self._lock:
-            for key in self._watched.get(abspath, ()):
-                if key not in self._pending:
-                    self._pending.append(key)
+            self._queue_keys(self._watched.get(abspath, ()))
+
+    def _queue_keys(self, keys: Iterable[str]) -> None:
+        """Queue cache keys for the next drain, once each. Takes no lock."""
+        self._pending.extend(key for key in keys if key not in self._pending)

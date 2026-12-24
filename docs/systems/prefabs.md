@@ -19,7 +19,10 @@ loaded from `.prefab` / `.prefab.json` / `.prefab.yaml` files.
 3. **`PrefabLoader`** / **`PrefabCache`** (`pyguara.prefabs.loader`) — read a
    file into `PrefabData`. `PrefabLoader` is also registered with the
    `ResourceManager` for the `.prefab` extension. `PrefabCache` adds a
-   path→`PrefabData` cache and is the DI-registered singleton.
+   path→`PrefabData` cache and is the DI-registered singleton. What it
+   returns is shared, so its data refuses to change: take a
+   `copy.deepcopy()` to work on. A missing file is `None`; one that is not a
+   prefab raises `ValueError` naming it.
 4. **`PrefabFactory`** (`pyguara.prefabs.factory`) — instantiates a
    `PrefabData` into an entity. One is created per scene in
    `Scene.resolve_dependencies()`, bound to that scene's `EntityManager` and
@@ -48,8 +51,10 @@ entity = self.prefab_factory.create(goblin)
   - **`Vector2`:** `{"x": ..., "y": ...}` or `[x, y]`.
   - **`Color`:** `{"r", "g", "b"}` with an optional `"a"`, `[r, g, b]` or
     `[r, g, b, a]`, or `"#rrggbb"` / `"#rrggbbaa"`.
+  - **`Rect`:** `{"x", "y", "width", "height"}` or `[x, y, width, height]`.
   - **`Enum`:** a member name (case-insensitive) or a raw member value.
-  - **Anything else** is taken as written.
+  - **Anything else** is taken as written, as a copy: two entities from one
+    prefab share nothing but resources.
 - **Data that does not fit its type raises `ValueError`**, naming the type:
   a vector missing `"y"`, a colour with two channels, a channel that is a
   string. Nothing falls back to zero or keeps the raw dict.
@@ -83,8 +88,13 @@ resolved first, then the child's `components` are **deep-merged** over them:
 nested dicts merge key by key, so a child can override
 `Transform.position.x` alone and inherit `y` and `scale`.
 
-A resolver is required for `extends` to do anything — the per-scene factory
-has one. An `extends` chain that refers back to a prefab already being
+`tags` are those of both. `children` are the parent's and then the child
+prefab's own; one with the same `name` as an inherited child takes its place.
+
+A prefab that `extends` one that does not load, or a factory with no resolver
+to load it, raises `ValueError` — the per-scene factory has one. What a chain
+comes to is worked out once and kept until `PrefabCache.invalidate(path)` is
+called for a file in it. An `extends` chain that refers back to a prefab already being
 resolved raises `ValueError` naming the cycle (`a -> b -> a`) instead of
 recursing until the stack runs out.
 
@@ -322,7 +332,7 @@ elite = factory.create_from_path("elite_goblin")
 - **Where a variant works:** `variants.resolver(base)` wraps a prefab
   resolver. Any lookup through the factory can then name a variant
   wherever it takes a prefab path: `create_from_path`, a spawn table's
-  choice, a child, or another variant's `base`.
+  choice, a child, what a prefab `extends`, or another variant's `base`.
 - **What a variant resolves to:**
   - its base's component data, with the base's `extends` chain already
     applied;

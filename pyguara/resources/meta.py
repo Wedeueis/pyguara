@@ -27,6 +27,7 @@ Example:
 
 import io
 import json
+import threading
 from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
@@ -190,6 +191,8 @@ class MetaLoader:
         # mtime of the `.meta` file each cache entry was parsed from, so a
         # file changed on disk (hot reload) is re-read instead of served stale.
         self._cache_mtime: dict[str, object] = {}
+        # A decode reads its sidecar on the thread that decodes.
+        self._lock = threading.Lock()
 
     def get_meta_path(self, asset_path: str) -> Path:
         """Get the `.meta` file path for an asset.
@@ -228,6 +231,12 @@ class MetaLoader:
         Returns:
             The loaded AssetMeta, or None if no meta file exists.
         """
+        with self._lock:
+            return self._load_meta(asset_path, expected_type)
+
+    def _load_meta(
+        self, asset_path: str, expected_type: type[M] | None
+    ) -> AssetMeta | None:
         meta_path = self.get_meta_path(asset_path)
         # A loose file's modification time, or its pack's: either changes
         # when the file could have.
@@ -257,8 +266,16 @@ class MetaLoader:
         except json.JSONDecodeError as e:
             logger.warning("Invalid JSON in meta file '%s': %s", meta_path, e.msg)
             return None
-        except OSError as e:
+        except (OSError, UnicodeDecodeError) as e:
             logger.warning("Failed to read meta file '%s': %s", meta_path, e)
+            return None
+
+        if not isinstance(data, dict):
+            logger.warning(
+                "Meta file '%s' must hold an object, not %s",
+                meta_path,
+                type(data).__name__,
+            )
             return None
 
         # Determine meta type
@@ -275,7 +292,7 @@ class MetaLoader:
             )
             return None
 
-        meta_class = META_TYPES.get(type_name)
+        meta_class = META_TYPES.get(type_name) if isinstance(type_name, str) else None
         if meta_class is None:
             logger.warning("Unknown meta type '%s' in '%s'", type_name, meta_path)
             return None
@@ -326,8 +343,9 @@ class MetaLoader:
         Args:
             asset_path: Path to the asset file (not the `.meta` file).
         """
-        self._cache.pop(asset_path, None)
-        self._cache_mtime.pop(asset_path, None)
+        with self._lock:
+            self._cache.pop(asset_path, None)
+            self._cache_mtime.pop(asset_path, None)
 
     def get_or_default(self, asset_path: str, meta_type: type[M]) -> M:
         """Get metadata for an asset, returning defaults if no meta file.
@@ -365,12 +383,13 @@ class MetaLoader:
 
             # Update cache, pinning it to the file we just wrote so a
             # subsequent load_meta() does not treat it as stale.
-            self._cache[asset_path] = meta
-            stamp = assets.stamp(meta_path)
-            if stamp is None:
-                self._cache_mtime.pop(asset_path, None)
-            else:
-                self._cache_mtime[asset_path] = stamp
+            with self._lock:
+                self._cache[asset_path] = meta
+                stamp = assets.stamp(meta_path)
+                if stamp is None:
+                    self._cache_mtime.pop(asset_path, None)
+                else:
+                    self._cache_mtime[asset_path] = stamp
             logger.debug("Saved meta for '%s'", asset_path)
             return True
 
@@ -380,8 +399,9 @@ class MetaLoader:
 
     def clear_cache(self) -> None:
         """Clear the metadata cache."""
-        self._cache.clear()
-        self._cache_mtime.clear()
+        with self._lock:
+            self._cache.clear()
+            self._cache_mtime.clear()
 
 
 # Global meta loader instance

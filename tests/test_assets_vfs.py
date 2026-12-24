@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import io
 import os
+import sys
 import threading
+import time
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -208,3 +212,68 @@ def test_reads_from_many_threads_are_safe(game: Path, tmp_path: Path) -> None:
     for thread in threads:
         thread.join()
     assert errors == []
+
+
+# --------------------------------------------------------------------------- #
+# Threads                                                                      #
+# --------------------------------------------------------------------------- #
+
+
+def test_a_name_that_starts_with_two_dots_is_inside_the_root(tmp_path: Path) -> None:
+    pack = _pack(tmp_path / "g.pak", {"..odd.txt": b"odd", "..d/x.txt": b"x"})
+    assets.mount_pack(pack, root=tmp_path / "game")
+    assert assets.read_bytes(tmp_path / "game" / "..odd.txt") == b"odd"
+    assert assets.read_bytes(tmp_path / "game" / "..d" / "x.txt") == b"x"
+    assert not assets.in_pack(tmp_path / "outside.txt")
+
+
+def test_no_thread_misses_a_bundled_pack(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first reads come at once, while the pack is still being opened."""
+    _pack(tmp_path / "game.pak", {"a.txt": b"packed"})
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+    opened = assets._Pack.__init__
+
+    def slowly(self: Any, *args: Any) -> None:
+        time.sleep(0.05)
+        opened(self, *args)
+
+    monkeypatch.setattr(assets._Pack, "__init__", slowly)
+    assets._reset_bundled_for_tests()
+    try:
+        with ThreadPoolExecutor(4) as pool:
+            reads = pool.map(assets.in_pack, [tmp_path / "a.txt"] * 4)
+            assert list(reads) == [True] * 4
+    finally:
+        assets.unmount_all()
+
+
+def test_reading_while_packs_come_and_go(tmp_path: Path) -> None:
+    """A read is of the pack or of the disk, and never of a closed file."""
+    loose = tmp_path / "a.bin"
+    loose.write_bytes(b"d" * 200_000)
+    pack = _pack(tmp_path / "g.pak", {"a.bin": b"p" * 200_000})
+    stop = threading.Event()
+
+    def read() -> set[bytes]:
+        seen = set()
+        while not stop.is_set():
+            data = assets.read_bytes(loose)
+            assert len(data) == 200_000
+            seen.add(data[:1])
+            assets.files_under(tmp_path)
+            assets.is_dir(tmp_path)
+            assets.mounted_packs()
+        return seen
+
+    with ThreadPoolExecutor(4) as pool:
+        readers = [pool.submit(read) for _ in range(4)]
+        for _ in range(100):
+            assets.mount_pack(pack, root=tmp_path)
+            time.sleep(0.001)
+            assets.unmount_all()
+        stop.set()
+        seen = set().union(*(reader.result() for reader in readers))
+    assert seen <= {b"d", b"p"}

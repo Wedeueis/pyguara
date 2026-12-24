@@ -9,12 +9,13 @@ from __future__ import annotations
 import copy
 import difflib
 from collections.abc import Callable, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from pyguara.common.components import Transform, set_parent
 from pyguara.common.random import RandomStream
 from pyguara.common.types import Vector2
 from pyguara.log import get_logger
+from pyguara.prefabs.inheritance import flatten, is_frozen, merge
 from pyguara.prefabs.spawn_table import SpawnTable
 from pyguara.prefabs.types import PrefabChild, PrefabData, PrefabInstance
 
@@ -24,6 +25,14 @@ if TYPE_CHECKING:
     from pyguara.prefabs.registry import ComponentRegistry
 
 logger = get_logger(__name__)
+
+
+class _Flattened(NamedTuple):
+    """A prefab with `extends` applied, and what it was worked out from."""
+
+    source: PrefabData
+    chain: list[tuple[str, PrefabData | None]]
+    result: PrefabData
 
 
 class PrefabFactory:
@@ -65,6 +74,8 @@ class PrefabFactory:
         self._entity_manager = entity_manager
         self._registry = component_registry
         self._prefab_resolver = prefab_resolver
+        # By the id of the prefab each was made from, which it keeps alive.
+        self._flattened: dict[int, _Flattened] = {}
 
     def set_prefab_resolver(self, resolver: Callable[[str], PrefabData | None]) -> None:
         """Set the prefab resolver callback.
@@ -97,7 +108,8 @@ class PrefabFactory:
 
         Raises:
             ValueError: If the prefab's `extends` chain contains a cycle, a
-                child prefab does not resolve or contains its own ancestor,
+                prefab it extends does not resolve, a child
+                prefab does not resolve or contains its own ancestor,
                 or a component's serialized data cannot be converted to its
                 type. Nothing is left behind: an entity built before the
                 error is destroyed with everything it owns.
@@ -124,12 +136,10 @@ class PrefabFactory:
         built: list[Entity],
     ) -> Entity:
         """Create one entity and its children, recording each in `built`."""
-        # Resolve inheritance
-        resolved_components = self._resolve_inheritance(prefab)
-
-        # Apply overrides
+        whole = self._flatten(prefab)
+        components = whole.components
         if overrides:
-            resolved_components = self._apply_overrides(resolved_components, overrides)
+            components = merge(components, overrides)
 
         # Create entity
         entity = self._entity_manager.create_entity(entity_id)
@@ -146,13 +156,11 @@ class PrefabFactory:
         # Create and add components. A component whose data cannot be
         # instantiated is an authoring error: let it raise rather than
         # returning a half-built entity that fails mysteriously at runtime.
-        for component in self._components(
-            resolved_components, source_path or prefab.name
-        ):
+        for component in self._components(components, source_path or prefab.name):
             entity.add_component(component)
 
         # Create children, owned by this entity and parented to its Transform.
-        self._create_children(prefab.children, entity, built)
+        self._create_children(whole.children, entity, built)
 
         logger.debug(f"Created entity from prefab '{prefab.name}': {entity.id}")
         return entity
@@ -200,17 +208,18 @@ class PrefabFactory:
 
     def _check_components(self, prefab: PrefabData, source_path: str | None) -> None:
         """Build, and discard, the components of a prefab and its children."""
-        self._components(self._resolve_inheritance(prefab), source_path or prefab.name)
-        for child in prefab.children:
+        whole = self._flatten(prefab)
+        self._components(whole.components, source_path or prefab.name)
+        for child in whole.children:
             assert self._prefab_resolver is not None  # checked above
             data = self._prefab_resolver(child.prefab)
             assert data is not None  # checked above
-            components = self._resolve_inheritance(data)
-            if child.overrides:
-                components = self._apply_overrides(components, child.overrides)
-            self.check(
+            data = self._flatten(data)
+            self._check_components(
                 PrefabData(
-                    name=data.name, components=components, children=data.children
+                    name=data.name,
+                    components=merge(data.components, child.overrides),
+                    children=data.children,
                 ),
                 child.prefab,
             )
@@ -237,7 +246,7 @@ class PrefabFactory:
             ValueError: As `_check_children`, or if an explicit entity id in
                 the tree is already in use or appears twice.
         """
-        if not prefab.children and not entity_id:
+        if not prefab.children and prefab.extends is None and not entity_id:
             return
         ids = [entity_id] if entity_id else []
         self._check_children(prefab, [source_path or prefab.name], ids)
@@ -259,17 +268,19 @@ class PrefabFactory:
         explicit entity id to `ids`.
 
         Raises:
-            ValueError: If a child does not resolve, a child contains its
-                own ancestor, or there are children and no resolver.
+            ValueError: If a child, or a prefab one extends, does not
+                resolve, a child contains its own ancestor, or there are
+                children and no resolver.
         """
-        if not prefab.children:
+        children = self._flatten(prefab).children
+        if not children:
             return
         if self._prefab_resolver is None:
             raise ValueError(
                 f"prefab {prefab.name!r} has children, and the factory has no "
                 f"prefab resolver to load them"
             )
-        for child in prefab.children:
+        for child in children:
             if child.prefab in chain:
                 cycle = " -> ".join([*chain, child.prefab])
                 raise ValueError(f"prefab child cycle: {cycle}")
@@ -334,8 +345,10 @@ class PrefabFactory:
             The entities, in the order they were picked.
 
         Raises:
-            ValueError: If `positions` is not `count` long, or a picked
-                prefab cannot be resolved. Nothing is spawned in either case.
+            ValueError: If `positions` is not `count` long, a picked prefab
+                cannot be resolved, or one cannot be created.
+            KeyError: As `create`. Whatever is raised, nothing is left
+                spawned.
         """
         if positions is not None and len(positions) != count:
             raise ValueError(f"got {len(positions)} positions for {count} spawns")
@@ -351,22 +364,30 @@ class PrefabFactory:
                         f"spawn table names {choice.prefab!r}, which did not load"
                     )
                 resolved[choice.prefab] = prefab
-        entities = []
-        for index, choice in enumerate(picked):
-            overrides = {name: dict(data) for name, data in choice.overrides.items()}
-            if positions is not None:
-                point = positions[index]
-                overrides.setdefault("Transform", {})["position"] = {
-                    "x": point.x,
-                    "y": point.y,
+        entities: list[Entity] = []
+        try:
+            for index, choice in enumerate(picked):
+                overrides = {
+                    name: dict(data) for name, data in choice.overrides.items()
                 }
-            entities.append(
-                self.create(
-                    resolved[choice.prefab],
-                    overrides=overrides or None,
-                    source_path=choice.prefab,
+                if positions is not None:
+                    point = positions[index]
+                    overrides.setdefault("Transform", {})["position"] = {
+                        "x": point.x,
+                        "y": point.y,
+                    }
+                entities.append(
+                    self.create(
+                        resolved[choice.prefab],
+                        overrides=overrides or None,
+                        source_path=choice.prefab,
+                    )
                 )
-            )
+        except BaseException:
+            # Each owns its children, which go with it.
+            for entity in reversed(entities):
+                self._entity_manager.remove_entity(entity.id)
+            raise
         return entities
 
     def resolve_components(self, prefab: PrefabData) -> dict[str, dict[str, Any]]:
@@ -382,9 +403,10 @@ class PrefabFactory:
             A copy of the merged component data, by component name.
 
         Raises:
-            ValueError: If the `extends` chain contains a cycle.
+            ValueError: If the `extends` chain contains a cycle, or names a
+                prefab that does not resolve.
         """
-        return self._resolve_inheritance(prefab)
+        return copy.deepcopy(self._flatten(prefab).components)
 
     def knows_component(self, name: str) -> bool:
         """Return whether `create` could build a component of this name.
@@ -393,99 +415,41 @@ class PrefabFactory:
             name: The registered component name.
 
         Returns:
-            True if it is registered. `create` skips one that is not.
+            True if it is registered. `create` raises for one that is not.
         """
         return self._registry.has(name)
 
-    def _resolve_inheritance(
-        self,
-        prefab: PrefabData,
-        _chain: list[str] | None = None,
-    ) -> dict[str, dict[str, Any]]:
-        """Resolve prefab inheritance chain.
+    def _flatten(self, prefab: PrefabData) -> PrefabData:
+        """Return a prefab with its `extends` chain applied, kept if it can be.
 
-        Merges component data from parent prefabs, with child overriding parent.
-
-        Args:
-            prefab: The prefab to resolve.
-            _chain: Internal. The `extends` paths already followed on this
-                branch, used to detect a cycle.
-
-        Returns:
-            Merged component data dictionary.
+        It is kept for data that cannot change, as a `PrefabCache` hands out,
+        and for as long as the resolver gives the same data for every prefab
+        in the chain.
 
         Raises:
-            ValueError: If the `extends` chain refers back to a prefab already
-                being resolved (a cycle would otherwise recurse until the
-                stack ran out).
+            ValueError: If the chain has a cycle, or names a prefab that does
+                not resolve.
         """
-        if not prefab.extends or not self._prefab_resolver:
-            return copy.deepcopy(prefab.components)
+        if prefab.extends is None:
+            return prefab
+        known = self._flattened.get(id(prefab))
+        resolver = self._prefab_resolver
+        if (
+            known is not None
+            and resolver is not None
+            and all(resolver(path) is data for path, data in known.chain)
+        ):
+            return known.result
+        chain: list[tuple[str, PrefabData | None]] = []
 
-        chain = _chain or []
-        if prefab.extends in chain:
-            cycle = " -> ".join([*chain, prefab.extends])
-            raise ValueError(f"Prefab inheritance cycle detected: {cycle}")
+        def follow(path: str) -> PrefabData | None:
+            data = resolver(path) if resolver is not None else None
+            chain.append((path, data))
+            return data
 
-        # Load parent prefab
-        parent_prefab = self._prefab_resolver(prefab.extends)
-        if not parent_prefab:
-            logger.warning(f"Parent prefab not found: {prefab.extends}")
-            return copy.deepcopy(prefab.components)
-
-        # Recursively resolve parent inheritance
-        parent_components = self._resolve_inheritance(
-            parent_prefab, [*chain, prefab.extends]
-        )
-
-        # Deep merge: child overrides parent
-        merged = self._deep_merge(parent_components, prefab.components)
-        return merged
-
-    def _apply_overrides(
-        self,
-        components: dict[str, dict[str, Any]],
-        overrides: dict[str, dict[str, Any]],
-    ) -> dict[str, dict[str, Any]]:
-        """Apply runtime overrides to component data.
-
-        Args:
-            components: Base component data.
-            overrides: Override data to apply.
-
-        Returns:
-            Merged component data.
-        """
-        return self._deep_merge(components, overrides)
-
-    def _deep_merge(
-        self,
-        base: dict[str, Any],
-        override: dict[str, Any],
-    ) -> dict[str, Any]:
-        """Deep merge two dictionaries.
-
-        Override values replace base values. Nested dicts are merged recursively.
-
-        Args:
-            base: Base dictionary.
-            override: Override dictionary.
-
-        Returns:
-            Merged dictionary.
-        """
-        result = copy.deepcopy(base)
-
-        for key, value in override.items():
-            if (
-                key in result
-                and isinstance(result[key], dict)
-                and isinstance(value, dict)
-            ):
-                result[key] = self._deep_merge(result[key], value)
-            else:
-                result[key] = copy.deepcopy(value)
-
+        result = flatten(prefab, follow if resolver is not None else None)
+        if is_frozen(prefab) and all(d is not None and is_frozen(d) for _, d in chain):
+            self._flattened[id(prefab)] = _Flattened(prefab, chain, result)
         return result
 
     def _create_children(
