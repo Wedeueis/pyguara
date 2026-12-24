@@ -158,10 +158,23 @@ each held to something other than itself:
 It reads the columns through the buffer protocol and keeps no reference to them
 after the call.
 
+**The mixer is in two halves (`mixer.rs`, `mixer/engine.rs`).** The `Engine`
+is moved into the audio callback, where nothing may lock, allocate, free or
+wait. The game's half reaches it through one queue and takes back the memory
+of ended sounds through another. Whatever the audio thread needs is allocated
+in `engine::link()`. `rendering_neither_allocates_nor_frees` counts both while
+sounds start, duck, fade and end; extend it with a new command. Never put a
+type that owns memory in a `Voice` without a way to retire it.
+
 ```bash
 uv sync                              # maturin is the backend; this builds it
 make native                          # rebuild in place after editing Rust
+make test-rust                       # the crate's own unit tests
 ```
+
+A `#[test]` in the crate is for what Python cannot reach, such as code that
+runs on another thread. Everything else is tested through the extension that
+ships, in `tests/`.
 
 `make native` is `maturin develop --release`, and the `--release` matters:
 `maturin develop` alone produces a *debug* build, which is slower than the
@@ -289,5 +302,5 @@ relies on. Most of the crate's `unsafe` is in two places:
   (`tests/fakes/fake_steam_api.c`) that returns short callbacks,
   unterminated strings, nulls and a message count past the buffer. A new
   callback or accessor gets a case there.
-- `mixer.rs` shares its state with the audio thread only through one
-  `Mutex`, and the ALSA handle is owned by one thread at a time.
+- `mixer/device_alsa.rs` calls ALSA through functions it looks up. The
+  handle is owned by one value, `Pcm`, which closes it when dropped.

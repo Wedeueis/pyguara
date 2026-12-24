@@ -91,6 +91,9 @@ jobs:
       - name: Unsafe blocks say why (Clippy)
         run: make lint-rust
 
+      - name: Unit tests of the crate
+        run: make test-rust
+
       - name: Type Checking (Mypy)
         run: make type-check
 

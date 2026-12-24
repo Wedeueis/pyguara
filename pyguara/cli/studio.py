@@ -204,6 +204,7 @@ def _open_harness(
             scene would look like an empty project.
     """
     from pyguara.audio.audio_system import IAudioSystem
+    from pyguara.audio.types import AudioBusType
     from pyguara.cli.build import _find_assets_folder
     from pyguara.resources.manager import ResourceManager
     from pyguara.studio.agent.harness import DEFAULT_OUT_DIR, open_headless
@@ -231,7 +232,7 @@ def _open_harness(
     )
     container = harness.application.container
     # A server has nobody listening to it.
-    container.get(IAudioSystem).set_master_volume(0.0)
+    container.get(IAudioSystem).set_bus_muted(AudioBusType.MASTER, True)
     assets = _find_assets_folder(project)
     if assets is not None:
         # Relative, as the paths in the project's own scene files are.

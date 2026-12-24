@@ -7,7 +7,7 @@ from pyguara import crash, native
 from pyguara.application.application import Application
 from pyguara.application.clock import Clock, FixedClock, WallClock
 from pyguara.application.paths import AppPaths, app_paths
-from pyguara.audio.audio_system import IAudioSystem
+from pyguara.audio.audio_system import IAudioSystem, apply_audio_settings
 from pyguara.audio.manager import AudioManager
 from pyguara.common.extras import MissingExtraError, require_pygame
 from pyguara.config.manager import ConfigManager
@@ -668,6 +668,7 @@ def _setup_container(
 
         audio_system = PygameAudioSystem()
         sound_loader = PygameSoundLoader()
+    apply_audio_settings(audio_system, config_manager.config.audio)
     container.register_instance(IAudioSystem, audio_system)  # type: ignore[type-abstract]
     container.register_singleton(AudioManager, AudioManager)
 

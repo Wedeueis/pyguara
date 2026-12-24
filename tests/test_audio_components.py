@@ -179,6 +179,7 @@ class TestAudioSourceSystem:
         mock.play_sfx.return_value = SoundHandle(1)
         mock.play_sfx_at_position.return_value = SoundHandle(2)
         mock.is_sound_active.return_value = True
+        mock.get_spatial_config.return_value = SpatialAudioConfig()
         return mock
 
     @pytest.fixture

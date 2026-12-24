@@ -1746,7 +1746,7 @@ requires-dist = [
     { name = "click", specifier = ">=8.1.7" },
     { name = "dataclasses-json", specifier = ">=0.6.0" },
     { name = "imgui-bundle", marker = "extra == 'dev'", specifier = ">=1.92.0" },
-    { name = "maturin", marker = "extra == 'dev'", specifier = ">=1.9,<2.0" },
+    { name = "maturin", marker = "extra == 'dev'", specifier = ">=1.9.4,<2.0" },
     { name = "mcp", marker = "extra == 'dev'", specifier = ">=2.3.0" },
     { name = "mcp", marker = "extra == 'studio'", specifier = ">=2.3.0,<3" },
     { name = "memory-profiler", marker = "extra == 'benchmark'", specifier = ">=0.61.0" },

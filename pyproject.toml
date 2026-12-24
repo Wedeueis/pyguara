@@ -9,7 +9,7 @@
 # being rejected by released `twine`/`pkginfo`. maturin 1.15 emits 2.4 and
 # `twine check` passes on its wheel, so the workaround retires with the
 # backend rather than being carried over.
-requires = ["maturin>=1.9,<2.0"]
+requires = ["maturin>=1.9.4,<2.0"]
 build-backend = "maturin"
 
 [project]
@@ -82,7 +82,7 @@ dev = [
     # `maturin develop` is on PATH for a contributor rebuilding the
     # extension in place. `uv sync` gets it either way, through the
     # isolated build environment, but cannot run it.
-    "maturin>=1.9,<2.0",
+    "maturin>=1.9.4,<2.0",
 
     # The editor layer and Studio (pyguara/studio): Dear ImGui panels drawn
     # through the wgpu frame. A dev extra, not a runtime dependency -- a
