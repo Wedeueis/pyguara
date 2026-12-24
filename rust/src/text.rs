@@ -383,6 +383,14 @@ impl NativeFont {
         right = right.max(pen.floor() as i32);
         (placed, left, right)
     }
+
+    /// How many rows a string needs: the font's height, or more when a glyph
+    /// reaches below it, as a hinted `g` does at some sizes. SDL_ttf makes
+    /// its surfaces taller for the same reason.
+    fn extent(&mut self, text: &str) -> i32 {
+        let deepest = text.chars().map(|character| self.ascent - self.glyph(character).ymin).max();
+        self.height().max(deepest.unwrap_or(0))
+    }
 }
 
 #[pymethods]
@@ -473,7 +481,7 @@ impl NativeFont {
     /// The size `render` would make, without rasterising anything new.
     fn size(&mut self, text: &str) -> (i32, i32) {
         let (_, left, right) = self.layout(text);
-        (right - left, self.height())
+        (right - left, self.extent(text))
     }
 
     /// Rasterise a string, white, its coverage in the alpha channel.
@@ -483,7 +491,7 @@ impl NativeFont {
     ///     for a string with nothing to draw.
     fn render<'py>(&mut self, py: Python<'py>, text: &str) -> (Bound<'py, PyBytes>, i32, i32) {
         let (placed, left, right) = self.layout(text);
-        let (width, height) = (right - left, self.height());
+        let (width, height) = (right - left, self.extent(text));
         if width <= 0 || height <= 0 {
             return (PyBytes::new(py, &[]), 0, height.max(0));
         }
