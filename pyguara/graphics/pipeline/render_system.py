@@ -5,6 +5,7 @@ from bisect import bisect_right
 from collections.abc import Callable, Iterable, Sequence
 
 from pyguara.common.types import Vector2
+from pyguara.graphics.atlas import AtlasTexture
 from pyguara.graphics.components.camera import Camera2D
 from pyguara.graphics.pipeline.batch import Batcher, turn_with_camera
 from pyguara.graphics.pipeline.queue import RenderQueue
@@ -75,10 +76,10 @@ class RenderSystem:
         if scale is not None:
             size = Vector2(size.x * scale.x, size.y * scale.y)
         turn = item.rotation + rotation
+        texture = item.texture
         anchor = item.anchor
         if anchor.x != 0.5 or anchor.y != 0.5:
             # Commands name the image's centre; find it from the anchor.
-            texture = item.texture
             to_centre = Vector2(
                 (0.5 - anchor.x) * texture.width * abs(size.x),
                 (0.5 - anchor.y) * texture.height * abs(size.y),
@@ -92,9 +93,24 @@ class RenderSystem:
                 -size.y if item.flip_y else size.y,
             )
 
+        source_rect = None
+        # Not `isinstance`: on an abstract class it costs a plain sprite a third
+        # of its submission.
+        if type(texture) is AtlasTexture:
+            trim = texture.trim_offset
+            if trim is not None:
+                # What is left of the image is off its centre. The signed
+                # size mirrors that along with the image.
+                shift = Vector2(trim.x * size.x, trim.y * size.y)
+                if turn:
+                    shift = shift.rotated(math.radians(turn))
+                world_position = world_position + shift
+            source_rect = texture.region.rect
+            texture = texture.sheet
+
         self._queue.push(
             RenderCommand(
-                texture=item.texture,
+                texture=texture,
                 world_position=world_position,
                 layer=item.layer,
                 z_index=depth,
@@ -103,6 +119,7 @@ class RenderSystem:
                 scale=size,
                 material=item.material,
                 color=item.color,
+                source_rect=source_rect,
                 additive=item.additive,
             )
         )

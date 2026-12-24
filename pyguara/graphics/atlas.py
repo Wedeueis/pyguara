@@ -9,7 +9,7 @@ reads it back.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, final
 
 from pyguara.common.types import Rect, Vector2
 from pyguara.graphics.ninepatch import NinePatchMetrics
@@ -69,6 +69,72 @@ class AtlasRegion:
         return Vector2(
             self.offset[0] + self.rect.width / 2 - width / 2,
             self.offset[1] + self.rect.height / 2 - height / 2,
+        )
+
+
+@final
+class AtlasTexture(Texture):
+    """One image of an atlas, for a `Sprite` or an `AnimationClip`.
+
+    It stands for the image as it was before packing: `width` and `height`
+    are the source's, so a trimmed one is placed, turned and flipped as the
+    whole image would be. Sprites showing images of one page are drawn in one
+    batch.
+
+    Only the render system draws it. For anything else that draws a texture,
+    a widget or a `RenderBatch`, use `sheet` with the region's `rect`.
+
+    Attributes:
+        sheet: The page's texture.
+        region: Where in it the image is.
+    """
+
+    def __init__(self, sheet: Texture, region: AtlasRegion, path: str = "") -> None:
+        """Name the image at `region` of `sheet`.
+
+        Args:
+            sheet: The page's texture.
+            region: Where in it the image is.
+            path: What a scene file records it as; `Atlas.image` gives it.
+        """
+        super().__init__(path)
+        self.sheet = sheet
+        self.region = region
+        self.trim_offset = region.center_offset if region.trimmed else None
+
+    @property
+    def width(self) -> int:
+        """The source image's width in pixels."""
+        return self.region.original_size[0]
+
+    @property
+    def height(self) -> int:
+        """The source image's height in pixels."""
+        return self.region.original_size[1]
+
+    @property
+    def anchor(self) -> Vector2:
+        """The region's pivot as a `Sprite.anchor`, or the centre without one."""
+        if self.region.pivot is None:
+            return Vector2(0.5, 0.5)
+        x, y = self.region.pivot
+        return Vector2(x / self.width, y / self.height)
+
+    @property
+    def size_bytes(self) -> int:
+        """Zero: the page counts its own memory."""
+        return 0
+
+    @property
+    def native_handle(self) -> Any:
+        """There is none.
+
+        Raises:
+            TypeError: Always. Handing back the page's would draw all of it.
+        """
+        raise TypeError(
+            f"{self.region.name!r} is an image of an atlas, which only a Sprite "
+            f"draws. Here, use its `sheet` with `region.rect` as the source rect"
         )
 
 
@@ -135,6 +201,30 @@ class Atlas(Resource):
         if name not in self.sequences:
             raise KeyError(f"the atlas has no frame sequence {name!r}")
         return [self.regions[frame] for frame in self.sequences[name]]
+
+    def image(self, name: str) -> AtlasTexture:
+        """The packed image `name`, to show on a `Sprite`.
+
+        Raises:
+            KeyError: If the atlas has no region of that name.
+        """
+        region = self.regions.get(name)
+        if region is None:
+            hint = (
+                "; it is a sequence, see `images()`" if name in self.sequences else ""
+            )
+            raise KeyError(f"the atlas has no region {name!r}{hint}")
+        return AtlasTexture(
+            self.pages[region.page], region, f"{self.path}#{name}" if self.path else ""
+        )
+
+    def images(self, sequence: str) -> list[Texture]:
+        """The frames of the spritesheet `sequence`, for an `AnimationClip`.
+
+        Raises:
+            KeyError: If the atlas has no spritesheet of that name.
+        """
+        return [self.image(region.name) for region in self.frames(sequence)]
 
     @property
     def native_handle(self) -> Any:

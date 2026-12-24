@@ -56,13 +56,15 @@ def _owner(texture: object) -> object | None:
     """
     if isinstance(texture, ImageTexture):
         return texture
+    # Read first: a texture that cannot be drawn alone raises here, saying so,
+    # whether or not pygame is about.
+    handle: object = getattr(texture, "native_handle", None)
     pygame = sys.modules.get("pygame")
     if pygame is None:
         return None
     surface_type: type = pygame.Surface
     if isinstance(texture, surface_type):
         return texture
-    handle: object = getattr(texture, "native_handle", None)
     if isinstance(handle, surface_type):
         return handle
     return None

@@ -206,6 +206,28 @@ for a `NinePatchSprite` whose `source_rect` is the region's `rect`. A
 spritesheet's frames are regions of their own, and `atlas.frames(name)`
 returns them in order.
 
+`atlas.image(name)` is a packed image as a texture, for a `Sprite`, and
+`atlas.images(name)` is a spritesheet's frames, for an `AnimationClip`:
+
+```python
+atlas = resources.load_atlas("assets/chars.png", "assets/chars.json")
+hero = atlas.image("hero")
+sprite = Sprite(texture=hero, anchor=hero.anchor)     # the pivot, or the centre
+walk = AnimationClip("walk", atlas.images("goblin/walk"), frame_rate=12)
+```
+
+Either has the size of the image before packing, so a trimmed one is placed,
+turned and flipped as the whole image would be. Sprites that follow one another
+in the draw order and share a page are drawn in one batch.
+
+Only sprites draw them. A widget takes the page and the region instead:
+`atlas.texture_of(name)` with the region's `rect` as `source_rect`. A `Swarm`
+needs whole textures.
+
+A saved scene names the image, not its place on the page, so packing the atlas
+again does not break it. Load the atlas before the scene: a sprite whose atlas
+is not loaded is left out, with a warning.
+
 ## Files the engine does not interpret
 
 Not every asset is a texture, a sound or a parsed document. A shader is a
