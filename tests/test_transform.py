@@ -19,6 +19,7 @@ from pyguara.common.components import (
     is_ancestor_of,
     local_to_world,
     look_at,
+    render_pose,
     rotate,
     set_parent,
     world_to_local,
@@ -318,3 +319,52 @@ class TestTransformFalsyDefaults:
         t = Transform()
         assert t.position == Vector2(0, 0)
         assert t.scale == Vector2(1, 1)
+
+
+class TestRenderPose:
+    """A pose at rest comes from the world cache; one in motion does not."""
+
+    @staticmethod
+    def _chain() -> tuple[Transform, Transform, Transform]:
+        root = Transform(Vector2(10, 0), rotation=0.5, scale=Vector2(2, 3))
+        middle = Transform(Vector2(4, 1), rotation=0.2)
+        leaf = Transform(Vector2(1, 2), scale=Vector2(0.5, 1))
+        set_parent(middle, root, keep_world_transform=False)
+        set_parent(leaf, middle, keep_world_transform=False)
+        return root, middle, leaf
+
+    def test_a_chain_at_rest_is_its_world_transform(self) -> None:
+        root, _, leaf = self._chain()
+        root.interpolate = True
+        root.previous_position = root.position
+        root.previous_rotation = root.rotation
+
+        position, rotation, scale = render_pose(leaf, 0.5)
+
+        assert position is leaf.world_position
+        assert (rotation, scale) == (leaf.world_rotation, leaf.world_scale)
+        root.position = Vector2(20, 0)
+        root.previous_position = root.position
+        assert render_pose(leaf, 0.5)[0] == leaf.world_position
+
+    @pytest.mark.parametrize("mover", [0, 1, 2])
+    def test_one_that_moves_anywhere_above_is_drawn_between(self, mover: int) -> None:
+        chain = self._chain()
+        moving, leaf = chain[mover], chain[2]
+        start = leaf.world_position
+        moving.interpolate = True
+        moving.previous_position = moving.position
+        moving.previous_rotation = moving.rotation
+        moving.position += Vector2(6, 0)
+        end = leaf.world_position
+
+        half = render_pose(leaf, 0.5)[0]
+
+        assert distance_to(Transform(half), Transform((start + end) / 2)) < 1e-9
+        moving.previous_position = moving.position
+        moving.previous_rotation -= 0.4
+        assert render_pose(leaf, 0.0)[1] == pytest.approx(leaf.world_rotation - 0.4)
+
+    def test_it_has_no_room_for_a_misspelled_field(self) -> None:
+        with pytest.raises(AttributeError):
+            Transform().positon = Vector2(1, 1)  # type: ignore[attr-defined]

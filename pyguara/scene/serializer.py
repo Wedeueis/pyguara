@@ -19,7 +19,7 @@ from typing import Any
 from pyguara.columnar.view import TableView
 from pyguara.common.codec import encode
 from pyguara.common.components import Transform, set_parent
-from pyguara.ecs.component import Component
+from pyguara.ecs.component import Component, instance_attributes
 from pyguara.ecs.entity import Entity
 from pyguara.ecs.manager import EntityManager
 from pyguara.log import get_logger
@@ -419,15 +419,10 @@ class SceneSerializer:
             result: dict[str, Any] = encode(component, resource_reference)
             return result
 
-        # Fallback: try to convert to dict
-        if hasattr(component, "__dict__"):
-            return {
-                k: encode(v, resource_reference)
-                for k, v in component.__dict__.items()
-                if not k.startswith("_")
-            }
-
-        return {}
+        return {
+            name: encode(value, resource_reference)
+            for name, value in instance_attributes(component).items()
+        }
 
     def _transform_parent_id(self, component: Transform) -> str | None:
         """Name `component`'s spatial parent by its owning entity's id.

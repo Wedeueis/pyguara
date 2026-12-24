@@ -480,8 +480,17 @@ class RapierEngine:
         ignore_entity_id: int | str | None = None,
     ) -> RaycastHit | None:
         """Return the nearest solid hit along a segment, or None."""
-        hits = self.raycast_all(start, end, mask, ignore_entity_id)
-        return hits[0] if hits else None
+        if self._native is None:
+            return None
+        hit = self._native.raycast(
+            start.x,
+            start.y,
+            end.x,
+            end.y,
+            mask & _FULL_MASK,
+            self._slot_of(ignore_entity_id),
+        )
+        return None if hit is None else self._hit(start, *hit)
 
     def raycast_all(
         self,
@@ -511,16 +520,26 @@ class RapierEngine:
             if slot in seen:
                 continue
             seen.add(slot)
-            point = Vector2(x, y)
-            hits.append(
-                RaycastHit(
-                    position=point,
-                    normal=Vector2(normal_x, normal_y),
-                    distance=start.distance_to(point),
-                    entity_id=self._entity_of(slot),
-                )
-            )
+            hits.append(self._hit(start, x, y, normal_x, normal_y, slot))
         return hits
+
+    def _hit(
+        self,
+        start: Vector2,
+        x: float,
+        y: float,
+        normal_x: float,
+        normal_y: float,
+        slot: int,
+    ) -> RaycastHit:
+        """Describe where a ray from `start` met a body."""
+        point = Vector2(x, y)
+        return RaycastHit(
+            position=point,
+            normal=Vector2(normal_x, normal_y),
+            distance=start.distance_to(point),
+            entity_id=self._entity_of(slot),
+        )
 
     def overlap_box(
         self,

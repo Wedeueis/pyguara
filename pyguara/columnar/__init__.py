@@ -8,7 +8,7 @@ See `docs/guides/moving-many.md` for when to use one instead of entities or
 a `Swarm`.
 """
 
-from pyguara.columnar.near import near
+from pyguara.columnar.near import Points, near
 from pyguara.columnar.promotion import adopt, promote
 from pyguara.columnar.table import Table
 from pyguara.columnar.view import (
@@ -19,6 +19,7 @@ from pyguara.columnar.view import (
 )
 
 __all__ = [
+    "Points",
     "Table",
     "TableView",
     "adopt",

@@ -36,6 +36,9 @@ logger = get_logger(__name__)
 # scaled to its window asks for a new size at every step of a resize.
 FONT_CACHE_LIMIT = 64
 
+# How many strings' sizes are remembered before they are all forgotten.
+TEXT_SIZES_KEPT = 4096
+
 FontKey = tuple[int, bool, bool, "Font | None"]
 """Size, bold, italic."""
 
@@ -199,6 +202,9 @@ class GpuFrame:
         how = "to the window" if self.gpu.has_surface else "offscreen"
         logger.info(f"wgpu renderer on {self.gpu.adapter}, drawing {how}")
         self._fonts: OrderedDict[FontKey, Any] = OrderedDict()
+        self._sizes: dict[
+            tuple[str, int, bool, bool, Font | None], tuple[int, int]
+        ] = {}
         # Never replaced: the caches below hold the list, not this frame, for
         # a cycle would leave the device open until the collector runs.
         doomed: list[tuple[Callable[[int], None], int]] = []
@@ -298,6 +304,29 @@ class GpuFrame:
             return
         self._font_generation = generation
         self._fonts.clear()
+        self._sizes.clear()
+
+    def text_size(
+        self,
+        text: str,
+        size: int,
+        bold: bool = False,
+        italic: bool = False,
+        face: Font | None = None,
+    ) -> tuple[int, int]:
+        """Return the size `text` would draw a string at, in pixels.
+
+        Remembered, because a widget asks for the same strings every frame.
+        """
+        self._follow_fallbacks()
+        key = (text, size, bold, italic, face)
+        found = self._sizes.get(key)
+        if found is None:
+            if len(self._sizes) >= TEXT_SIZES_KEPT:
+                self._sizes.clear()
+            width, height = self.font(size, bold, italic, face).size(text)
+            found = self._sizes[key] = (int(width), int(height))
+        return found
 
     def text(
         self,

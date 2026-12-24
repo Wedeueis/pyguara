@@ -62,6 +62,22 @@ class Transform(BaseComponent):
         previous_rotation: Rotation at the previous fixed tick, likewise.
     """
 
+    __slots__ = (
+        "__weakref__",
+        "_children",
+        "_is_dirty",
+        "_local_position",
+        "_local_rotation",
+        "_local_scale",
+        "_parent",
+        "_world_position",
+        "_world_rotation",
+        "_world_scale",
+        "interpolate",
+        "previous_position",
+        "previous_rotation",
+    )
+
     def __init__(
         self,
         position: Vector2 | None = None,
@@ -362,6 +378,18 @@ def render_pose(transform: Transform, alpha: float) -> tuple[Vector2, float, Vec
     Returns:
         `(position, rotation, scale)` in world space.
     """
+    if transform._parent is not None and not _between_ticks(transform):
+        transform._update_world_transform()
+        return (
+            transform._world_position,
+            transform._world_rotation,
+            transform._world_scale,
+        )
+    return _pose_between(transform, alpha)
+
+
+def _pose_between(transform: Transform, alpha: float) -> tuple[Vector2, float, Vector2]:
+    """Work a pose out from the root down, `alpha` of the way through a tick."""
     position, rotation = transform._local_position, transform._local_rotation
     if transform.interpolate:
         position = transform.previous_position.lerp(position, alpha)
@@ -372,7 +400,7 @@ def render_pose(transform: Transform, alpha: float) -> tuple[Vector2, float, Vec
     parent = transform._parent
     if parent is None:
         return position, rotation, transform._local_scale
-    origin, turned, size = render_pose(parent, alpha)
+    origin, turned, size = _pose_between(parent, alpha)
     offset = Vector2(position.x * size.x, position.y * size.y)
     scale = transform._local_scale
     return (
@@ -380,6 +408,22 @@ def render_pose(transform: Transform, alpha: float) -> tuple[Vector2, float, Vec
         turned + rotation,
         Vector2(size.x * scale.x, size.y * scale.y),
     )
+
+
+def _between_ticks(transform: Transform) -> bool:
+    """Whether this transform, or one above it, is drawn on its way somewhere."""
+    node: Transform | None = transform
+    while node is not None:
+        if node.interpolate and (
+            node.previous_rotation != node._local_rotation
+            or (
+                node.previous_position is not node._local_position
+                and node.previous_position != node._local_position
+            )
+        ):
+            return True
+        node = node._parent
+    return False
 
 
 def render_position(transform: Transform, alpha: float) -> Vector2:

@@ -14,10 +14,9 @@ from typing import TYPE_CHECKING
 from pyguara.common.random import RandomStream
 from pyguara.common.types import Vector2
 from pyguara.graphics.components.camera import Camera2D
-from pyguara.graphics.pipeline.batch import turn_with_camera
 from pyguara.graphics.pipeline.viewport import Viewport
-from pyguara.graphics.protocols import IRenderer
-from pyguara.graphics.types import RenderBatch
+from pyguara.graphics.protocols import IRenderer, RowBatchRenderer
+from pyguara.graphics.types import RowBatch
 from pyguara.native import require_extension
 from pyguara.resources.types import Texture
 
@@ -108,12 +107,16 @@ class ParticleSystem:
             spread (float): Angle spread in degrees (360 = circle, 0 = laser).
             life (float): Duration in seconds before disappearing.
             acceleration (Vector2): Constant acceleration (e.g., Vector2(0, 200) for gravity).
-            damping (float): Velocity damping (1.0 = none, 0.98 = slight air resistance).
+            damping (float): Speed kept over each sixtieth of a second, at any
+                frame rate (1.0 = all of it, 0.98 = slight air resistance).
             angular_velocity (float): Rotation speed in degrees per second.
             scale (Vector2): Initial scale.
             scale_velocity (Vector2): Scale change per second.
             color_start (Optional[tuple]): Initial RGBA color (r, g, b, a).
             color_end (Optional[tuple]): Final RGBA color for fade effect.
+
+        Raises:
+            ValueError: If `damping` is negative or not finite.
         """
         # The random draws stay in Python: an emission takes three per
         # particle from the engine's seeded stream, and a replay restores
@@ -208,39 +211,34 @@ class ParticleSystem:
     def render(
         self, backend: IRenderer, camera: Camera2D, viewport: Viewport | None = None
     ) -> None:
-        """Draw all active particles, one `RenderBatch` per texture.
+        """Draw all active particles, one batch per texture.
 
-        Each is centred on its position, at its own rotation and scale.
+        Each is centred on its position, at its own rotation and scale. They
+        are placed, tinted and grouped in Rust, and a `RowBatchRenderer` is
+        handed them without a Python value for each.
         """
         if viewport is None:
             viewport = Viewport(0, 0, backend.width, backend.height)
 
         zoom = camera.zoom
-        offset_vec = camera.screen_offset(viewport)
-        offset_x, offset_y = offset_vec.x, offset_vec.y
-
-        # The world-to-screen transform, the colour lerp and the grouping
-        # by texture happen in Rust; this wraps each group for the renderer.
-        batches = [
-            RenderBatch(
-                self._textures[slot],
-                destinations,
-                rotations=rotations,
-                scales=scales,
-                transforms_enabled=bool(rotations),
-                colors=tints,
-                colors_enabled=bool(tints),
-                centered=True,
-                zoom=zoom,
-                additive=self.additive,
+        offset = camera.screen_offset(viewport)
+        placed = self._native.place(
+            (
+                zoom,
+                offset.x,
+                offset.y,
+                camera.rotation,
+                viewport.centerx,
+                viewport.centery,
             )
-            for slot, destinations, tints, rotations, scales in (
-                self._native.pack_for_render(zoom, offset_x, offset_y)
-            )
-        ]
-        turn_with_camera(batches, camera, viewport)
-        for batch in batches:
-            backend.render_batch(batch)
+        )
+        takes_rows = isinstance(backend, RowBatchRenderer)
+        for run, (slot, _) in enumerate(placed.runs()):
+            batch = RowBatch(self._textures[slot], placed, run, self.additive)
+            if takes_rows:
+                backend.render_rows(batch)  # type: ignore[attr-defined]
+            else:
+                backend.render_batch(batch.as_render_batch(zoom))
 
 
 # ===== Particle Emitter Presets =====

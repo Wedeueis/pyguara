@@ -72,6 +72,8 @@ class HandlerRecord:
     """One subscription: the callback plus how and when it should run.
 
     Attributes:
+        event_type: What it was subscribed to, which may be a base of the
+            event delivered.
         callback: Receives the event. Returning False stops propagation.
         priority: Higher runs first.
         filter_func: Optional predicate; the callback runs only if it passes.
@@ -83,6 +85,7 @@ class HandlerRecord:
         once: True if the subscription removes itself after one delivery.
     """
 
+    event_type: type[Event]
     callback: Callable[[Any], bool | None]
     priority: int
     filter_func: Callable[[Any], bool] | None
@@ -190,6 +193,7 @@ class EventDispatcher:
         if owner is None:
             owner = getattr(handler, "__self__", None)
         record = HandlerRecord(
+            event_type=event_type,
             callback=handler,
             priority=priority,
             filter_func=filter_func,
@@ -525,20 +529,15 @@ class EventDispatcher:
     def _retire(self, record: HandlerRecord) -> None:
         """Drop a spent one-shot subscription.
 
-        Searched by identity across the listener lists, because the record
-        reached `_process_handlers` through the resolved cache and no
-        longer knows which event type it was registered against -- a
-        subclass dispatch pulls in handlers registered on every base.
-
         Args:
-            record: The subscription to remove.
+            record: The subscription to remove, found by identity.
         """
-        for records in self._listeners.values():
-            for i, existing in enumerate(records):
-                if existing is record:
-                    del records[i]
-                    self._resolved.clear()
-                    return
+        records = self._listeners[record.event_type]
+        for i, existing in enumerate(records):
+            if existing is record:
+                del records[i]
+                self._resolved.clear()
+                return
 
     def _handle_error(
         self, record: HandlerRecord, event: Event, error: Exception

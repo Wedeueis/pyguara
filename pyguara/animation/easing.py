@@ -5,6 +5,7 @@ All functions take a normalized time value t ∈ [0, 1] and return an eased valu
 """
 
 import math
+from collections.abc import Callable
 from enum import Enum, auto
 
 
@@ -293,6 +294,41 @@ def ease_in_out_bounce(t: float) -> float:
     return (1.0 + ease_out_bounce(2.0 * t - 1.0)) / 2.0
 
 
+_CURVES: dict[EasingType, Callable[[float], float]] = {
+    EasingType.LINEAR: linear,
+    EasingType.EASE_IN_QUAD: ease_in_quad,
+    EasingType.EASE_OUT_QUAD: ease_out_quad,
+    EasingType.EASE_IN_OUT_QUAD: ease_in_out_quad,
+    EasingType.EASE_IN_CUBIC: ease_in_cubic,
+    EasingType.EASE_OUT_CUBIC: ease_out_cubic,
+    EasingType.EASE_IN_OUT_CUBIC: ease_in_out_cubic,
+    EasingType.EASE_IN_QUART: ease_in_quart,
+    EasingType.EASE_OUT_QUART: ease_out_quart,
+    EasingType.EASE_IN_OUT_QUART: ease_in_out_quart,
+    EasingType.EASE_IN_QUINT: ease_in_quint,
+    EasingType.EASE_OUT_QUINT: ease_out_quint,
+    EasingType.EASE_IN_OUT_QUINT: ease_in_out_quint,
+    EasingType.EASE_IN_SINE: ease_in_sine,
+    EasingType.EASE_OUT_SINE: ease_out_sine,
+    EasingType.EASE_IN_OUT_SINE: ease_in_out_sine,
+    EasingType.EASE_IN_EXPO: ease_in_expo,
+    EasingType.EASE_OUT_EXPO: ease_out_expo,
+    EasingType.EASE_IN_OUT_EXPO: ease_in_out_expo,
+    EasingType.EASE_IN_CIRC: ease_in_circ,
+    EasingType.EASE_OUT_CIRC: ease_out_circ,
+    EasingType.EASE_IN_OUT_CIRC: ease_in_out_circ,
+    EasingType.EASE_IN_ELASTIC: ease_in_elastic,
+    EasingType.EASE_OUT_ELASTIC: ease_out_elastic,
+    EasingType.EASE_IN_OUT_ELASTIC: ease_in_out_elastic,
+    EasingType.EASE_IN_BACK: ease_in_back,
+    EasingType.EASE_OUT_BACK: ease_out_back,
+    EasingType.EASE_IN_OUT_BACK: ease_in_out_back,
+    EasingType.EASE_IN_BOUNCE: ease_in_bounce,
+    EasingType.EASE_OUT_BOUNCE: ease_out_bounce,
+    EasingType.EASE_IN_OUT_BOUNCE: ease_in_out_bounce,
+}
+
+
 def ease(t: float, easing_type: EasingType) -> float:
     """Apply easing function to normalized time.
 
@@ -306,40 +342,4 @@ def ease(t: float, easing_type: EasingType) -> float:
     # Clamp input
     t = max(0.0, min(1.0, t))
 
-    # Map enum to function
-    easing_map = {
-        EasingType.LINEAR: linear,
-        EasingType.EASE_IN_QUAD: ease_in_quad,
-        EasingType.EASE_OUT_QUAD: ease_out_quad,
-        EasingType.EASE_IN_OUT_QUAD: ease_in_out_quad,
-        EasingType.EASE_IN_CUBIC: ease_in_cubic,
-        EasingType.EASE_OUT_CUBIC: ease_out_cubic,
-        EasingType.EASE_IN_OUT_CUBIC: ease_in_out_cubic,
-        EasingType.EASE_IN_QUART: ease_in_quart,
-        EasingType.EASE_OUT_QUART: ease_out_quart,
-        EasingType.EASE_IN_OUT_QUART: ease_in_out_quart,
-        EasingType.EASE_IN_QUINT: ease_in_quint,
-        EasingType.EASE_OUT_QUINT: ease_out_quint,
-        EasingType.EASE_IN_OUT_QUINT: ease_in_out_quint,
-        EasingType.EASE_IN_SINE: ease_in_sine,
-        EasingType.EASE_OUT_SINE: ease_out_sine,
-        EasingType.EASE_IN_OUT_SINE: ease_in_out_sine,
-        EasingType.EASE_IN_EXPO: ease_in_expo,
-        EasingType.EASE_OUT_EXPO: ease_out_expo,
-        EasingType.EASE_IN_OUT_EXPO: ease_in_out_expo,
-        EasingType.EASE_IN_CIRC: ease_in_circ,
-        EasingType.EASE_OUT_CIRC: ease_out_circ,
-        EasingType.EASE_IN_OUT_CIRC: ease_in_out_circ,
-        EasingType.EASE_IN_ELASTIC: ease_in_elastic,
-        EasingType.EASE_OUT_ELASTIC: ease_out_elastic,
-        EasingType.EASE_IN_OUT_ELASTIC: ease_in_out_elastic,
-        EasingType.EASE_IN_BACK: ease_in_back,
-        EasingType.EASE_OUT_BACK: ease_out_back,
-        EasingType.EASE_IN_OUT_BACK: ease_in_out_back,
-        EasingType.EASE_IN_BOUNCE: ease_in_bounce,
-        EasingType.EASE_OUT_BOUNCE: ease_out_bounce,
-        EasingType.EASE_IN_OUT_BOUNCE: ease_in_out_bounce,
-    }
-
-    func = easing_map.get(easing_type, linear)
-    return func(t)
+    return _CURVES[easing_type](t)

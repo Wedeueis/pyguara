@@ -217,8 +217,7 @@ class WgpuUIRenderer:
         font: Font | None = None,
     ) -> tuple[int, int]:
         """Calculate the width and height of a string."""
-        width, height = self._frame.font(size, bold, italic, font).size(text)
-        return (int(width), int(height))
+        return self._frame.text_size(text, size, bold, italic, font)
 
     def get_line_height(self, size: int, *, font: Font | None = None) -> int:
         """Return the font's own line advance, leading included."""

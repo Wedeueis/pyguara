@@ -19,12 +19,10 @@
 
 use pyo3::prelude::*;
 
+use crate::drag::Drag;
+use crate::sparks::check_share;
+use crate::table::{NativeTableRows, Placed, Screen};
 use crate::Rgba;
-
-/// One texture's packed draw data: id, screen positions, tints, rotations
-/// in degrees and scales. A column none of the texture's particles needs
-/// (all white, all unturned at their own size) comes back empty.
-type TextureBatch = (u32, Vec<(f32, f32)>, Vec<Rgba>, Vec<f32>, Vec<(f32, f32)>);
 
 const WHITE: Rgba = (255, 255, 255, 255);
 
@@ -125,6 +123,9 @@ impl NativeParticlePool {
     /// Free slots are *searched for*, not overwritten, and the burst stops
     /// when the pool is full -- the same contract as the Python pool, which
     /// drops the remainder rather than evicting a live particle.
+    ///
+    /// Raises:
+    ///     ValueError: If `damping` is negative or not finite.
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (
         texture_id, x, y, vel_x, vel_y, rotation, life,
@@ -151,7 +152,11 @@ impl NativeParticlePool {
         scale_vel_y: f32,
         color_start: Option<Rgba>,
         color_end: Option<Rgba>,
-    ) -> usize {
+    ) -> PyResult<usize> {
+        check_share("damping", damping)?;
+        if self.capacity == 0 {
+            return Ok(0);
+        }
         let wanted = vel_x.len().min(vel_y.len()).min(rotation.len());
         let has_color = color_start.is_some() && color_end.is_some();
         let start_color = color_start.unwrap_or(WHITE);
@@ -189,16 +194,17 @@ impl NativeParticlePool {
                 break; // wrapped: the pool is full
             }
         }
-        spawned
+        Ok(spawned)
     }
 
     /// Advance every live particle by `dt`.
     ///
-    /// The same arithmetic as the Python loop, in the same order: expire,
-    /// accelerate, damp, integrate, rotate, scale. The GIL is released --
-    /// nothing in here touches a Python object, which is the point.
+    /// Expire, accelerate, damp, integrate, rotate, scale. `damping` is the
+    /// speed kept over a sixtieth of a second, whatever `dt` is. The GIL is
+    /// released: nothing in here touches a Python object.
     fn update(&mut self, py: Python<'_>, dt: f32) {
         py.detach(|| {
+            let mut drag = Drag::over(1.0, dt);
             for i in 0..self.capacity {
                 if !self.active[i] {
                     continue;
@@ -208,10 +214,11 @@ impl NativeParticlePool {
                     self.active[i] = false;
                     continue;
                 }
-                self.vel_x[i] = (self.vel_x[i] + self.acc_x[i] * dt) * self.damping[i];
-                self.vel_y[i] = (self.vel_y[i] + self.acc_y[i] * dt) * self.damping[i];
-                self.pos_x[i] += self.vel_x[i] * dt;
-                self.pos_y[i] += self.vel_y[i] * dt;
+                let share = self.damping[i];
+                drag = drag.of(share, dt);
+                // The acceleration is slowed with the velocity it adds to.
+                drag.step(&mut self.pos_x[i], &mut self.vel_x[i], self.acc_x[i] * share);
+                drag.step(&mut self.pos_y[i], &mut self.vel_y[i], self.acc_y[i] * share);
                 self.rotation[i] += self.angular_velocity[i] * dt;
                 self.scale_x[i] += self.scale_vel_x[i] * dt;
                 self.scale_y[i] += self.scale_vel_y[i] * dt;
@@ -219,64 +226,35 @@ impl NativeParticlePool {
         });
     }
 
-    /// Group live particles by texture, placed in screen space.
+    /// Place the live particles on the screen, one run for each texture.
     ///
-    /// One entry per texture: positions as `world * zoom + offset`, tints,
-    /// rotations and scales. The scale is the particle's own; the camera's
-    /// zoom is the batch's, not multiplied in here.
-    fn pack_for_render(
-        &self,
-        py: Python<'_>,
-        zoom: f32,
-        offset_x: f32,
-        offset_y: f32,
-    ) -> Vec<TextureBatch> {
+    /// Textures come in the order their first live slot does, and particles
+    /// in slot order. A scale that has shrunk past zero is gone, not
+    /// mirrored. `camera` is as `place_table_rows` takes it.
+    fn place(&self, py: Python<'_>, camera: (f64, f64, f64, f64, f64, f64)) -> NativeTableRows {
         py.detach(|| {
-            let mut order: Vec<u32> = Vec::new();
-            let mut batches: Vec<TextureBatch> = Vec::new();
-            let mut tinted: Vec<bool> = Vec::new();
-            let mut shaped: Vec<bool> = Vec::new();
-
+            let screen = Screen::of(camera);
+            let mut groups: Vec<(u32, Vec<Placed>)> = Vec::new();
             for i in 0..self.capacity {
                 if !self.active[i] {
                     continue;
                 }
-                let id = self.texture_id[i];
-                let slot = match order.iter().position(|candidate| *candidate == id) {
+                let texture = self.texture_id[i];
+                let group = match groups.iter().position(|(held, _)| *held == texture) {
                     Some(found) => found,
                     None => {
-                        order.push(id);
-                        batches.push((id, Vec::new(), Vec::new(), Vec::new(), Vec::new()));
-                        tinted.push(false);
-                        shaped.push(false);
-                        order.len() - 1
+                        groups.push((texture, Vec::new()));
+                        groups.len() - 1
                     }
                 };
-                let tint = self.tint(i);
-                let turn = self.rotation[i];
-                // A scale that has shrunk past zero is gone, not mirrored.
-                let scale = (self.scale_x[i].max(0.0), self.scale_y[i].max(0.0));
-                let entry = &mut batches[slot];
-                entry.1.push((
-                    self.pos_x[i] * zoom + offset_x,
-                    self.pos_y[i] * zoom + offset_y,
+                groups[group].1.push(screen.place(
+                    (f64::from(self.pos_x[i]), f64::from(self.pos_y[i])),
+                    f64::from(self.rotation[i]),
+                    (f64::from(self.scale_x[i].max(0.0)), f64::from(self.scale_y[i].max(0.0))),
+                    self.tint(i),
                 ));
-                entry.2.push(tint);
-                entry.3.push(turn);
-                entry.4.push(scale);
-                tinted[slot] |= tint != WHITE;
-                shaped[slot] |= turn != 0.0 || scale != (1.0, 1.0);
             }
-            for (slot, batch) in batches.iter_mut().enumerate() {
-                if !tinted[slot] {
-                    batch.2.clear();
-                }
-                if !shaped[slot] {
-                    batch.3.clear();
-                    batch.4.clear();
-                }
-            }
-            batches
+            NativeTableRows::by_texture(groups, screen)
         })
     }
 

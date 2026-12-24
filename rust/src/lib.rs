@@ -55,6 +55,7 @@
 use pyo3::prelude::*;
 
 mod audio;
+mod drag;
 mod flocking;
 mod flowfield;
 mod gamepad;
@@ -94,8 +95,9 @@ fn pyguara_core_rs(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<sparks::NativeSparkPool>()?;
     module.add_class::<swarm::NativeSwarm>()?;
     module.add_class::<table::NativeTableRows>()?;
+    module.add_class::<table::NativePoints>()?;
+    module.add_class::<sparks::NativeShapeRows>()?;
     module.add_function(wrap_pyfunction!(table::place_table_rows, module)?)?;
-    module.add_function(wrap_pyfunction!(table::points_near, module)?)?;
     module.add_class::<spatialhash::NativeSpatialHash>()?;
     module.add_class::<text::NativeFont>()?;
     module.add_class::<text::NativeFace>()?;

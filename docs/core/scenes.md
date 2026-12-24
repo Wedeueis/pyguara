@@ -249,7 +249,8 @@ see above.
 
 1. snapshots `previous_position` for every `Transform` with `interpolate=True`,
    **before** any system moves it — one central point that every current and
-   future position-mutating system runs after;
+   future position-mutating system runs after. `PhysicsSystem` sets the flag on
+   every body that can move, and leaves static ones alone;
 2. ticks that scene's `SystemManager`;
 3. calls the scene's own `fixed_update()`;
 4. flushes its `EntityManager`, the frame boundary the ECS lifecycle defers

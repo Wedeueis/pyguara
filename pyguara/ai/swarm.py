@@ -319,7 +319,7 @@ class Swarm:
     def _batches(
         self, kind: int, look: SwarmLook, camera: Camera2D, viewport: Viewport
     ) -> list[RenderBatch]:
-        view = camera.get_view_bounds()
+        view = camera.get_view_bounds(viewport)
         offset = camera.screen_offset(viewport)
         scale = (look.scale.x, look.scale.y)
         transformed = look.face_heading or scale != (1.0, 1.0)

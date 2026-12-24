@@ -58,7 +58,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
-use crate::grid::{check_position, check_query_span, Grid};
+use crate::grid::{check_position, check_query_span, check_radius, Grid};
 use crate::vector::Pair;
 
 /// Every bit set, as `spatial.py`'s `_FULL_MASK`.
@@ -269,6 +269,7 @@ impl NativeSpatialHash {
         mask: u32,
     ) -> PyResult<Bound<'py, PyList>> {
         check_position(center.0, center.1, self.cell_size)?;
+        check_radius(radius)?;
         check_query_span(radius, self.cell_size)?;
         self.rebuild_if_dirty();
         let found = PyList::empty(python);

@@ -73,6 +73,9 @@ def fixed_update(self, dt: float) -> None:
     embers.spawn(20, position=self.fire, velocity=self.rng.normal(0, 60, (20, 2)))
 ```
 
+`near` reads its points again at each call. To ask about the same ones more than
+once in a tick, make `Points(embers["position"])` and pass that instead.
+
 **An `if` becomes a mask.** Where a loop would say "if this one is hunting", a
 table picks those rows out:
 

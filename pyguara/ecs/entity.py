@@ -25,6 +25,17 @@ class Entity:
         tags: String tags for categorisation outside the component index.
     """
 
+    __slots__ = (
+        "__weakref__",
+        "_components",
+        "_is_removed",
+        "_on_component_added",
+        "_on_component_removed",
+        "_property_cache",
+        "id",
+        "tags",
+    )
+
     # ClassName -> snake_case, computed once per component type so the regex
     # below never runs inside an update loop.
     _NAME_CACHE: dict[type[Component], str] = {}
@@ -218,9 +229,9 @@ class Entity:
         Only reached when normal attribute lookup fails, so components attached
         via `add_component()` resolve without entering this method.
 
-        Reads `_property_cache` through `__dict__`: on a blank instance built
+        Reads `_property_cache` past this method: on a blank instance built
         by `cls.__new__(cls)` (during copy or unpickling) the attribute does
-        not exist yet, and ordinary access would re-enter this method.
+        not exist yet, and ordinary access would re-enter it.
 
         Args:
             name: The snake_case name of a component type.
@@ -231,13 +242,12 @@ class Entity:
         Raises:
             AttributeError: If no attribute or component matches `name`.
         """
-        cache = self.__dict__.get("_property_cache")
-        if cache is not None and name in cache:
-            return cache[name]
-
-        raise AttributeError(
-            f"'{type(self).__name__}' object has no attribute or component '{name}'"
-        )
+        try:
+            return object.__getattribute__(self, "_property_cache")[name]
+        except (AttributeError, KeyError):
+            raise AttributeError(
+                f"'{type(self).__name__}' object has no attribute or component '{name}'"
+            ) from None
 
     def __deepcopy__(self, memo: dict[int, Any]) -> Entity:
         """Reject `copy.deepcopy()`; use `clone()` instead.

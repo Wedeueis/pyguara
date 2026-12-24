@@ -318,3 +318,21 @@ class StrictComponent(BaseComponent):
             stacklevel=2,
         )
         super().__init_subclass__(**kwargs)
+
+
+def instance_attributes(component: object) -> dict[str, Any]:
+    """Return what is set on a component itself, whether or not in slots.
+
+    Names starting with `_` are left out. Declared slots come first, a base
+    class's before its subclass's, and then what is in `__dict__`.
+    """
+    names: list[str] = []
+    for cls in reversed(type(component).__mro__):
+        slots = cls.__dict__.get("__slots__", ())
+        names += [slots] if isinstance(slots, str) else slots
+    names += getattr(component, "__dict__", ())
+    return {
+        name: getattr(component, name)
+        for name in names
+        if not name.startswith("_") and hasattr(component, name)
+    }

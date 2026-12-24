@@ -1108,9 +1108,18 @@ impl NativePhysicsWorld {
         mask: u32,
         ignore: Option<u64>,
     ) -> Option<(f64, f64, f64, f64, u64)> {
-        self.raycast_all(start_x, start_y, end_x, end_y, mask, ignore)
-            .into_iter()
-            .next()
+        self.fresh();
+        let origin = Vector::new(start_x, start_y);
+        let direction = Vector::new(end_x - start_x, end_y - start_y);
+        if direction.length_squared() == 0.0 {
+            return None;
+        }
+        let solid = |_: ColliderHandle, collider: &Collider| self.owner(collider, ignore).is_some();
+        let filter = Self::filter(anyone(mask)).predicate(&solid);
+        let (collider, hit) =
+            self.world.cast_ray_and_get_normal(&Ray::new(origin, direction), 1.0, true, filter)?;
+        let point = origin + direction * hit.time_of_impact;
+        Some((point.x, point.y, hit.normal.x, hit.normal.y, self.owner_of_collider(collider)?))
     }
 
     /// Every solid hit along a segment, nearest first, one per shape.
