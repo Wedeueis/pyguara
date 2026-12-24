@@ -16,7 +16,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from pyguara.common.types import Color, Rect, Vector2
 from pyguara.config.types import WindowConfig
-from pyguara.graphics.types import RenderBatch, ShapeBatch
+from pyguara.graphics.types import RenderBatch, RowBatch, ShapeBatch
 from pyguara.resources.font import Font
 from pyguara.resources.types import Texture
 
@@ -287,6 +287,19 @@ class ShapeBatchRenderer(Protocol):
         Args:
             batch: Packed rows, all of one `ShapeKind`.
         """
+        ...
+
+
+@runtime_checkable
+class RowBatchRenderer(Protocol):
+    """A renderer that draws a table's rows without a list of them.
+
+    A capability, not a requirement, as `ShapeBatchRenderer` is. Any other
+    renderer is given the same sprites as a `RenderBatch`.
+    """
+
+    def render_rows(self, batch: RowBatch) -> None:
+        """Draw every row of `batch`, in order."""
         ...
 
 

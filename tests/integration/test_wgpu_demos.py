@@ -42,6 +42,7 @@ TOLERANCE = 2
 # to zero, so a budget hides nothing but text, and a demo gaining text fails
 # loudly rather than quietly earning one.
 TEXT_BUDGET = {
+    "boitata": 740,
     "correicao": 755,
     "net_horde": 2650,
     "tilemap_authoring": 340,
@@ -60,6 +61,14 @@ ROTATED_SPRITE_BUDGET = {
     "correicao": 100,
     "physics_integration": 960,
 }
+
+# Pixels that hundreds of glows between two pixels may differ by. Both
+# renderers put a sprite on the nearer one, and break a tie, or what `f32`
+# rounds to one, differently: a few glows sit one pixel over. Where many
+# overlap, adding them in bytes and in floats drifts apart by three or four.
+# Measured 2026-12-22 at 776 for boitata's 1,700 glows, and doubled, since
+# which of them are near a tie is chance.
+GLOW_BUDGET = {"boitata": 1550}
 
 
 def _frame(demo: str, backend: str, out: Path) -> tuple[int, int, bytes]:
@@ -113,9 +122,12 @@ def test_the_demo_draws_the_same_frame_on_wgpu(demo: str, tmp_path: Path) -> Non
     drawn = _frame(demo, "wgpu", tmp_path / "wgpu.rgb")
     assert drawn[:2] == reference[:2], "the frames are not the same size"
     differing = _differing(reference[2], drawn[2])
-    allowed = TEXT_BUDGET.get(demo, 0) + ROTATED_SPRITE_BUDGET.get(demo, 0)
+    allowed = sum(
+        budget.get(demo, 0)
+        for budget in (TEXT_BUDGET, ROTATED_SPRITE_BUDGET, GLOW_BUDGET)
+    )
     assert differing <= allowed, (
         f"{demo}: {differing} pixels differ from the pygame frame, against "
-        f"{allowed} allowed for its text and turned sprites. Reproduce with "
+        f"{allowed} allowed for its text and sprites. Reproduce with "
         f"tests/integration/_demo_frame.py on each backend"
     )

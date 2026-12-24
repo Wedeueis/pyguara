@@ -71,6 +71,7 @@ mod sparks;
 mod spatialhash;
 mod steam;
 mod swarm;
+mod table;
 mod text;
 mod vector;
 mod window;
@@ -91,6 +92,9 @@ fn pyguara_core_rs(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<replica::NativeInterpolator>()?;
     module.add_class::<sparks::NativeSparkPool>()?;
     module.add_class::<swarm::NativeSwarm>()?;
+    module.add_class::<table::NativeTableRows>()?;
+    module.add_function(wrap_pyfunction!(table::place_table_rows, module)?)?;
+    module.add_function(wrap_pyfunction!(table::points_near, module)?)?;
     module.add_class::<spatialhash::NativeSpatialHash>()?;
     module.add_class::<text::NativeFont>()?;
     module.add_class::<text::NativeFace>()?;

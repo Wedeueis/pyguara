@@ -2,17 +2,17 @@
 
 import math
 from bisect import bisect_right
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 
 from pyguara.common.types import Vector2
 from pyguara.graphics.components.camera import Camera2D
 from pyguara.graphics.pipeline.batch import Batcher, turn_with_camera
 from pyguara.graphics.pipeline.queue import RenderQueue
 from pyguara.graphics.pipeline.viewport import Viewport
-from pyguara.graphics.protocols import IRenderer, Renderable
-from pyguara.graphics.types import RenderBatch, RenderCommand
+from pyguara.graphics.protocols import IRenderer, Renderable, RowBatchRenderer
+from pyguara.graphics.types import RenderBatch, RenderCommand, RowBatch
 
-BatchSource = Callable[[Camera2D, Viewport], Iterable[RenderBatch]]
+BatchSource = Callable[[Camera2D, Viewport], Iterable[RenderBatch | RowBatch]]
 """Builds ready-made batches for a frame, given its camera and viewport."""
 
 
@@ -30,6 +30,7 @@ class RenderSystem:
             backend: The concrete renderer implementation (e.g., PygameRenderer).
         """
         self._backend = backend
+        self._takes_rows = isinstance(backend, RowBatchRenderer)
         self._queue = RenderQueue()
         self._batcher = Batcher()
 
@@ -162,6 +163,7 @@ class RenderSystem:
         # 3. Batch (Critical for Performance)
         # The batcher also handles the World->Screen coordinate transform loop
         commands = self._queue.commands
+        batches: Sequence[RenderBatch | RowBatch]
         if self._sources:
             batches = self._merge_sources(commands, camera, viewport)
         else:
@@ -169,9 +171,18 @@ class RenderSystem:
 
         # 4. Execute
         self._backend.begin_frame()
-        turn_with_camera(batches, camera, viewport)
+        turn_with_camera(
+            (batch for batch in batches if isinstance(batch, RenderBatch)),
+            camera,
+            viewport,
+        )
         for batch in batches:
-            self._backend.render_batch(batch)
+            if isinstance(batch, RenderBatch):
+                self._backend.render_batch(batch)
+            elif self._takes_rows:
+                self._backend.render_rows(batch)  # type: ignore[attr-defined]
+            else:
+                self._backend.render_batch(batch.as_render_batch(camera.zoom))
         self._backend.end_frame()
 
         # 5. Cleanup
@@ -181,10 +192,10 @@ class RenderSystem:
 
     def _merge_sources(
         self, commands: list[RenderCommand], camera: Camera2D, viewport: Viewport
-    ) -> list[RenderBatch]:
+    ) -> list[RenderBatch | RowBatch]:
         """Batch the sorted commands with the ready-made batches between them."""
         keys = [(c.layer, c.sort_group, c.z_index) for c in commands]
-        batches: list[RenderBatch] = []
+        batches: list[RenderBatch | RowBatch] = []
         start = 0
         for layer, sort_group, z_index, _, source in sorted(
             self._sources, key=lambda entry: entry[:4]

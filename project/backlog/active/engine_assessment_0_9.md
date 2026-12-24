@@ -45,7 +45,7 @@ left as it was written, so it still describes `0489655`.
 | 2.3: start-up and slow ticks | A failed start shuts down; catch-up is capped and counted; no forced empty methods |
 | 3.1: tests at the seams | `tests/integration/test_default_path.py`, and the `lantern` demo on the default path alone |
 | 3.4, 3.5: first contact | README run by the tests, top-level imports, typed native module, new template, guides corrected |
-| Refactor 1: delete the columnar spike | Deleted. **Reopened by you the same day:** columns come back as an opt-in store beside the ECS, in their own PR |
+| Refactor 1: delete the columnar spike | Deleted. **Reopened by you the same day:** columns come back as an opt-in store beside the ECS, in their own PR. Built: ADR 0014 |
 
 | Not done | Why |
 | --- | --- |
@@ -164,8 +164,8 @@ terminal removal, enforced data-only components.
 
 The honest limit is **2,000 to 3,000 individually scripted entities at 60
 Hz**. That is fine for most 2D games, and hordes have the swarm. Between the two,
-thousands of simple things with rules of the game's own, there is nothing;
-the opt-in columnar store is for that.
+thousands of simple things with rules of the game's own, there was nothing;
+the columnar `Table` (ADR 0014) is for that.
 
 **Call: keep the design, fix the bugs.** `ecs/` needs your approval first.
 

@@ -1,6 +1,6 @@
 # PyGuara Showcase & Tutorials
 
-This directory contains the tutorial series, seven capstone demos, a networking demo and
+This directory contains the tutorial series, eight capstone demos, a networking demo and
 `lantern`, the smallest whole game here.
 
 Run them from the repository root, in the environment `uv sync --all-extras`
@@ -132,6 +132,17 @@ These modules correspond to the "Tutorial Series Roadmap".
 * **Run:** `uv run python -m examples.correicao.main --ants 5000`
 * **Measure it:** `uv run python tools/horde_probe.py`
 * **Spec:** [`examples/correicao/DESIGN.md`](correicao/DESIGN.md)
+
+### [boitata](./boitata) — Boitatá
+* **Genre:** Bullet dodging. A toad crosses a field at night while a serpent of fire sheds ten thousand embers.
+* **Key Concepts:** a columnar `Table` of embers with four kinds that each move
+  by their own rule, written as array expressions; `near` for the stones they
+  bounce off, the toad they burn and the croak that cools them into fireflies;
+  a `TableView` drawing them among ordinary sprites; `promote` and `adopt` for
+  the one ember on the toad's tongue.
+* **Run:** `uv run python -m examples.boitata.main --embers 30000`
+* **Measure it:** `uv run python tools/table_probe.py` runs the same kind of rules both ways.
+* **Spec:** [`examples/boitata/DESIGN.md`](boitata/DESIGN.md)
 
 ### [protocolo_bandeira](./protocolo_bandeira) — Protocolo Bandeira
 * **Genre:** Twin-stick wave arena. A giant anteater holds a cerrado clearing against a swarm.

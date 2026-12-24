@@ -5,6 +5,7 @@ import weakref
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from pyguara.columnar.view import TableView, remember_positions
 from pyguara.common.components import Transform
 from pyguara.di.container import DIContainer
 from pyguara.di.exceptions import ServiceNotFoundException
@@ -501,7 +502,8 @@ class SceneManager:
         framerate. For each active scene, in order:
 
         1. Snapshot the previous pose of every `Transform` with
-           `interpolate=True`, before any system moves it.
+           `interpolate=True`, and the `previous_position` of every drawn
+           table that has one, before any system moves them.
         2. Tick the scene's own `SystemManager`.
         3. Call the scene's `fixed_update()`.
         4. Flush the scene's `EntityManager`.
@@ -535,7 +537,7 @@ class SceneManager:
             scene.entity_manager.flush_pending_removals()
 
     def _snapshot_interpolated(self, scene: Scene) -> None:
-        """Record this tick's starting pose for every interpolated entity.
+        """Record this tick's starting pose for every interpolated entity and row.
 
         Args:
             scene: The scene whose entities to snapshot.
@@ -545,6 +547,8 @@ class SceneManager:
             if transform.interpolate:
                 transform.previous_position = transform.position
                 transform.previous_rotation = transform.rotation
+        for entity in scene.entity_manager.get_entities_with(TableView):
+            remember_positions(entity.get_component(TableView).table)
 
     def update(self, dt: float, alpha: float = 1.0) -> None:
         """Variable-rate update for UI and smooth animations.

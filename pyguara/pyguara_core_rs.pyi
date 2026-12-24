@@ -23,6 +23,29 @@ def light_reach(
     points: bytes, outlines: bytes, lights: bytes, columns: int
 ) -> tuple[bytes, list[int]]: ...
 def steam_library_name() -> str: ...
+def place_table_rows(
+    rows: int,
+    frames: Sequence[
+        tuple[int, tuple[float, float, float, float] | None, float, float, float, float]
+    ],
+    position: Any,
+    previous: Any | None,
+    rotation: Any | None,
+    scale: tuple[Any, int] | None,
+    frame: Any | None,
+    color: Any | None,
+    flip_x: Any | None,
+    flip_y: Any | None,
+    visible: Any | None,
+    alpha: float,
+    size: tuple[float, float],
+    view: tuple[float, float, float, float] | None,
+    camera: tuple[float, float, float, float, float, float],
+    y_sort: bool,
+) -> NativeTableRows: ...
+def points_near(
+    points: Any, point_count: int, centres: Any, radii: Any, centre_count: int
+) -> tuple[bytes, bytes]: ...
 def keycode_table() -> list[tuple[str, int]]: ...
 def x11_keyboard_available() -> bool: ...
 def window_system() -> str | None: ...
@@ -263,6 +286,9 @@ class NativeGpu:
         centered: bool = ...,
         zoom: float = ...,
         additive: bool = ...,
+    ) -> None: ...
+    def table_rows(
+        self, rows: NativeTableRows, run: int, texture: int, additive: bool
     ) -> None: ...
     @property
     def target_count(self) -> int: ...
@@ -745,6 +771,19 @@ class NativeSwarm:
     def tick(self, dt: float) -> None: ...
     def time(self) -> float: ...
     def velocities(self, ids: Sequence[int]) -> list[Vector2]: ...
+
+class NativeTableRows:
+    def columns(
+        self, run: int
+    ) -> tuple[
+        list[tuple[float, float]],
+        list[tuple[float, float, float, float] | None],
+        list[float],
+        list[tuple[float, float]],
+        list[tuple[int, int, int, int]],
+    ]: ...
+    def count(self) -> int: ...
+    def runs(self) -> list[tuple[int, int]]: ...
 
 class NativeFace:
     def __init__(self, data: bytes, index: int = ...) -> None: ...

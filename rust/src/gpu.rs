@@ -38,6 +38,8 @@ use pyo3::exceptions::{PyKeyError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
+use crate::table::NativeTableRows;
+
 /// The one texture every untextured primitive samples: a white pixel.
 const WHITE: u32 = 0;
 
@@ -2799,6 +2801,38 @@ impl NativeGpu {
                 scales.get(index).copied(),
                 colors.get(index).copied().unwrap_or((255, 255, 255, 255)),
                 centered,
+                zoom,
+            );
+        }
+        self.additive = false;
+        Ok(())
+    }
+
+    /// One run of a table's rows, drawn from `texture`.
+    ///
+    /// The instances `sprites` makes from the same run's `columns()`,
+    /// without the lists.
+    fn table_rows(
+        &mut self,
+        rows: PyRef<'_, NativeTableRows>,
+        run: usize,
+        texture: u32,
+        additive: bool,
+    ) -> PyResult<()> {
+        let size = self.image_size(texture)?;
+        let zoom = rows.zoom();
+        let run = rows.run(run)?;
+        self.additive = additive;
+        for (placed, region) in run {
+            self.push_sprite(
+                texture,
+                size,
+                (placed.x, placed.y),
+                region,
+                placed.turn,
+                Some(placed.scale),
+                placed.color,
+                true,
                 zoom,
             );
         }

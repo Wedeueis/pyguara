@@ -44,6 +44,7 @@ from pyguara.graphics.pipeline.viewport import Viewport
 from pyguara.graphics.protocols import (
     IRenderer,
     Renderable,
+    RowBatchRenderer,
     ShapeBatchRenderer,
     UIRenderer,
 )
@@ -52,6 +53,7 @@ from pyguara.graphics.types import (
     Layer,
     RenderBatch,
     RenderCommand,
+    RowBatch,
     ShapeBatch,
     ShapeKind,
 )
@@ -85,12 +87,14 @@ __all__ = [
     # Protocols
     "IRenderer",
     "Renderable",
+    "RowBatchRenderer",
     "ShapeBatchRenderer",
     "UIRenderer",
     # Types
     "Layer",
     "RenderBatch",
     "RenderCommand",
+    "RowBatch",
     "ShapeBatch",
     "ShapeKind",
     # Textures

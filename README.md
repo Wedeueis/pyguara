@@ -136,7 +136,7 @@ is, turned with it, lit, and smooth at any refresh rate.
 
 ## See it run
 
-`examples/` holds a small game, seven tutorial modules, seven larger demos and
+`examples/` holds a small game, seven tutorial modules, eight larger demos and
 a networking demo.
 [examples/README.md](examples/README.md) lists them.
 
@@ -144,6 +144,7 @@ a networking demo.
 make run DEMO=lantern            # a crypt, a lantern and its shadows
 make run DEMO=guara_falcao       # a platformer
 make run DEMO=correicao          # 10,000 ants
+make run DEMO=boitata            # 10,000 embers, each with rules of its own
 uv run python tools/studio_demo.py   # a demo with Studio attached
 ```
 

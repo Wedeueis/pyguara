@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import IntEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from pyguara.common.types import Color, Rect, Vector2
 from pyguara.resources.types import Texture
@@ -128,6 +128,58 @@ class RenderBatch:
 
     # Add to what is drawn already instead of covering it: light, fire.
     additive: bool = False
+
+
+@dataclass(slots=True)
+class RowBatch:
+    """One texture's rows of a columnar table, placed natively.
+
+    What a `RenderBatch` is, without a Python value for each sprite. It is
+    placed for the frame's camera already, turn included. A renderer that is
+    not a `RowBatchRenderer` is given `as_render_batch()` instead.
+
+    Attributes:
+        texture: The texture every row is drawn from.
+        rows: The `NativeTableRows` holding them.
+        run: Which of its runs this is.
+        additive: Add to what is drawn already instead of covering it.
+        material: Optional material for custom shaders.
+    """
+
+    texture: Texture
+    rows: Any
+    run: int
+    additive: bool = False
+    material: Material | None = None
+
+    def as_render_batch(self, zoom: float) -> RenderBatch:
+        """Return the same sprites as lists.
+
+        Args:
+            zoom: The zoom of the camera they were placed for.
+        """
+        destinations, regions, rotations, scales, colors = self.rows.columns(self.run)
+        cut = any(region is not None for region in regions)
+        return RenderBatch(
+            texture=self.texture,
+            destinations=destinations,
+            rotations=rotations,
+            scales=scales,
+            transforms_enabled=True,
+            colors=colors,
+            colors_enabled=True,
+            source_rects=[
+                None if region is None else Rect(*(int(side) for side in region))
+                for region in regions
+            ]
+            if cut
+            else [],
+            source_rects_enabled=cut,
+            material=self.material,
+            centered=True,
+            zoom=zoom,
+            additive=self.additive,
+        )
 
 
 class ShapeKind(IntEnum):

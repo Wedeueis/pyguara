@@ -48,6 +48,7 @@ class TestEveryProtocolIsRuntimeCheckable:
             "IWindowChrome",
             "PrimitiveArrayRenderer",
             "Renderable",
+            "RowBatchRenderer",
             "ShapeBatchRenderer",
             "ShapeRenderer",
             "TextureFactory",
@@ -109,6 +110,23 @@ class TestShapeBatchRendererIsACapability:
         from pyguara.graphics.backends.headless_renderer import HeadlessBackend
 
         assert not hasattr(HeadlessBackend, "render_shapes")
+
+
+class TestRowBatchRendererIsACapability:
+    """Only a renderer that takes rows natively has it.
+
+    The others are given lists by `RenderSystem`, so a `render_rows` that
+    unpacked the rows itself would add nothing.
+    """
+
+    def test_only_the_wgpu_renderer_satisfies_it(self) -> None:
+        from pyguara.graphics.backends.headless_renderer import HeadlessBackend
+        from pyguara.graphics.backends.pygame.pygame_renderer import PygameBackend
+        from pyguara.graphics.backends.wgpu.renderer import WgpuRenderer
+
+        assert hasattr(WgpuRenderer, "render_rows")
+        for backend in (PygameBackend, HeadlessBackend):
+            assert not hasattr(backend, "render_rows"), backend.__name__
 
 
 class TestPrimitiveArrayRendererIsACapability:
