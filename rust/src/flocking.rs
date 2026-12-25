@@ -375,6 +375,46 @@ fn seek(
     (desired_x - velocity_x, desired_y - velocity_y)
 }
 
+/// The tuning columns that cannot be negative, by their place in a row.
+const NOT_NEGATIVE: [(usize, &str); 3] =
+    [(4, "max_speed"), (7, "neighbor_radius"), (8, "separation_radius")];
+
+/// Say what is wrong with one agent's row, or nothing.
+///
+/// One agent whose position is NaN gives every flockmate a NaN force, and a
+/// mass of zero gives itself one, so a tick ends with a flock of agents that
+/// are nowhere. A disabled agent is not steered, but is still a flockmate.
+fn row_problem(row: &[f64], enabled: bool) -> Option<String> {
+    if !row[..4].iter().all(|value| value.is_finite()) {
+        return Some(format!(
+            "a position or velocity that is not finite: ({}, {}), ({}, {})",
+            row[0], row[1], row[2], row[3]
+        ));
+    }
+    if !enabled {
+        return None;
+    }
+    if !(row[6].is_finite() && row[6] > 0.0) {
+        return Some(format!("a mass of {}; it must be finite and positive", row[6]));
+    }
+    // Infinite is a force with no limit.
+    if !(row[5] >= 0.0) {
+        return Some(format!("a max_force of {}; it must be zero or more", row[5]));
+    }
+    for (column, name) in NOT_NEGATIVE {
+        if !(row[column].is_finite() && row[column] >= 0.0) {
+            return Some(format!(
+                "a {name} of {}; it must be finite and zero or more",
+                row[column]
+            ));
+        }
+    }
+    if !row[9..].iter().all(|value| value.is_finite()) {
+        return Some(format!("a weight or seek target that is not finite: {:?}", &row[9..]));
+    }
+    None
+}
+
 #[pymethods]
 impl NativeFlockingSolver {
     #[new]
@@ -403,6 +443,10 @@ impl NativeFlockingSolver {
     ///     A skipped agent's row is its input unchanged, so the caller can
     ///     write back only the agents it enabled. Built here rather than
     ///     in Python because the write-back is most of a native tick.
+    ///
+    /// Raises:
+    ///     ValueError: If an argument, or an agent's row, holds what cannot
+    ///         be steered by. No agent has moved.
     #[pyo3(signature = (dt, cell_size, groups, steering_group, agents, enabled, integrate = true))]
     #[allow(clippy::too_many_arguments)]
     fn tick(
@@ -437,10 +481,20 @@ impl NativeFlockingSolver {
                 "cell_size must be finite and positive, got {cell_size}"
             )));
         }
+        if !(dt.is_finite() && dt >= 0.0) {
+            return Err(PyValueError::new_err(format!(
+                "dt must be finite and zero or more, got {dt}"
+            )));
+        }
         if groups == 0 {
             return Err(PyValueError::new_err(
                 "groups must be at least 1; FlockingSystem clamps it",
             ));
+        }
+        for (slot, row) in agents.chunks_exact(STRIDE).enumerate() {
+            if let Some(problem) = row_problem(row, enabled[slot]) {
+                return Err(PyValueError::new_err(format!("agent {slot} has {problem}")));
+            }
         }
 
         self.snap_x.clear();

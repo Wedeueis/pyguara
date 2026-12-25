@@ -173,9 +173,12 @@ silently unused.
 **The extension is required.** Bootstrap calls
 `pyguara.native.require_extension()` before it builds anything, so a
 missing or broken extension stops the game at startup with an error that
-lists where it looked. `pyguara.native.describe()` says where it was
-loaded from, `pyguara.native.status()` returns the same as fields, and
-Studio's `project_overview` reports it.
+lists where it looked, and what each library it found there said.
+`pyguara.native.describe()` says where it was loaded from,
+`pyguara.native.status()` returns the same as fields, and Studio's
+`project_overview` reports it. The extension carries the package version it
+was built for as `__version__`; `describe()` says so when it is not the
+installed one, which means a checkout moved on without a rebuild.
 
 `PerformanceConfig.native_acceleration` and `PYGUARA_NO_NATIVE`, which
 chose between the two stores, are gone with the second store. A config

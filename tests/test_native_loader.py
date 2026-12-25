@@ -11,10 +11,13 @@ and never asks about the extension.
 
 from __future__ import annotations
 
+import importlib.metadata
 import importlib.util
 import subprocess
 import sys
+import time
 import tomllib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -127,7 +130,7 @@ class TestAMissingExtension:
 
     def test_the_report_says_so(self, missing: None) -> None:
         assert native.describe() == "native extension: not found"
-        assert native.status() == {"loaded": False, "source": None}
+        assert native.status() == {"loaded": False, "source": None, "version": None}
 
 
 class TestTheReport:
@@ -173,3 +176,75 @@ except RuntimeError as error:
 
     assert result.returncode == 0, result.stderr
     assert "REFUSED True True" in result.stdout
+
+
+class TestLookingItUp:
+    """The lookup itself, with the import and the files stood in for."""
+
+    def test_threads_that_ask_at_once_all_get_it(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """One used to be told there was no extension while another was still
+        importing it."""
+        found = object()
+
+        def slow_import(name: str) -> object:
+            time.sleep(0.05)
+            return found
+
+        native.reset_lookup()
+        monkeypatch.setattr(native.importlib, "import_module", slow_import)
+        with ThreadPoolExecutor(8) as pool:
+            answers = list(pool.map(lambda _: native.native_module(), range(8)))
+
+        assert all(answer is found for answer in answers)
+
+    @pytest.mark.parametrize(
+        ("platform", "names"),
+        [
+            ("linux", ("libpyguara_core_rs.so", "pyguara_core_rs.so")),
+            ("darwin", ("libpyguara_core_rs.dylib", "pyguara_core_rs.so")),
+            ("win32", ("pyguara_core_rs.dll", "pyguara_core_rs.pyd")),
+        ],
+    )
+    def test_cargo_s_library_is_looked_for_by_its_platform_s_name(
+        self, platform: str, names: tuple[str, str]
+    ) -> None:
+        assert native._library_names(platform) == names
+
+    @pytest.mark.parametrize("suffix", [".so", ".dylib", ".dll", ".pyd"])
+    def test_what_a_broken_library_said_is_in_the_error(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, suffix: str
+    ) -> None:
+        broken = tmp_path / f"libbroken{suffix}"
+        broken.write_bytes(b"not a library")
+        monkeypatch.setitem(sys.modules, native._MODULE_NAME, None)  # type: ignore[arg-type]
+        monkeypatch.setattr(native, "_candidate_paths", lambda: [broken])
+        native.reset_lookup()
+
+        with pytest.raises(RuntimeError, match="would not load") as raised:
+            native.require_extension("A test")
+        assert f"{broken}: ImportError" in str(raised.value)
+
+    def test_an_installed_extension_that_does_not_link_says_so(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def broken_import(name: str) -> object:
+            raise ImportError("undefined symbol: PyWhatever")
+
+        monkeypatch.setattr(native.importlib, "import_module", broken_import)
+        monkeypatch.setattr(native, "_candidate_paths", lambda: [])
+        native.reset_lookup()
+
+        with pytest.raises(RuntimeError, match="undefined symbol: PyWhatever"):
+            native.require_extension("A test")
+
+    def test_a_build_of_another_version_is_called_one(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assert native.status()["version"] == importlib.metadata.version("pyguara")
+        assert "rebuild" not in native.describe()
+
+        monkeypatch.setattr(native, "_package_version", lambda: "99.0.0")
+
+        assert "99.0.0; rebuild it" in native.describe()

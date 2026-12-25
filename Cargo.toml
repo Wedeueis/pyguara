@@ -17,6 +17,7 @@ publish = false
 description = "Native acceleration for the PyGuara game engine"
 license = "MIT"
 repository = "https://github.com/Wedeueis/pyguara"
+build = "rust/build.rs"
 
 [lib]
 name = "pyguara_core_rs"

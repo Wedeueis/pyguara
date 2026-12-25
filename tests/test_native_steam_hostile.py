@@ -40,15 +40,19 @@ SESSION_REQUEST = 1251
 SESSION_FAILED = 1252
 
 
-@pytest.fixture(scope="module")
-def library(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """The stand-in, built once."""
-    path = tmp_path_factory.mktemp("steam") / "libsteam_api.so"
+def _build(folder: Path, *flags: str) -> Path:
+    path = folder / "libsteam_api.so"
     subprocess.run(  # noqa: S603 - the system compiler on our own source
-        ["cc", "-shared", "-fPIC", "-O1", "-o", str(path), str(SOURCE)],  # noqa: S607
+        ["cc", "-shared", "-fPIC", "-O1", *flags, "-o", str(path), str(SOURCE)],  # noqa: S607
         check=True,
     )
     return path
+
+
+@pytest.fixture(scope="module")
+def library(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The stand-in, built once."""
+    return _build(tmp_path_factory.mktemp("steam"))
 
 
 @pytest.fixture
@@ -204,3 +208,55 @@ def test_a_game_language_steam_does_not_give_is_none(
         assert opened.game_language is None
     finally:
         opened.shutdown()
+
+
+@pytest.mark.parametrize("size", [512 * 1024 + 1, 2**31 - 1, -1])
+def test_a_message_that_claims_an_impossible_size_is_dropped_and_released(
+    steam: Any, fake: Any, size: int
+) -> None:
+    """Steam lets no message past 512 KiB. A larger claim used to be read
+    in full, from wherever the one byte that is there ends."""
+    fake.fake_messages(2, 0)
+    fake.fake_message_size(size)
+
+    assert steam.receive() == []
+    assert fake.fake_released() == 2
+
+
+def test_an_empty_message_is_a_message(steam: Any, fake: Any) -> None:
+    fake.fake_messages(1, 0)
+    fake.fake_message_size(0)
+
+    assert steam.receive() == [(1000, b"")]
+
+
+def test_a_start_error_without_an_end_is_read_no_further_than_its_buffer(
+    library: Path, fake: Any
+) -> None:
+    fake.fake_refuse_start()
+    extension: Any = native.require_extension("tests")
+
+    with pytest.raises(RuntimeError, match="failed to start") as raised:
+        extension.NativeSteam(str(library))
+    assert str(raised.value).endswith(": " + "x" * 1024)
+
+
+def test_a_steam_api_without_isteamapps_only_lacks_the_language(
+    tmp_path: Path,
+) -> None:
+    extension: Any = native.require_extension("tests")
+    opened = extension.NativeSteam(str(_build(tmp_path, "-DFAKE_WITHOUT_APPS")))
+    try:
+        assert opened.persona_name == "Fake Player"
+        assert opened.game_language is None
+    finally:
+        opened.shutdown()
+
+
+def test_shutting_down_leaves_the_library_loaded(tmp_path: Path) -> None:
+    """Steam's own threads may still be running its code."""
+    path = _build(tmp_path)
+    extension: Any = native.require_extension("tests")
+    extension.NativeSteam(str(path)).shutdown()
+
+    assert str(path) in Path("/proc/self/maps").read_text(encoding="utf-8")
