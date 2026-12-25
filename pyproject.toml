@@ -402,6 +402,9 @@ python_version = "3.12"
 # which is a different and wider gate than the one the project holds.
 files = ["pyguara"]
 exclude = ["tests"]
+# Passing a protocol where a `type[T]` is wanted: `container.get(IRenderer)`,
+# which is what the container is for, and which registers no protocol itself.
+disable_error_code = ["type-abstract"]
 warn_return_any = true
 warn_unused_configs = true
 warn_redundant_casts = true

@@ -2,7 +2,7 @@
 
 Lives in the kit because it reads `PlatformerController`, and core
 never imports a kit. Compose it with
-`pyguara.physics.debug_draw.ColliderDebugRenderer` when debugging a
+`pyguara.graphics.collider_debug.ColliderDebugRenderer` when debugging a
 platformer.
 
 Example:
@@ -25,7 +25,7 @@ from pyguara.kits.platformer_movement.controller import PlatformerController
 from pyguara.physics.bounds import character_bounds
 from pyguara.physics.components import Collider
 
-# Kept in step with `physics/debug_draw.py`'s palette rather than imported
+# Kept in step with `graphics/collider_debug.py`'s palette rather than imported
 # from it: these three are what this drawer needs, and importing the core
 # module for its constants would tie a kit's look to a core module's
 # private-ish colour table.

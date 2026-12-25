@@ -677,7 +677,7 @@ class AudioManager:
         # Try to load via resource manager
         if self._resource_manager:
             try:
-                clip = self._resource_manager.load(path, AudioClip)  # type: ignore[type-abstract]
+                clip = self._resource_manager.load(path, AudioClip)
                 self._loaded_clips[path] = clip
                 return clip
             except Exception as e:

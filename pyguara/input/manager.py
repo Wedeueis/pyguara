@@ -29,7 +29,8 @@ from pyguara.input.events import (
 from pyguara.input.gamepad import GamepadManager, past_deadzone
 from pyguara.input.gestures import ActionTracker, Fired, Gesture
 from pyguara.input.keys import ESCAPE
-from pyguara.input.protocols import IInputBackend
+from pyguara.input.protocols import IInputBackend, InputRecorder
+from pyguara.input.recorded import InputEventType, RecordedInputEvent
 from pyguara.input.types import (
     ActionType,
     BindingConflict,
@@ -43,8 +44,6 @@ from pyguara.input.types import (
     RebindResult,
 )
 from pyguara.log import get_logger
-from pyguara.replay.recorder import ReplayRecorder
-from pyguara.replay.types import InputEventType, RecordedInputEvent
 
 logger = get_logger(__name__)
 
@@ -113,7 +112,7 @@ class InputManager:
 
         self._context = InputContext.GAMEPLAY
         self._registered_actions: dict[str, InputAction] = {}
-        self._recorder: ReplayRecorder | None = None
+        self._recorder: InputRecorder | None = None
 
         # Input time, in seconds, moved by advance(); what buffering, holds
         # and gestures measure against.
@@ -478,7 +477,7 @@ class InputManager:
         self._end_capture(capture, None, None, None, None)
         return True
 
-    def attach_recorder(self, recorder: ReplayRecorder) -> None:
+    def attach_recorder(self, recorder: InputRecorder) -> None:
         """Start feeding every processed input event to `recorder`.
 
         Args:

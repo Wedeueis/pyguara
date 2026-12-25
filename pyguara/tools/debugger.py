@@ -3,10 +3,10 @@
 from pyguara.common.components import Transform
 from pyguara.common.types import Color
 from pyguara.di.container import DIContainer
+from pyguara.graphics.collider_debug import colliders_of, draw_outline
 from pyguara.graphics.protocols import UIRenderer
 from pyguara.physics.bounds import collider_outline
 from pyguara.physics.components import Collider
-from pyguara.physics.debug_draw import colliders_of, draw_outline
 from pyguara.physics.types import ShapeType
 from pyguara.tools.base import Tool
 

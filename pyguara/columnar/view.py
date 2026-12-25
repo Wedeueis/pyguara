@@ -14,13 +14,13 @@ from numpy.typing import NDArray
 from pyguara.columnar.table import PREVIOUS, Table
 from pyguara.common.types import Color, Vector2
 from pyguara.ecs.component import BaseComponent
-from pyguara.graphics.atlas import Atlas, AtlasRegion
 from pyguara.graphics.components.camera import Camera2D
 from pyguara.graphics.materials.material import Material
 from pyguara.graphics.pipeline.render_system import RenderSystem
 from pyguara.graphics.pipeline.viewport import Viewport
 from pyguara.graphics.types import RowBatch
 from pyguara.native import require_extension
+from pyguara.resources.atlas import Atlas, AtlasRegion
 from pyguara.resources.types import Texture
 
 Frame = Texture | tuple[Texture, AtlasRegion]

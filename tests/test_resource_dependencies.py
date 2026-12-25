@@ -14,7 +14,7 @@ import pytest
 
 from pyguara import assets
 from pyguara.dev.asset_reload import AssetReloadWatcher
-from pyguara.graphics.atlas import Atlas
+from pyguara.resources.atlas import Atlas
 from pyguara.resources.exceptions import ResourceLoadError
 from pyguara.resources.manager import ResourceManager
 from pyguara.resources.types import Resource, Texture

@@ -131,3 +131,68 @@ class IInputBackend(Protocol):
             A joystick handle implementing IJoystick.
         """
         ...
+
+
+class InputRecorder(Protocol):
+    """Something that keeps each input event `InputManager` processes."""
+
+    @property
+    def is_recording(self) -> bool:
+        """Whether it is keeping them now."""
+        ...
+
+    def record_key_down(self, code: int, modifiers: list[int] | None = None) -> None:
+        """Keep a key press."""
+        ...
+
+    def record_key_up(self, code: int, modifiers: list[int] | None = None) -> None:
+        """Keep a key release."""
+        ...
+
+    def record_mouse_down(
+        self,
+        button: int,
+        position: tuple[float, float],
+        modifiers: list[int] | None = None,
+    ) -> None:
+        """Keep a mouse button press."""
+        ...
+
+    def record_mouse_up(
+        self,
+        button: int,
+        position: tuple[float, float],
+        modifiers: list[int] | None = None,
+    ) -> None:
+        """Keep a mouse button release."""
+        ...
+
+    def record_mouse_move(
+        self, position: tuple[float, float], delta: tuple[float, float] = (0.0, 0.0)
+    ) -> None:
+        """Keep a movement of the pointer."""
+        ...
+
+    def record_mouse_wheel(self, x: float, y: float) -> None:
+        """Keep a turn of the wheel."""
+        ...
+
+    def record_text(self, text: str) -> None:
+        """Keep typed text."""
+        ...
+
+    def record_gamepad_disconnected(self, controller_id: int) -> None:
+        """Keep the unplugging of a gamepad."""
+        ...
+
+    def record_gamepad_button(
+        self, button: int, pressed: bool, controller_id: int | None = None
+    ) -> None:
+        """Keep a gamepad button's press or release."""
+        ...
+
+    def record_gamepad_axis(
+        self, axis: int, value: float, controller_id: int | None = None
+    ) -> None:
+        """Keep a gamepad axis's new value."""
+        ...

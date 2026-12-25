@@ -183,7 +183,7 @@ container.get(ComponentRegistry).register(PlatformerController)
   8-directional motion and actor-vs-actor soft separation
 - `pyguara/physics/tilemap.py` — collider merging, and why interior faces
   mattered even before the mover
-- `pyguara/physics/debug_draw.py` — collider outlines (F1 in
+- `pyguara/graphics/collider_debug.py` — collider outlines (F1 in
   `guara_falcao`); the platformer's probe overlay is
   `kits/platformer_movement/debug_draw.py`, composed alongside it
 - `tests/integration/test_character_mover.py` — the no-penetration property,

@@ -250,6 +250,39 @@ class TestEveryOperationWorks:
         assert "no GPU here" in completed.stderr
 
 
+class TestMcpCommand:
+    """`pyguara studio mcp`, started and spoken to as an agent would."""
+
+    def test_it_edits_runs_and_reports_the_scene(self, project: Path) -> None:
+        pytest.importorskip("mcp")
+        import asyncio
+
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+
+        command = ["-m", "pyguara.cli", "studio", "mcp", "--project", str(project)]
+        calls: list[tuple[str, dict]] = [
+            ("create_entity", {"entity_id": "hero"}),
+            ("run_frames", {"frames": 2}),
+            ("config", {"operation": "get", "section": "physics"}),
+            ("scene", {"operation": "save", "name": "yard"}),
+            ("scene_summary", {}),
+        ]
+
+        async def talk() -> list:
+            server = StdioServerParameters(command=sys.executable, args=command)
+            async with (
+                stdio_client(server) as (read, write),
+                ClientSession(read, write) as client,
+            ):
+                await client.initialize()
+                return [await client.call_tool(*call) for call in calls]
+
+        results = asyncio.run(asyncio.wait_for(talk(), timeout=120))
+        assert [result.is_error for result in results] == [False] * len(calls), results
+        assert results[-1].structured_content["result"]["entity_count"] == 1
+
+
 class TestInstructionsCommand:
     """Writing and checking the instruction files."""
 

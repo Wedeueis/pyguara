@@ -61,8 +61,7 @@ class _Art:
         for tileset in tilemap.tilesets:
             paths.update(path for path, _ in tileset.tile_images.values())
         self.textures: dict[str, Texture] = {
-            path: resources.load(path, Texture)  # type: ignore[type-abstract]
-            for path in sorted(paths)
+            path: resources.load(path, Texture) for path in sorted(paths)
         }
         self.smooth = any(getattr(t, "smooth", False) for t in self.textures.values())
         self._sheets: dict[str, Pixels] = {}
@@ -97,7 +96,7 @@ class _Art:
         """Whether no image has been reloaded since these were read."""
         if self.revision != resources.revision:
             for path, texture in self.textures.items():
-                if resources.load(path, Texture) is not texture:  # type: ignore[type-abstract]
+                if resources.load(path, Texture) is not texture:
                     return False
             self.revision = resources.revision
         return True

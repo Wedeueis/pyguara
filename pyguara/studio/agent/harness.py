@@ -214,10 +214,8 @@ class StudioHarness:
     def _compose(self) -> RgbaImage | None:
         """Return the composed frame, UI included, or None.
 
-        The wgpu window renders into the device's own target, so the frame
-        is read back from the GPU. The pygame backend draws onto its display
-        surface, which is read instead -- the only branch that touches
-        pygame, and only because that backend is pygame.
+        From the window, where its backend can read back what it shows.
+        Otherwise from the buffer the last pass reads.
 
         Returns:
             The frame, or None.
@@ -232,9 +230,7 @@ class StudioHarness:
         if read_pixels is not None:
             return RgbaImage(*read_pixels())
         framebuffer = self._framebuffer(self._final_source())
-        if framebuffer is not None:
-            return _read_buffer(framebuffer)
-        return _display_surface()
+        return None if framebuffer is None else _read_buffer(framebuffer)
 
     def _world_image(self) -> RgbaImage | None:
         """Return the world buffer alone, before any UI, or None.
@@ -397,40 +393,16 @@ class RgbaImage:
         return red, green, blue, alpha
 
     def save(self, path: Path) -> None:
-        """Write the frame as a PNG.
-
-        Through the native extension where it is built, so a wgpu game's
-        capture loads no pygame; through pygame where it is not.
-        """
+        """Write the frame as a PNG."""
         from pyguara import native
 
-        try:
-            extension = native.require_extension("PNG capture")
-        except RuntimeError:
-            extension = None
-        if extension is not None:
-            extension.encode_png(str(path), self.pixels, self.width, self.height)
-            return
-        import pygame
-
-        image = pygame.image.frombuffer(self.pixels, self.get_size(), "RGBA")
-        pygame.image.save(image, str(path))
+        extension = native.require_extension("PNG capture")
+        extension.encode_png(str(path), self.pixels, self.width, self.height)
 
 
 def _read_buffer(framebuffer: Any) -> RgbaImage:
     """Read a render-graph buffer, which is top row first on wgpu."""
     return RgbaImage(framebuffer.read_rgba(), framebuffer.width, framebuffer.height)
-
-
-def _display_surface() -> RgbaImage | None:
-    """Read the pygame backend's display surface, or None if it has none."""
-    import pygame
-
-    surface = pygame.display.get_surface()
-    if surface is None:
-        return None
-    width, height = surface.get_size()
-    return RgbaImage(pygame.image.tobytes(surface, "RGBA"), width, height)
 
 
 def open_headless(

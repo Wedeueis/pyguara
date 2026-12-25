@@ -52,8 +52,8 @@ built before they were registered, read through `get`.
 
 Three things, and they are why it is not simply removed:
 
-1. **Backend selection.** `bootstrap.py` chooses pygame or wgpu, native
-   or pygame audio, and registers the choice under `IRenderer`,
+1. **Backend selection.** Bootstrap chooses pygame or wgpu
+   (`backends.py`), native or pygame audio, and registers the choice under `IRenderer`,
    `IAudioSystem` and `IInputBackend`. That lookup is what lets game code
    obey "never import the rendering backend".
 2. **Attachment.** `attach_studio(app.container)`, the agent harness and

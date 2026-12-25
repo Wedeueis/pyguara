@@ -17,11 +17,11 @@ from pyguara.columnar.view import _batches
 from pyguara.common.components import Transform
 from pyguara.common.types import Color, Rect, Vector2
 from pyguara.ecs.component import BaseComponent
-from pyguara.graphics.atlas import Atlas, AtlasRegion
 from pyguara.graphics.components.sprite import Sprite
 from pyguara.graphics.types import RowBatch
 from pyguara.persistence.manager import PersistenceManager
 from pyguara.persistence.storage import FileStorageBackend
+from pyguara.resources.atlas import Atlas, AtlasRegion
 from pyguara.scene.base import Scene
 from pyguara.scene.manager import SceneManager
 from pyguara.scene.serializer import SceneSerializer

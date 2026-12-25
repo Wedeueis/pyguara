@@ -174,11 +174,11 @@ def test_the_event_queue_is_drained_once_per_frame(app_container: DIContainer) -
 
     app = Application(app_container)
     fixed_dt = 1.0 / 60.0
-    app._accumulator = 0.25  # a full max_frame_time of backlog
+    app._timestep.accumulator = 0.25  # a full max_frame_time of backlog
 
-    while app._accumulator >= fixed_dt:
+    while app._timestep.accumulator >= fixed_dt:
         app._fixed_update(fixed_dt)
-        app._accumulator -= fixed_dt
+        app._timestep.accumulator -= fixed_dt
 
     assert budgets == [], "fixed_update must not drain the queue"
 

@@ -8,16 +8,17 @@ regardless of frame rate variations.
 
 from __future__ import annotations
 
-import dataclasses
-import math
 import sys
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Protocol, cast, runtime_checkable
+from typing import TYPE_CHECKING, cast
 
-from pyguara import native
 from pyguara.application.clock import Clock
 from pyguara.application.frame_profile import FrameProfiler, draw_frame_profile
 from pyguara.application.memory import settle_memory
+from pyguara.application.protocols import EditorInputSink, StepHook
+from pyguara.application.replay_session import ReplaySession
+from pyguara.application.screen import in_game_pixels, render_target
+from pyguara.application.timestep import FixedTimestep
 from pyguara.audio.audio_system import IAudioSystem, apply_audio_settings
 from pyguara.common.types import Rect
 from pyguara.config.events import OnConfigurationChanged
@@ -27,25 +28,16 @@ from pyguara.dev.code_reload import SystemCodeReloader
 from pyguara.di.container import DIContainer
 from pyguara.di.exceptions import ServiceNotFoundException
 from pyguara.events.dispatcher import EventDispatcher
-from pyguara.events.input import KeyDownEvent, MouseButtonEvent, MouseMotionEvent
+from pyguara.events.input import KeyDownEvent
 from pyguara.events.lifecycle import ApplicationStartEvent, QuitEvent
 from pyguara.events.resources import ResourceReloaded
 from pyguara.events.window import WindowFocusEvent, WindowResizeEvent
-from pyguara.graphics.pipeline.viewport import Viewport
 from pyguara.graphics.protocols import IRenderer, ScaledUIRenderer, UIRenderer
 from pyguara.graphics.window import Window
 from pyguara.input.manager import InputManager
 from pyguara.log.manager import LogManager
-from pyguara.random.service import RandomService
-from pyguara.replay.controls import (
-    SEEK_FRAMES_PER_STEP,
-    ReplayControls,
-    draw_replay_controls,
-)
-from pyguara.replay.player import ReplayPlayer
-from pyguara.replay.recorder import ReplayRecorder
-from pyguara.replay.serializer import ReplaySerializer
-from pyguara.replay.types import InputFrame, ReplayData, ReplayStart
+from pyguara.replay.controls import ReplayControls, draw_replay_controls
+from pyguara.replay.types import ReplayData
 from pyguara.resources.async_load import DEFAULT_PUMP_BUDGET_MS
 from pyguara.resources.manager import ResourceManager
 from pyguara.scene.base import Scene
@@ -58,55 +50,6 @@ if TYPE_CHECKING:
 
 # Event queue processing budget (milliseconds per frame)
 DEFAULT_EVENT_QUEUE_TIME_BUDGET_MS = 5.0
-
-
-@runtime_checkable
-class EditorInputSink(Protocol):
-    """Something that may consume an input event before the game sees it.
-
-    Declared here, structurally, rather than importing `EditorLayer`:
-    `pyguara/studio`'s editor layer is an optional dev surface that needs
-    Dear ImGui, and the core runtime must import cleanly without it. `Protocol` over `ABC`
-    for the usual reason in this codebase -- the editor does not have to
-    know this type exists to satisfy it.
-    """
-
-    def process_event(self, event: object) -> bool:
-        """Take one engine event and report whether it was consumed.
-
-        Args:
-            event: An engine event from `Window.poll_events()`.
-
-        Returns:
-            True when the implementation is using that input this frame, so
-            the caller must not also route it to the game.
-        """
-        ...
-
-
-class StepHook(Protocol):
-    """Something that needs a place in the frame, around the fixed updates.
-
-    For a subsystem that has to run outside any scene. Networking is the reason this
-    exists: received state must be applied before the simulation runs, and new state
-    sent after it, and neither belongs to whichever scene happens to be active.
-    """
-
-    def before_fixed_updates(self, frame_time: float) -> None:
-        """Run after input and queued events, before this frame's fixed updates.
-
-        Args:
-            frame_time: This frame's simulated seconds, after clamping and scaling.
-        """
-        ...
-
-    def after_fixed_updates(self, frame_time: float) -> None:
-        """Run after this frame's fixed updates, before `_update()` and rendering.
-
-        Args:
-            frame_time: This frame's simulated seconds, after clamping and scaling.
-        """
-        ...
 
 
 class Application:
@@ -135,7 +78,7 @@ class Application:
         self._has_shut_down = False
         self._step_hooks: list[StepHook] = []
         self._frame_profiler: FrameProfiler | None = None
-        self._fixed_tick = 0
+        self._timestep = FixedTimestep()
         self._event_queue_time_budget_ms = event_queue_time_budget_ms
 
         # Resolve Core Dependencies
@@ -155,16 +98,20 @@ class Application:
         )
         # What the game renders at, which a letterbox makes smaller than the
         # window: a transition or a menu laid out for the window would not fit.
-        render, _ = self._render_target(self._window.width, self._window.height)
+        render, _ = render_target(
+            self._config_manager.config.display,
+            self._window.width,
+            self._window.height,
+        )
         self._scene_manager.set_screen_size(*render)
         self._ui_manager = container.get(UIManager)
         self._ui_manager.set_screen_size(*render)
         self._coroutine_manager = container.get(CoroutineManager)
-        self._audio_system = container.get(IAudioSystem)  # type: ignore[type-abstract]
+        self._audio_system = container.get(IAudioSystem)
 
         # Retrieve Renderer
-        self._world_renderer = container.get(IRenderer)  # type: ignore[type-abstract]
-        self._ui_renderer = container.get(UIRenderer)  # type: ignore[type-abstract]
+        self._world_renderer = container.get(IRenderer)
+        self._ui_renderer = container.get(UIRenderer)
 
         # Optional render graph for multi-pass rendering (wgpu only).
         # Pygame backends register a `PygameRenderGraph` stub under this same
@@ -187,7 +134,7 @@ class Application:
 
         self._scene_manager.set_container(container)
 
-        self._clock: Clock = container.get(Clock)  # type: ignore[type-abstract]
+        self._clock: Clock = container.get(Clock)
 
         # Pumped each frame so queued asset loads finish a slice at a time
         # instead of stalling the frame they were requested on. Free when
@@ -196,16 +143,10 @@ class Application:
         self._resource_manager: ResourceManager = container.get(ResourceManager)
         self._resource_pump_budget_ms = DEFAULT_PUMP_BUDGET_MS
 
-        # Fixed timestep accumulator
-        self._accumulator = 0.0
-        # All three are set for real in begin(), from config. `_fixed_dt`
-        # being 0.0 until then is also what makes `step()` before `begin()`
-        # a no-op rather than an infinite accumulator loop.
-        self._fixed_dt = 0.0
+        # Set for real in begin(), from config, as the timestep is: `step()`
+        # before `begin()` is a no-op.
         self._target_fps = 0
         self._max_frame_time = 0.0
-        self._max_steps_per_frame = 0
-        self._dropped_fixed_steps = 0
 
         # Which scenes memory was last settled for, and whether to settle it
         # at all; see `_settle_memory_if_scenes_changed()`.
@@ -218,19 +159,9 @@ class Application:
         self.time_scale: float = 1.0
         self.paused: bool = False
 
-        # Replay recording/playback (mutually exclusive; see start_recording()/
-        # load_replay()). Idle by default: near-zero overhead when neither is active.
-        self._replay_serializer = ReplaySerializer()
-        self._replay_recorder: ReplayRecorder | None = None
-        self._replay_player: ReplayPlayer | None = None
-        self._replay_controls: ReplayControls | None = None
-        self._replay_restart: Callable[[], None] | None = None
-        self._replay_start_accumulator = 0.0
-        self._replay_start: ReplayStart | None = None
-        self._replay_checksum: Callable[[], str] | None = None
-        self._replay_checksum_interval = 60
-        self._replay_frame_id = 0
-        self._replay_clock = 0.0
+        self._replay = ReplaySession(
+            container, self._input_manager, self._timestep, self.logger
+        )
 
         # Asset hot-reload (dev only). Idle unless enable_asset_hot_reload()
         # is called; SandboxApplication calls it automatically.
@@ -326,7 +257,7 @@ class Application:
     @property
     def fixed_tick(self) -> int:
         """How many fixed updates have run. Network messages are stamped with it."""
-        return self._fixed_tick
+        return self._timestep.tick
 
     @property
     def dropped_fixed_steps(self) -> int:
@@ -335,7 +266,7 @@ class Application:
         See `physics.max_steps_per_frame`. A number that grows means the
         game is running slower than real time.
         """
-        return self._dropped_fixed_steps
+        return self._timestep.dropped
 
     def add_step_hook(self, hook: StepHook) -> None:
         """Run `hook` around the fixed updates of every later frame.
@@ -445,7 +376,7 @@ class Application:
 
         Split out of `run()` so a frame can be driven from outside it --
         `step()` is unusable before this has run, because `_fixed_dt` is
-        still `0.0` and no scene is active. A headless harness, a test, or
+        still 0 and no scene is active. A headless harness, a test, or
         PyGuara Studio's play-in-editor calls `begin()` then `step()`
         rather than monkeypatching `_render` and flipping `_is_running`,
         which is what every such caller in this repository had to do.
@@ -472,9 +403,9 @@ class Application:
         self._target_fps = self._config_manager.config.display.fps_target
         if self._config_manager.config.debug.enable_profiler:
             self.enable_frame_profiler()
-        self._fixed_dt = physics_config.fixed_dt  # also lets _render() get alpha
+        self._timestep.dt = physics_config.fixed_dt
         self._max_frame_time = physics_config.max_frame_time
-        self._max_steps_per_frame = physics_config.max_steps_per_frame
+        self._timestep.max_steps = physics_config.max_steps_per_frame
         self._freeze_on_scene_change = (
             self._config_manager.config.performance.freeze_on_scene_change
         )
@@ -482,7 +413,7 @@ class Application:
         self.logger.debug(
             f"Game loop: target_fps={self._target_fps}, "
             f"physics_hz={physics_config.fixed_timestep_hz}, "
-            f"fixed_dt={self._fixed_dt}"
+            f"fixed_dt={self._timestep.dt}"
         )
 
         self._event_dispatcher.dispatch(ApplicationStartEvent(source=self))
@@ -526,15 +457,15 @@ class Application:
         if frame_time > self._max_frame_time:
             frame_time = self._max_frame_time
 
-        first_tick = self._fixed_tick
+        first_tick = self._timestep.tick
         # While a replay drives the game, it steps by the recorded deltas
         # instead, as many frames as its controls say are due.
-        if self._replay_player is not None and self._replay_controls is not None:
+        if self._replay.is_playing:
             self._step_replay(frame_time, profiler)
         else:
             # 2. Input (once per frame, before physics). The recorder's frame
             # is open for all of it, the gamepads included.
-            self._begin_replay_frame(frame_time)
+            self._replay.begin_frame(frame_time)
             self._input_manager.advance(frame_time)
             # Gamepad state must be fresh before poll_events() drains this
             # frame's SDL events, since that pump is what keeps pygame's
@@ -543,12 +474,12 @@ class Application:
             self._process_input(frame_time)
             # After the input, which may have paused the game.
             simulated_time = frame_time * self._effective_time_scale()
-            recorded = self._end_replay_frame(frame_time, simulated_time)
+            recorded = self._replay.end_frame(frame_time, simulated_time)
             if profiler is not None:
                 profiler.mark("input")
             self._simulate(frame_time, simulated_time, profiler)
             if recorded:
-                self._record_checksum()
+                self._replay.record_checksum()
 
         # 6. Render at display framerate, interpolating between the
         # last two fixed steps. Not when game code closed the window during
@@ -558,7 +489,7 @@ class Application:
         self._render()
         if profiler is not None:
             profiler.mark("render")
-            profiler.end_frame(self._fixed_tick - first_tick)
+            profiler.end_frame(self._timestep.tick - first_tick)
 
         # 7. After the first whole frame of new scenes, keep what they loaded
         # out of the garbage collector's way.
@@ -586,11 +517,10 @@ class Application:
         # frame could spend 15x the budget at exactly the moment the
         # spiral is starting. No budget for a run that is or will be a
         # replay: how many events fit in it differs every time.
-        reproducing = (
-            self._replay_recorder is not None or self._replay_player is not None
-        )
         self._event_dispatcher.process_queue(
-            max_time_ms=None if reproducing else self._event_queue_time_budget_ms
+            max_time_ms=(
+                None if self._replay.is_active else self._event_queue_time_budget_ms
+            )
         )
 
         # 4. Accumulate time and run fixed updates. Delayed events run on
@@ -600,7 +530,7 @@ class Application:
         if profiler is not None:
             profiler.mark("events")
 
-        self._accumulator += simulated_time
+        self._timestep.accumulator += simulated_time
         for hook in self._step_hooks:
             hook.before_fixed_updates(simulated_time)
 
@@ -608,22 +538,7 @@ class Application:
             # Paused: what is pressed meanwhile is no news once play resumes.
             self._input_manager.end_fixed_step()
 
-        steps = 0
-        while self._accumulator >= self._fixed_dt:
-            if steps == self._max_steps_per_frame:
-                # Ticks that cost more than they simulate would owe the next
-                # frame even more. The game slows down instead of stopping.
-                owed = int(self._accumulator / self._fixed_dt)
-                self._dropped_fixed_steps += owed
-                self._accumulator = max(0.0, self._accumulator - owed * self._fixed_dt)
-                break
-            # Fixed-rate update (physics, game logic)
-            self._input_manager.begin_fixed_step()
-            self._fixed_update(self._fixed_dt)
-            self._input_manager.end_fixed_step()
-            self._accumulator -= self._fixed_dt
-            self._fixed_tick += 1
-            steps += 1
+        self._timestep.run(self._fixed_step)
 
         for hook in self._step_hooks:
             hook.after_fixed_updates(simulated_time)
@@ -635,100 +550,38 @@ class Application:
         if profiler is not None:
             profiler.mark("update")
 
+    def _fixed_step(self, fixed_dt: float) -> None:
+        """Run one fixed update, with the input that belongs to it.
+
+        Args:
+            fixed_dt: Seconds the update simulates.
+        """
+        self._input_manager.begin_fixed_step()
+        self._fixed_update(fixed_dt)
+        self._input_manager.end_fixed_step()
+
     def _step_replay(self, frame_time: float, profiler: FrameProfiler | None) -> None:
         """Run the recorded frames due this displayed frame.
 
-        None while paused, one per frame at normal speed, several when fast
-        or seeking. Each runs exactly as it was recorded: its own input and
-        its own game time, then events, fixed updates and update. `time_scale`
-        and `paused` are ignored, since the recorded game time has them in it.
-        Gamepads are not read: what is held now is not part of the replay.
+        Each runs exactly as it was recorded: its own input and its own game
+        time, then events, fixed updates and update. `time_scale` and `paused`
+        are ignored, since the recorded game time has them in it. Gamepads are
+        not read: what is held now is not part of the replay.
 
         Args:
             frame_time: The displayed frame's real duration.
             profiler: The frame profiler, charged for each phase, if any.
         """
-        player = self._replay_player
-        controls = self._replay_controls
-        assert player is not None and controls is not None
-
         self._process_input(frame_time)
         if profiler is not None:
             profiler.mark("input")
-
-        target = controls.take_seek()
-        if target is None:
-            due = controls.frames_due()
-        else:
-            if target < player.current_frame:
-                self._rewind_replay()
-            due = min(target - player.current_frame, SEEK_FRAMES_PER_STEP)
-            if player.current_frame + due >= target:
-                controls.seek_done()
-
-        for _ in range(due):
-            index = player.current_frame
-            frame = player.advance_frame()
-            if frame is None:
-                break
-            if self._replay_start is not None:
-                self._rng().restore_state(self._replay_start.random_state)
-                self._accumulator = self._replay_start.accumulator
-                self._input_manager.restore_time(self._replay_start.input_time)
-                self._replay_start = None
-            self._input_manager.advance(frame.delta_time)
-            for recorded_event in frame.events:
-                self._input_manager.process_replayed_event(recorded_event)
+        for frame in self._replay.frames_due():
+            simulated = frame.simulated_time
             self._simulate(
                 frame.delta_time,
-                frame.delta_time
-                if frame.simulated_time is None
-                else frame.simulated_time,
+                frame.delta_time if simulated is None else simulated,
                 profiler,
             )
-            self._compare_checksum(index, frame, controls)
-
-        if player.is_finished() and not controls.visible:
-            # Nobody is watching the controls, so the game takes over again,
-            # as it always has at the end of a replay.
-            self._replay_player = None
-            self._replay_controls = None
-            self._input_manager.end_replay()
-
-    def _compare_checksum(
-        self, index: int, frame: InputFrame, controls: ReplayControls
-    ) -> None:
-        """Say once if a replayed frame did not come out as it was recorded."""
-        if (
-            frame.checksum is None
-            or self._replay_checksum is None
-            or controls.diverged_at is not None
-        ):
-            return
-        if self._replay_checksum() != frame.checksum:
-            controls.note_divergence(index)
-            self.logger.error(
-                f"The replay no longer matches its recording at frame {index}; "
-                f"what it shows from here on is not what happened."
-            )
-
-    def _rewind_replay(self) -> None:
-        """Put the world back where the recording began, to replay from there."""
-        player = self._replay_player
-        assert player is not None and self._replay_restart is not None
-        self._rng().reseed(player.seed)
-        # Anything scheduled during the frames being undone must not arrive
-        # in the replayed run, which schedules its own again.
-        self._event_dispatcher.cancel_delayed()
-        self._accumulator = self._replay_start_accumulator
-        # Lets go of what is held while the world that heard the presses
-        # is still there.
-        self._input_manager.begin_replay()
-        self._replay_restart()
-        player.start_playback()
-        self._replay_start = player.start
-        if self._replay_controls is not None:
-            self._replay_controls.forget_divergence()
 
     def _window_closed_during_frame(self) -> bool:
         """Whether the window, open when this frame began, has been closed.
@@ -790,58 +643,11 @@ class Application:
             RuntimeError: If a replay is currently being played back.
             ValueError: If `checksum_interval` is not at least 1.
         """
-        if checksum_interval < 1:
-            raise ValueError(
-                f"checksum_interval must be at least 1, got {checksum_interval}"
-            )
-        if self._replay_player is not None:
-            raise RuntimeError("Cannot record while a replay is playing back")
-
-        # The seed has to be the engine's, not a fresh one. `ReplayRecorder`
-        # mints from the global `random` module when given None, which
-        # stamped a number into the metadata that bore no relation to
-        # anything the game drew from -- so a replay could not reproduce
-        # even for a game that dutifully seeded itself from
-        # `player.seed`. An explicit seed re-roots the service instead, so
-        # the two cannot disagree in the other direction either.
-        if seed is None:
-            seed = self._rng().root_seed
-        else:
-            self._rng().reseed(seed)
-
         current_scene = self._scene_manager.current_scene
         scene_name = current_scene.name if current_scene is not None else ""
-
-        self._replay_recorder = ReplayRecorder()
-        seed_used = self._replay_recorder.start_recording(
-            seed=seed, scene_name=scene_name, description=description
+        return self._replay.start_recording(
+            seed, scene_name, description, checksum, checksum_interval
         )
-        self._input_manager.attach_recorder(self._replay_recorder)
-        self._replay_frame_id = 0
-        self._replay_clock = 0.0
-        self._replay_checksum = checksum
-        self._replay_checksum_interval = checksum_interval
-        return seed_used
-
-    def _rng(self) -> RandomService:
-        """Resolve the container's RNG service, on demand.
-
-        Not resolved in `__init__` on purpose. Replay is the only thing here
-        that needs it, and requiring it at construction would make every
-        hand-wired container -- `examples/boot_process` is one, deliberately --
-        register a service it never uses. Resolved here, a container without
-        it still builds an `Application`, and only recording or playback
-        fails, loudly, which is the one place it matters.
-
-        Returns:
-            The container's `RandomService`.
-
-        Raises:
-            ServiceNotFoundException: If the container has none. Better than
-                quietly substituting a different RNG, which would leave a
-                replay not reproducing for no visible reason.
-        """
-        return self._container.get(RandomService)
 
     def stop_recording(self) -> ReplayData | None:
         """Stop recording and return the captured replay data.
@@ -849,13 +655,7 @@ class Application:
         Returns:
             The recorded replay data, or None if nothing was recording.
         """
-        if self._replay_recorder is None:
-            return None
-
-        data = self._replay_recorder.stop_recording()
-        self._input_manager.detach_recorder()
-        self._replay_recorder = None
-        return data
+        return self._replay.stop_recording()
 
     def save_recording(
         self, data: ReplayData, path: str, compress: bool = True
@@ -870,7 +670,7 @@ class Application:
         Returns:
             True if the save succeeded.
         """
-        return self._replay_serializer.save(data, path, compress=compress)
+        return self._replay.save(data, path, compress)
 
     def load_replay(
         self,
@@ -909,50 +709,7 @@ class Application:
                 recorded under a different native store and
                 `allow_store_mismatch` is False.
         """
-        if self._replay_recorder is not None:
-            raise RuntimeError("Cannot play back a replay while recording")
-
-        data = self._replay_serializer.load(path)
-        if data is None:
-            return False
-
-        recorded_store = data.metadata.native_store
-        current_store = native.store_name()
-        if (
-            recorded_store
-            and recorded_store != current_store
-            and not allow_store_mismatch
-        ):
-            # A replay recorded with a Python store, before those were
-            # retired. The stores were not identical, so it will drift
-            # rather than reproduce; refusing at load beats a playback that
-            # quietly stops matching a few seconds in.
-            raise RuntimeError(
-                f"This replay was recorded with the '{recorded_store}' "
-                f"store, which this engine no longer has; it runs "
-                f"'{current_store}'. It will diverge rather than reproduce. "
-                f"Pass `allow_store_mismatch=True` to watch it anyway."
-            )
-
-        # Before the first frame, so the recorded inputs drive a world
-        # making the same random choices. Without this the seed was recorded
-        # and consumed by nothing.
-        self._rng().reseed(data.metadata.seed)
-
-        self._input_manager.begin_replay()
-        self._replay_player = ReplayPlayer(data)
-        self._replay_player.start_playback()
-        self._replay_controls = ReplayControls(
-            self._replay_player, can_rewind=restart is not None
-        )
-        self._replay_restart = restart
-        self._replay_start_accumulator = self._accumulator
-        # Put back when the first frame plays, not now: the rest of this
-        # frame, and building the world, may still draw and simulate.
-        self._replay_start = data.start
-        self._replay_checksum = checksum
-        self._replay_frame_id = 0
-        return True
+        return self._replay.load(path, allow_store_mismatch, restart, checksum)
 
     @property
     def replay_controls(self) -> ReplayControls | None:
@@ -962,7 +719,7 @@ class Application:
         its keys. Once a replay ends with the bar hidden, the game takes
         input again and this is None; with the bar shown it holds at the end.
         """
-        return self._replay_controls
+        return self._replay.controls
 
     def _on_setting_changed(self, event: OnConfigurationChanged) -> None:
         """Bring a changed input or audio setting to what it governs, at once."""
@@ -980,44 +737,6 @@ class Application:
             pads.enabled = inputs.gamepad_enabled
         elif event.setting == "gamepad_deadzone":
             pads.deadzone = inputs.gamepad_deadzone
-
-    def _begin_replay_frame(self, frame_time: float) -> None:
-        """Open a recorder frame, if recording. Call before any input."""
-        recorder = self._replay_recorder
-        if recorder is None or not recorder.is_recording:
-            return
-        if self._replay_frame_id == 0:
-            recorder.record_start(
-                ReplayStart(
-                    self._accumulator,
-                    self._rng().get_state(),
-                    self._input_manager.time,
-                )
-            )
-        recorder.begin_frame(self._replay_frame_id, self._replay_clock, frame_time)
-
-    def _end_replay_frame(self, frame_time: float, simulated_time: float) -> bool:
-        """Close the recorder frame, if one is open. Call after all input.
-
-        Returns:
-            Whether one was. Recording may have started during this frame,
-            which is then no part of it.
-        """
-        recorder = self._replay_recorder
-        if recorder is None or not recorder.is_in_frame:
-            return False
-        recorder.end_frame(simulated_time)
-        self._replay_clock += frame_time
-        self._replay_frame_id += 1
-        return True
-
-    def _record_checksum(self) -> None:
-        """Sum up the world after the frame just recorded, if it is time to."""
-        recorder = self._replay_recorder
-        if recorder is None or self._replay_checksum is None:
-            return
-        if (self._replay_frame_id - 1) % self._replay_checksum_interval == 0:
-            recorder.record_checksum(self._replay_checksum())
 
     def _process_input(self, frame_time: float) -> None:
         """Poll system events, or feed replayed ones when a replay is active.
@@ -1054,11 +773,11 @@ class Application:
             # While a replay drives the game, real input is swallowed rather
             # than dispatched, so both runs see exactly the same events. The
             # replay's own controls are the exception.
-            if self._replay_controls is not None:
-                if isinstance(event, KeyDownEvent):
-                    self._replay_controls.handle_key(event.key_code)
-            elif self._replay_player is None:
+            controls = self._replay.controls
+            if controls is None:
                 self._input_manager.process_event(self._in_game_pixels(event))
+            elif isinstance(event, KeyDownEvent):
+                controls.handle_key(event.key_code)
 
     def _takes_input(self, event: object) -> bool:
         """Offer an input event to whatever sits above the game.
@@ -1078,40 +797,15 @@ class Application:
         return editor is not None and editor.process_event(event)
 
     def _in_game_pixels(self, event: object) -> object:
-        """Move a mouse event from window pixels into the game's own.
+        """Return `event` with its position in render pixels, if it has one.
 
-        With a letterbox the game is drawn at its render size and scaled
-        into part of the window, and its UI is laid out in render pixels.
         The editor, which fills the window, is handed the event before this.
-        A cursor over a bar lands outside the game rather than on its edge.
-
-        Args:
-            event: Any engine event; only mouse buttons and motion change.
-
-        Returns:
-            The event, or a copy with its position in render pixels.
         """
         graph = self._render_graph
-        if graph is None or not isinstance(event, (MouseButtonEvent, MouseMotionEvent)):
+        if graph is None:
             return event
-        x, y, width, height = self._screen_area(graph)
-        render_width = graph.fbo_manager.width
-        render_height = graph.fbo_manager.height
-        if (x, y, width, height) == (0, 0, render_width, render_height):
-            return event
-        scale_x = render_width / width
-        scale_y = render_height / height
-        game_x = math.floor((event.x - x) * scale_x)
-        game_y = math.floor((event.y - y) * scale_y)
-        if isinstance(event, MouseMotionEvent):
-            return dataclasses.replace(
-                event,
-                x=game_x,
-                y=game_y,
-                rel_x=round(event.rel_x * scale_x),
-                rel_y=round(event.rel_y * scale_y),
-            )
-        return dataclasses.replace(event, x=game_x, y=game_y)
+        size = (graph.fbo_manager.width, graph.fbo_manager.height)
+        return in_game_pixels(event, self._screen_area(graph), size)
 
     def _resize_render_output(self, width: int, height: int) -> None:
         """Point everything that draws at the new window size.
@@ -1126,7 +820,8 @@ class Application:
         if width <= 0 or height <= 0:
             return
 
-        render, screen = self._render_target(width, height)
+        display = self._config_manager.config.display
+        render, screen = render_target(display, width, height)
 
         self._world_renderer.resize(*render)
         self._ui_renderer.resize(*render)
@@ -1143,40 +838,6 @@ class Application:
         ):
             return
         self._render_graph.resize(*render, screen=screen, window=(width, height))
-
-    def _render_target(
-        self, width: int, height: int
-    ) -> tuple[tuple[int, int], tuple[int, int, int, int]]:
-        """Return what the game renders at, and where that lands.
-
-        With `display.keep_aspect` the game renders at the configured
-        resolution whatever the window's size, and the result is scaled into
-        the largest rectangle of that shape the window holds; the rest is
-        bars. Every player sees the same framing.
-
-        Without the flag the game fills the window, and a wider one shows more
-        world.
-
-        Args:
-            width: The window width in pixels.
-            height: The window height in pixels.
-
-        Returns:
-            `((render_width, render_height), (x, y, width, height))`.
-        """
-        display = self._config_manager.config.display
-        if not getattr(display, "keep_aspect", False):
-            return ((width, height), (0, 0, width, height))
-
-        design_width = max(int(display.screen_width), 1)
-        design_height = max(int(display.screen_height), 1)
-        fit = Viewport.create_best_fit(width, height, design_width / design_height)
-        if fit.width <= 0 or fit.height <= 0:
-            return ((design_width, design_height), (0, 0, width, height))
-        return (
-            (design_width, design_height),
-            (fit.x, fit.y, fit.width, fit.height),
-        )
 
     def _effective_time_scale(self) -> float:
         """Return the scale actually applied to this frame's simulated time.
@@ -1250,19 +911,11 @@ class Application:
         self._audio_system.update()
 
         # Variable-rate scene update (animations, camera, etc.)
-        self._scene_manager.update(dt, self._alpha())
-
-    def _alpha(self) -> float:
-        """How far this frame sits between the last two fixed steps, 0 to 1.
-
-        `Transform.interpolate` entities use it to avoid looking like they move
-        at the physics rate.
-        """
-        return self._accumulator / self._fixed_dt if self._fixed_dt > 0 else 0.0
+        self._scene_manager.update(dt, self._timestep.alpha)
 
     def _render(self) -> None:
         """Draw one frame through whichever pipeline the backend provides."""
-        alpha = self._alpha()
+        alpha = self._timestep.alpha
 
         if self._render_graph is not None:
             self._render_with_graph(alpha)
@@ -1289,9 +942,10 @@ class Application:
         Separate from `_render_overlays()` so a subclass that overrides that
         hook keeps the profiler.
         """
-        if self._replay_controls is not None:
+        controls = self._replay.controls
+        if controls is not None:
             draw_replay_controls(
-                self._replay_controls,
+                controls,
                 self._ui_renderer,
                 self._window.width,
                 self._window.height,
@@ -1316,10 +970,7 @@ class Application:
         """
         self._window.clear()
         self._scene_manager.render(self._world_renderer, self._ui_renderer, alpha)
-        self._ui_manager.render(self._ui_renderer)
-        self._render_overlays()
-        self._render_frame_profile()
-        self._ui_renderer.present()
+        self._render_ui()
         self._window.present()
 
     @staticmethod

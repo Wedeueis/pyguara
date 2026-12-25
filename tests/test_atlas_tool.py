@@ -8,7 +8,7 @@ import pygame
 import pytest
 
 from pyguara.common.types import Rect
-from pyguara.graphics.atlas import Atlas, AtlasRegion
+from pyguara.resources.atlas import Atlas, AtlasRegion
 from pyguara.resources.types import Texture
 
 

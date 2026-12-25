@@ -63,7 +63,7 @@ def test_hooks_run_around_the_fixed_updates(app: Any) -> None:
     log: list[str] = []
     begin(app, log)
     app.add_step_hook(Recording(log))
-    app._accumulator = app._fixed_dt
+    app._timestep.accumulator = app._timestep.dt
 
     app.step()
 
@@ -78,7 +78,7 @@ def test_hooks_run_on_a_frame_with_no_fixed_update(app: Any) -> None:
     begin(app, log)
     app._clock = FixedClock(1.0)
     app.add_step_hook(Recording(log))
-    app._accumulator = 0.0
+    app._timestep.accumulator = 0.0
 
     app.step()
 
@@ -121,7 +121,7 @@ def test_the_tick_counts_fixed_updates_including_several_in_one_frame(app: Any) 
     begin(app, log)
     before = app.fixed_tick
     fixed_before = log.count("fixed")
-    app._clock = FixedClock(1000.0 * 3.5 * app._fixed_dt)
+    app._clock = FixedClock(1000.0 * 3.5 * app._timestep.dt)
 
     app.step()
 
@@ -142,7 +142,7 @@ def test_a_hook_sees_the_tick_the_simulation_reached(app: Any) -> None:
             seen.append((app.fixed_tick, "after"))
 
     app.add_step_hook(Watching())
-    app._accumulator = app._fixed_dt
+    app._timestep.accumulator = app._timestep.dt
 
     app.step()
 

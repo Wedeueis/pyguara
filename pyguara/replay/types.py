@@ -11,6 +11,16 @@ from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import Any
 
+from pyguara.common.fields import (
+    read_duration,
+    read_list,
+    read_mapping,
+    read_number,
+    read_text,
+    read_whole,
+)
+from pyguara.input.recorded import InputEventType as InputEventType
+from pyguara.input.recorded import RecordedInputEvent as RecordedInputEvent
 from pyguara.random.service import RandomService
 
 FORMAT_VERSION = 4
@@ -23,199 +33,6 @@ An older file loads as it is, with what it lacks at the defaults below:
 - 4 added `ReplayData.start`, `InputFrame.simulated_time` and `checksum`,
   and the text, wheel and unplugging events.
 """
-
-
-def _number(data: dict[str, Any], key: str, default: float) -> float:
-    """Read a finite number.
-
-    Raises:
-        ValueError: If it is anything else.
-    """
-    value = data.get(key, default)
-    try:
-        if type(value) in (int, float) and math.isfinite(value):
-            return float(value)
-    except OverflowError:
-        pass
-    raise ValueError(f"{key} must be a finite number, got {value!r:.40}")
-
-
-def _duration(data: dict[str, Any], key: str, default: float) -> float:
-    """Read a number of seconds, 0 or more.
-
-    Raises:
-        ValueError: If it is anything else.
-    """
-    value = _number(data, key, default)
-    if value < 0:
-        raise ValueError(f"{key} cannot be negative, got {value!r}")
-    return value
-
-
-def _whole(data: dict[str, Any], key: str, default: int | None = None) -> int:
-    """Read a whole number.
-
-    Raises:
-        ValueError: If it is anything else, or absent without a default.
-    """
-    value = data.get(key, default)
-    if type(value) is not int:
-        raise ValueError(f"{key} must be a whole number, got {value!r}")
-    return value
-
-
-def _text(data: dict[str, Any], key: str, default: str | None = None) -> str:
-    """Read a string.
-
-    Raises:
-        ValueError: If it is anything else, or absent without a default.
-    """
-    value = data.get(key, default)
-    if not isinstance(value, str):
-        raise ValueError(f"{key} must be a string, got {value!r}")
-    return value
-
-
-def _pair(data: dict[str, Any], key: str) -> tuple[float, float] | None:
-    """Read two finite numbers, or None when absent.
-
-    Raises:
-        ValueError: If it is anything else.
-    """
-    value = data.get(key)
-    if value is None:
-        return None
-    if not isinstance(value, (list, tuple)) or len(value) != 2:
-        raise ValueError(f"{key} must be two numbers, got {value!r}")
-    x, y = value
-    return _number({key: x}, key, 0.0), _number({key: y}, key, 0.0)
-
-
-def _list(data: dict[str, Any], key: str) -> list[Any]:
-    """Read a list, empty when absent.
-
-    Raises:
-        ValueError: If it is anything else.
-    """
-    value = data.get(key, [])
-    if not isinstance(value, (list, tuple)):
-        raise ValueError(f"{key} must be a list, got {type(value).__name__}")
-    return list(value)
-
-
-def _mapping(value: Any, what: str) -> dict[str, Any]:
-    """Return `value` if it is a dictionary.
-
-    Raises:
-        ValueError: If it is not.
-    """
-    if not isinstance(value, dict):
-        raise ValueError(f"{what} must be an object, got {type(value).__name__}")
-    return value
-
-
-class InputEventType(Enum):
-    """Types of input events that can be recorded."""
-
-    KEY_DOWN = auto()
-    KEY_UP = auto()
-    MOUSE_DOWN = auto()
-    MOUSE_UP = auto()
-    MOUSE_MOVE = auto()
-    GAMEPAD_BUTTON_DOWN = auto()
-    GAMEPAD_BUTTON_UP = auto()
-    GAMEPAD_AXIS = auto()
-    ACTION = auto()  # High-level action events
-    TEXT_INPUT = auto()
-    MOUSE_WHEEL = auto()
-    GAMEPAD_DISCONNECTED = auto()
-
-
-@dataclass
-class RecordedInputEvent:
-    """A single recorded input event.
-
-    Attributes:
-        event_type: Type of input event.
-        device: Device type string (keyboard, mouse, gamepad).
-        code: Key/button code or axis index.
-        value: Event value (1.0 for press, 0.0 for release, or axis value).
-        action: Optional action name if this is an action event.
-        position: Optional mouse position for mouse events.
-        modifiers: Held modifier key codes (shift/ctrl/alt) at event time, for
-            keyboard and mouse events. Empty for other devices.
-        controller_id: Which gamepad produced the event, for gamepad events;
-            None for every other device. `InputManager` routes a pad to a
-            player by this, so without it a replay of a local co-op session
-            resolves every pad to one player and both sets of inputs arrive
-            on the same character. Absent in replays recorded before the
-            field existed, which read as None.
-        text: The text of a text event.
-        delta: How far the pointer moved, or the wheel turned.
-    """
-
-    event_type: InputEventType
-    device: str
-    code: int
-    value: float = 1.0
-    action: str | None = None
-    position: tuple[float, float] | None = None
-    modifiers: list[int] = field(default_factory=list)
-    controller_id: int | None = None
-    text: str | None = None
-    delta: tuple[float, float] | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        """Convert to serializable dictionary."""
-        data: dict[str, Any] = {
-            "event_type": self.event_type.name,
-            "device": self.device,
-            "code": self.code,
-            "value": self.value,
-        }
-        if self.action is not None:
-            data["action"] = self.action
-        if self.position is not None:
-            data["position"] = list(self.position)
-        if self.modifiers:
-            data["modifiers"] = list(self.modifiers)
-        if self.controller_id is not None:
-            data["controller_id"] = self.controller_id
-        if self.text is not None:
-            data["text"] = self.text
-        if self.delta is not None:
-            data["delta"] = list(self.delta)
-        return data
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> RecordedInputEvent:
-        """Create from dictionary.
-
-        Raises:
-            ValueError: If a field is missing or is not what it should be.
-        """
-        _mapping(data, "an event")
-        name = _text(data, "event_type")
-        if name not in InputEventType.__members__:
-            raise ValueError(f"unknown event_type {name!r}")
-        return cls(
-            event_type=InputEventType[name],
-            device=_text(data, "device"),
-            code=_whole(data, "code"),
-            value=_number(data, "value", 1.0),
-            action=None if data.get("action") is None else _text(data, "action"),
-            position=_pair(data, "position"),
-            modifiers=[
-                _whole({"modifiers": m}, "modifiers") for m in _list(data, "modifiers")
-            ],
-            controller_id=(
-                None
-                if data.get("controller_id") is None
-                else _whole(data, "controller_id")
-            ),
-            text=None if data.get("text") is None else _text(data, "text"),
-            delta=_pair(data, "delta"),
-        )
 
 
 @dataclass
@@ -261,19 +78,19 @@ class InputFrame:
         Raises:
             ValueError: If a field is missing or is not what it should be.
         """
-        _mapping(data, "a frame")
+        read_mapping(data, "a frame")
         return cls(
-            frame_id=_whole(data, "frame_id"),
-            timestamp=_number(data, "timestamp", math.nan),
-            delta_time=_duration(data, "delta_time", 0.0),
-            events=[RecordedInputEvent.from_dict(e) for e in _list(data, "events")],
+            frame_id=read_whole(data, "frame_id"),
+            timestamp=read_number(data, "timestamp", math.nan),
+            delta_time=read_duration(data, "delta_time", 0.0),
+            events=[RecordedInputEvent.from_dict(e) for e in read_list(data, "events")],
             simulated_time=(
                 None
                 if data.get("simulated_time") is None
-                else _duration(data, "simulated_time", 0.0)
+                else read_duration(data, "simulated_time", 0.0)
             ),
             checksum=(
-                None if data.get("checksum") is None else _text(data, "checksum")
+                None if data.get("checksum") is None else read_text(data, "checksum")
             ),
         )
 
@@ -331,17 +148,17 @@ class ReplayMetadata:
         Raises:
             ValueError: If a field is not what it should be.
         """
-        _mapping(data, "metadata")
+        read_mapping(data, "metadata")
         return cls(
-            version=_whole(data, "version", 1),
-            seed=_whole(data, "seed", 0),
-            start_scene=_text(data, "start_scene", ""),
-            engine_version=_text(data, "engine_version", "0.0.0"),
-            recorded_at=_text(data, "recorded_at", ""),
-            duration=_duration(data, "duration", 0.0),
-            frame_count=_whole(data, "frame_count", 0),
-            description=_text(data, "description", ""),
-            native_store=_text(data, "native_store", ""),
+            version=read_whole(data, "version", 1),
+            seed=read_whole(data, "seed", 0),
+            start_scene=read_text(data, "start_scene", ""),
+            engine_version=read_text(data, "engine_version", "0.0.0"),
+            recorded_at=read_text(data, "recorded_at", ""),
+            duration=read_duration(data, "duration", 0.0),
+            frame_count=read_whole(data, "frame_count", 0),
+            description=read_text(data, "description", ""),
+            native_store=read_text(data, "native_store", ""),
         )
 
 
@@ -375,16 +192,16 @@ class ReplayStart:
             ValueError: If a field is not what it should be, or the state is
                 not one a `RandomService` can be put in.
         """
-        _mapping(data, "start")
-        state = _mapping(data.get("random_state"), "random_state")
+        read_mapping(data, "start")
+        state = read_mapping(data.get("random_state"), "random_state")
         try:
             RandomService(0).restore_state(state)
         except (KeyError, TypeError, AttributeError, OverflowError) as error:
             raise ValueError(f"random_state cannot be restored: {error}") from error
         return cls(
-            accumulator=_duration(data, "accumulator", 0.0),
+            accumulator=read_duration(data, "accumulator", 0.0),
             random_state=state,
-            input_time=_duration(data, "input_time", 0.0),
+            input_time=read_duration(data, "input_time", 0.0),
         )
 
 
@@ -420,11 +237,11 @@ class ReplayData:
         Raises:
             ValueError: If any part of it is not what it should be.
         """
-        _mapping(data, "a replay")
+        read_mapping(data, "a replay")
         start = data.get("start")
         return cls(
             metadata=ReplayMetadata.from_dict(data.get("metadata", {})),
-            frames=[InputFrame.from_dict(f) for f in _list(data, "frames")],
+            frames=[InputFrame.from_dict(f) for f in read_list(data, "frames")],
             start=None if start is None else ReplayStart.from_dict(start),
         )
 

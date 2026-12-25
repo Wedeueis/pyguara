@@ -93,7 +93,7 @@ Reasons and the full procedure: `docs/agents/branching.md`.
 | Path | What it is |
 | --- | --- |
 | `pyguara/ecs/`, `di/`, `events/` | **The core. Ask before changing these**; everything depends on them |
-| `pyguara/application/` | The frame loop (`application.py`) and service wiring (`bootstrap.py`) |
+| `pyguara/application/` | The frame loop (`application.py`), service wiring (`bootstrap.py`) and what `display.backend` picks (`backends.py`) |
 | `pyguara/columnar/` | Tables: thousands of simple things as NumPy columns, beside the ECS (ADR 0014) |
 | `pyguara/scene/`, `systems/` | Scenes, each owning its own `EntityManager` and `SystemManager` |
 | `pyguara/graphics/` | Render pipeline; backends are `wgpu` (GPU) and `pygame` (software reference) |
@@ -129,6 +129,8 @@ The generated block below has the engine conventions. In addition:
   `make lint` checks both; the standard is `docs/agents/docstrings.md`.
 - **Protocols, not ABCs**, for a new interface. How interfaces are named,
   and which verb ends what: `docs/guides/Archictecture & Style Guide.md`, 2.2.
+- **No two packages import each other.** `tests/test_package_cycles.py`
+  holds this, and names the two exceptions.
 - **Emit with `queue_event()` from a background thread**, never
   `dispatch()`.
 - **A scene has no container until `resolve_dependencies()` has run**,
@@ -272,7 +274,8 @@ Before editing anything under `rust/src/`, read
 - **A host accepts commands from a client, never positions**, and one
   per tick.
 - **`renet` and `renetcode` are pinned exactly**; both can be crashed
-  remotely as shipped and `rust/src/net/core.rs` guards those versions.
+  remotely as shipped, and `core.rs` and `link.rs` in `rust/src/net/`
+  guard those versions.
   Run `tests/test_net_hostile.py` before moving either.
 - **Do not test a stall with `time.sleep` or a Python busy loop.**
 - After changing replication, capture `tools/agent_view.py net_horde`.

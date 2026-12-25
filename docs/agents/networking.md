@@ -15,7 +15,7 @@ and enums, rejects non-finite floats, and never raises into the frame loop. Neve
 unpickle network data.
 
 **`renet` and `renetcode` are pinned exactly, because both can be crashed remotely
-as shipped**, and `rust/src/net/core.rs` guards the specific versions. Before moving
+as shipped**, and `core.rs` and `link.rs` in `rust/src/net/` guard the specific versions. Before moving
 either, re-read their parsers and run `tests/test_net_hostile.py`. ADR 0007 lists
 each problem and its guard.
 

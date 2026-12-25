@@ -74,8 +74,9 @@ class Scrollable(Protocol): ...
 Protocol, so a game's own class fits without inheriting. A base class is for
 sharing code, and offering one beside the Protocol is fine: `RenderGraph`
 takes any `IRenderPass`, and `BaseRenderPass` implements all of it but
-`execute()`. `State`, `BehaviorNode`, `Transition` and `Tool` are base
-classes with state of their own. Keep them so.
+`execute()`. `State`, `BehaviorNode`, `Transition`, `Tool`,
+`PostProcessEffect`, `UIElement` and `Resource` are base classes with state
+of their own. Keep them so.
 
 **Ending things.** One verb for each kind of ending. Write each so that it
 may be called twice.

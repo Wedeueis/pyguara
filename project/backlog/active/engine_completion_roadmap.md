@@ -256,10 +256,10 @@ ceiling, and API stability, which waits for a team outside the project.
 | **Studio out of builds** ([#505](https://github.com/Wedeueis/pyguara/issues/505)) | `pyguara build` excludes `pyguara.studio` by default; the runtime survives its absence. **Done** (#508) | S |
 | **Two measurements** ([#506](https://github.com/Wedeueis/pyguara/issues/506)) | The swapchain copy's cost per frame, and physics at 1, 2 and 4 substeps. Change either only on the numbers. *Measured 2026-11-19: the copy is 94/152 us at 1080p/1440p on an RTX 3050, so no direct path; 4 substeps stay, since joints need them and Reclaimer never steps the solver. Open: the copy on a real integrated GPU* | S |
 
-**Large files** are split when work next touches them, not on their own:
-`gpu.rs` with the swapchain item, `bootstrap.py`'s `_setup_container`
-with ADR 0010, `studio/ops/builtin.py` by operation domain whenever it is
-convenient.
+**Large files** are split when work next touches them, not on their own.
+**Done**: `studio/ops/builtin.py` by operation domain, and, after the December
+audit, `gpu.rs`, `bootstrap.py`, `application.py` and `resources/manager.py`
+by concern.
 
 **Done when** the four issues are closed, and a build on a machine with
 no usable GPU says why it cannot start. *Done except #506's integrated-GPU

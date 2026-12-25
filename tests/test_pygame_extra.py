@@ -133,3 +133,29 @@ class TestBuildHiddenImports:
         hidden = self._hidden(tmp_path)
         assert "pygame" not in hidden
         assert "numpy" in hidden
+
+
+def test_only_the_pygame_backends_and_the_tools_import_pygame() -> None:
+    """Anything else that did would fail on a machine without the extra."""
+    import ast
+
+    import pyguara
+
+    root = Path(pyguara.__file__).parent
+    allowed = ("backends/pygame/", "backends/pygame_backend.py", "backends/surface_")
+    offenders = []
+    for file in sorted(root.rglob("*.py")):
+        path = file.relative_to(root).as_posix()
+        if any(part in path for part in allowed):
+            continue
+        for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
+            names = (
+                [name.name for name in node.names]
+                if isinstance(node, ast.Import)
+                else [node.module or ""]
+                if isinstance(node, ast.ImportFrom)
+                else []
+            )
+            if any(name.split(".")[0] == "pygame" for name in names):
+                offenders.append(f"{path}:{node.lineno}")
+    assert offenders == []

@@ -644,11 +644,14 @@ def _take_due_transition(machine: AnimationStateMachine) -> None:
     if not state:
         return
 
-    for transition in sorted(state.transitions, key=lambda t: t.priority, reverse=True):
-        due = transition.condition == TransitionCondition.IMMEDIATE or (
-            transition.condition == TransitionCondition.ANIMATION_END
-            and machine._animator.is_finished
-        )
-        if due:
-            transition_to(machine, transition.to_state)
-            break
+    finished = machine._animator.is_finished
+    due = (
+        transition
+        for transition in state.transitions
+        if transition.condition == TransitionCondition.IMMEDIATE
+        or (transition.condition == TransitionCondition.ANIMATION_END and finished)
+    )
+    # The first of equals, as `max` returns.
+    taken = max(due, key=lambda transition: transition.priority, default=None)
+    if taken is not None:
+        transition_to(machine, taken.to_state)

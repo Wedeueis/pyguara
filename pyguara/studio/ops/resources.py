@@ -142,7 +142,7 @@ def preview_resource(
             or a data file cannot be read.
     """
     path = resolve_path(manager, name, project_root=project_root)
-    cached = dict(manager.iter_cached()).get(path)
+    cached = manager.cached(path)
 
     if cached is None and Path(path).suffix.lower() in DATA_EXTENSIONS:
         cached = _load_data(manager, path)

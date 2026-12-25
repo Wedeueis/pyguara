@@ -110,6 +110,20 @@ class PygameWindow:
             return 0
         return int(self._screen.get_height())
 
+    def read_pixels(self) -> tuple[bytes, int, int]:
+        """Return what is drawn on the window, as RGBA top row first.
+
+        Returns:
+            `(pixels, width, height)`.
+
+        Raises:
+            RuntimeError: Before `open()`.
+        """
+        if self._screen is None:
+            raise RuntimeError("The window is not open.")
+        width, height = self._screen.get_size()
+        return pygame.image.tobytes(self._screen, "RGBA"), width, height
+
     def close(self) -> None:
         """Quit the display module."""
         # Pygame uses quit() to kill the window context
