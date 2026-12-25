@@ -21,6 +21,7 @@ from __future__ import annotations
 import builtins
 import io
 import os
+import struct
 import sys
 import threading
 import zipfile
@@ -38,11 +39,15 @@ __all__ = [
     "open",
     "read_bytes",
     "read_text",
+    "region",
     "stamp",
     "unmount_all",
 ]
 
 PathLike = str | os.PathLike[str]
+
+# The header each entry of a ZIP starts with, up to its name.
+_ZIP_ENTRY = struct.Struct("<4s5H3L2H")
 
 
 class _Pack:
@@ -105,6 +110,20 @@ class _Pack:
         finally:
             with self._lock:
                 entry.close()
+
+    def region(self, key: str) -> tuple[str, int, int] | None:
+        """Return where an entry's bytes are in the pack, or None if compressed."""
+        entry = self._files[key]
+        if entry.compress_type != zipfile.ZIP_STORED:
+            return None
+        with builtins.open(self.path, "rb") as pack:
+            # Its data follows its own header, whose last two fields are the
+            # sizes of the two that come between.
+            pack.seek(entry.header_offset)
+            header = pack.read(_ZIP_ENTRY.size)
+            name, extra = _ZIP_ENTRY.unpack(header)[-2:]
+        start = entry.header_offset + _ZIP_ENTRY.size + name + extra
+        return str(self.path), start, entry.file_size
 
     def stamp(self) -> tuple[str, str, int]:
         return self._stamp
@@ -241,6 +260,26 @@ def read_bytes(path: PathLike) -> bytes:
         raise
     except FileNotFoundError:
         raise FileNotFoundError(f"no such asset: {os.fspath(path)}") from None
+
+
+def region(path: PathLike) -> tuple[str, int, int] | None:
+    """Return where a file's bytes are on disk, for a reader that streams them.
+
+    Returns:
+        The file to open, the offset they start at, and how many there are; or
+        None if a pack holds them compressed, so that they must be read whole.
+
+    Raises:
+        FileNotFoundError: If neither a pack nor the disk has it.
+    """
+    found = _find(path)
+    if found is not None:
+        pack, key = found
+        return pack.region(key)
+    name = os.fspath(path)
+    if not os.path.isfile(name):
+        raise FileNotFoundError(f"no such asset: {name}")
+    return name, 0, os.path.getsize(name)
 
 
 def read_text(path: PathLike, encoding: str = "utf-8") -> str:

@@ -356,7 +356,7 @@ impl SteamHostCore {
                 self.events.push_back(Event::Message {
                     peer,
                     channel: spec.id,
-                    data: message.to_vec(),
+                    data: message,
                 });
             }
         }
@@ -569,7 +569,7 @@ impl SteamClientCore {
                     break;
                 };
                 self.inbox.add(0, message.len());
-                self.events.push_back(Event::Message { peer: 0, channel: spec.id, data: message.to_vec() });
+                self.events.push_back(Event::Message { peer: 0, channel: spec.id, data: message });
             }
         }
     }

@@ -1,9 +1,9 @@
-"""The native interpolator writes exactly what the Python path writes.
+"""The native interpolator computes exactly what the Python codecs do.
 
-A component whose every field interpolates is blended natively; one with a
-field that does not stays in Python, through `write_blended`. So two
-components with the same interpolating fields, one of them carrying an extra
-integer, give the two paths the same motion, and every value written is
+A field that describes itself with `native_field` is decoded and blended
+natively; any other through its codec's own `decode` and `blend`. So two
+components with the same fields, one of them with codecs that do not
+describe themselves, give the two the same motion, and every value written is
 compared, as `float.hex`, on every frame.
 """
 
@@ -35,7 +35,7 @@ from pyguara.net import (
 
 @dataclass(slots=True)
 class Smooth(BaseComponent):
-    """Every field interpolates, so the native path writes it."""
+    """Its fields are read natively."""
 
     position: Vector2 = field(default_factory=Vector2.zero)
     heading: float = 0.0
@@ -44,7 +44,7 @@ class Smooth(BaseComponent):
 
 @dataclass(slots=True)
 class Stepped(BaseComponent):
-    """The same fields and an integer, so the Python path writes it."""
+    """The same fields, read by Python, and an integer."""
 
     position: Vector2 = field(default_factory=Vector2.zero)
     heading: float = 0.0
@@ -63,7 +63,10 @@ def _fields() -> dict[str, Any]:
 def _schema() -> ReplicationSchema:
     schema = ReplicationSchema()
     schema.register(Smooth, **_fields())
-    schema.register(Stepped, **_fields(), level=UInt8())
+    in_python = _fields()
+    for codec in in_python.values():
+        codec.native_field = None
+    schema.register(Stepped, **in_python, level=UInt8())
     return schema
 
 

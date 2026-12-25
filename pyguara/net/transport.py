@@ -20,7 +20,7 @@ from typing import Any, Protocol
 
 from pyguara import native
 
-NET_PROTOCOL_VERSION = 2
+NET_PROTOCOL_VERSION = 3
 """Must equal `PROTOCOL_VERSION` in `rust/src/net/core.rs`."""
 
 HOST_PEER = 0

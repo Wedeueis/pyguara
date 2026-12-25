@@ -21,6 +21,7 @@ from pyguara.net.session import (
     PlayerLeft,
     SessionEvent,
 )
+from pyguara.net.transport import Channel
 
 
 class _HasFixedTick(Protocol):
@@ -65,14 +66,14 @@ class HostDriver:
                 self._replication.remove_peer(event.peer)
                 if self._prediction is not None:
                     self._prediction.remove_peer(event.peer)
-            elif (
-                isinstance(event, MessageReceived)
-                and self._prediction is not None
-                and self._prediction.handle_message(
-                    event.peer, event.channel, event.data
-                )
-            ):
-                continue
+            elif isinstance(event, MessageReceived):
+                message = (event.peer, event.channel, event.data)
+                if self._replication.handle_message(*message):
+                    continue
+                if self._prediction is not None and self._prediction.handle_message(
+                    *message
+                ):
+                    continue
             if self._on_event is not None:
                 self._on_event(event)
 
@@ -124,7 +125,10 @@ class ClientDriver:
                 self._on_event(event)
 
     def after_fixed_updates(self, frame_time: float) -> None:
-        """Write interpolated state for this frame, and send what the player did."""
+        """Write this frame's state, and send what arrived and what the player did."""
         self._replication.update(frame_time)
+        acknowledged = self._replication.take_acks()
+        if acknowledged is not None:
+            self._session.send(Channel.COMMANDS, acknowledged)
         if self._prediction is not None:
             self._prediction.end_frame(frame_time)

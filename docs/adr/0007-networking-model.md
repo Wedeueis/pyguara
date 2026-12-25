@@ -83,17 +83,31 @@ datagrams and messages, with no socket, thread or clock inside. A seeded in-proc
 can therefore drive the code that ships. The socket thread and Python share it through a
 `Mutex` held for microseconds, rather than through queues in each direction.
 
-**8. Snapshots are complete states, read directly from components.** No movement system calls
-`notify_component_changed`, so replication can't rely on it. A lost snapshot costs nothing, because
-the next one is whole, which gives a client convergence for free. Delta encoding stays out until a
-measurement asks for it: at 500 entities a client costs 0.88 Mbit/s.
+**8. A snapshot is what a client is not known to have, read directly from components.** No movement
+system calls `notify_component_changed`, so replication can't rely on it: the host reads every
+entity and compares. Amended 2026-12-24; snapshots were complete states until then.
+
+- **A record is whole, never a difference.** Each message has a number, and a client acknowledges
+  the numbers. The host sends an entity until a message with its state as it is now has been
+  acknowledged. So a lost snapshot still costs nothing, and a client that acknowledges nothing is
+  sent everything.
+- **A client acknowledges a message only if it could use all of it.** One that names an entity whose
+  spawn is still on its way comes again.
+- **A record says how long its entity had been still.** Otherwise a client would blend from a state
+  a minute old, and what starts to move would jump.
+- **A snapshot is sent even with nothing in it,** because it carries the client's clock.
+
+Differences within a record were rejected: they need the state each client last had, for every
+client, and a component is about ten bytes.
 
 **9. Spawns and despawns run on the delayed timeline.** They are applied when the render clock
 reaches their tick, in order, so things appear and vanish in step with the motion around them. A
 spawn that has arrived but not been applied keeps its records.
 
 **10. Visibility is per player, decided by `Replicated.owner`.** A drop's entity is never sent to
-anyone but its owner, which saves bandwidth and leaves nothing to find in a hacked client.
+anyone but its owner, which saves bandwidth and leaves nothing to find in a hacked client. With an
+`Interest`, an entity out of a player's reach is despawned on their client and spawned again when it
+comes back, rather than left standing where it was last seen.
 
 ## Consequences
 

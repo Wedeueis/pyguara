@@ -93,6 +93,12 @@ ab_glyph_rasterizer = "0.1.10"
 [target.'cfg(target_os = "linux")'.dependencies]
 xkbcommon-dl = { version = "0.4", features = ["x11"] }
 
+# Waits for a datagram with a finer clock than a socket's own timeout, which
+# Linux rounds up to a timer tick. winit already brings it. Pure Rust, MIT or
+# Apache-2.0. See `rust/src/net/socket.rs`.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["event"] }
+
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 cpal = { version = "0.18", optional = true }
 

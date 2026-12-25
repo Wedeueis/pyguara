@@ -9,8 +9,8 @@
 //! - **Loop regions are native.** A voice wraps from its loop end to its
 //!   loop start in the same sample loop that plays it: no queued segments,
 //!   no frame-rate dependence, no seam.
-//! - **Music decodes off the frame.** A track is decoded on a worker thread
-//!   and starts when it is ready, fading in.
+//! - **Music decodes as it is heard.** A thread keeps a second of a track
+//!   ready, and it starts once the first of it is, fading in.
 //!
 //! Policy stays in Python (`NativeAudioSystem`): which bus a sound is on,
 //! how loud that makes it, which voice to steal. A voice here has a gain
@@ -32,10 +32,11 @@
 //! runs until `render` is called, which is what tests and
 //! `tools/audio_capture.py` use.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
+use std::time::Duration;
 
 use pyo3::exceptions::{PyIndexError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -50,9 +51,13 @@ mod device;
 #[path = "mixer/device_cpal.rs"]
 mod device;
 mod engine;
+mod music;
 mod output;
 
-use engine::{Command, Duck, Engine, Fade, GROUP_MUSIC, GROUPS, Link, MAX_EFFECTS, MAX_MUSIC, Voice};
+use rtrb::Consumer;
+
+use engine::{Command, Duck, Engine, Fade, GROUPS, Link, MAX_EFFECTS, MAX_TRACKS, Retired, Voice};
+use music::{Handle, Source};
 
 /// The most layers one track may have.
 const MAX_LAYERS: usize = 32;
@@ -83,24 +88,30 @@ struct Track {
     levels: Vec<f32>,
 }
 
+/// A track with too little decoded to start, and the thread decoding it, which
+/// stops when this is dropped.
+struct Pending {
+    track: Track,
+    handle: Handle,
+}
+
 /// The game's half of the mixer.
 struct Control {
     /// The way to the engine; None once the mixer is closed.
     link: Option<Link>,
     /// Requests the ring had no room for, in order.
     backlog: VecDeque<Command>,
-    /// The voices playing, as the game knows it, and the track of each: 0
-    /// for an effect.
-    playing: HashMap<u64, u64>,
+    /// The voices playing, as the game knows it.
+    playing: HashSet<u64>,
     /// The engine's voices, stopped ones it has not given back included.
-    effects_used: usize,
-    music_used: usize,
+    used: usize,
+    /// The tracks playing, each with the thread decoding it.
+    tracks: HashMap<u64, Handle>,
+    /// The engine's tracks, likewise.
+    tracks_used: usize,
     last_id: u64,
-    /// Bumped by every start and stop of the music, so a track whose decode
-    /// finishes after it was replaced is dropped rather than started.
-    generation: u64,
     /// The track being decoded, and the one that plays.
-    pending: Option<Track>,
+    pending: Option<Pending>,
     current: Track,
     /// The music's loudness, which a track starts at whenever it is ready.
     music_gain: f32,
@@ -111,11 +122,11 @@ impl Control {
         Self {
             link: Some(link),
             backlog: VecDeque::new(),
-            playing: HashMap::new(),
-            effects_used: 0,
-            music_used: 0,
+            playing: HashSet::new(),
+            used: 0,
+            tracks: HashMap::new(),
+            tracks_used: 0,
             last_id: 0,
-            generation: 0,
             pending: None,
             current: Track::default(),
             music_gain: 1.0,
@@ -133,11 +144,15 @@ impl Control {
             return;
         };
         while let Ok(ended) = link.retired.pop() {
-            self.playing.remove(&ended.id);
-            if ended.music {
-                self.music_used -= 1;
-            } else {
-                self.effects_used -= 1;
+            match ended {
+                Retired::Voice(id, _) => {
+                    self.playing.remove(&id);
+                    self.used -= 1;
+                }
+                Retired::Track(track) => {
+                    self.tracks.remove(&track.id);
+                    self.tracks_used -= 1;
+                }
             }
         }
         while !link.commands.is_full() {
@@ -175,61 +190,52 @@ impl Control {
 
     /// Start a voice, unless the engine has no room for it.
     fn start(&mut self, voice: Voice) -> bool {
-        let (used, most) = if voice.track == 0 {
-            (&mut self.effects_used, MAX_EFFECTS)
-        } else {
-            (&mut self.music_used, MAX_MUSIC)
-        };
-        if self.link.is_none() || *used >= most {
+        if self.link.is_none() || self.used >= MAX_EFFECTS {
             return false;
         }
-        *used += 1;
-        self.playing.insert(voice.id, voice.track);
+        self.used += 1;
+        self.playing.insert(voice.id);
         self.send(Command::Start(voice));
         true
     }
 
-    /// The track the game means: the one being decoded, if there is one.
-    fn track(&mut self) -> &mut Track {
-        self.pending.as_mut().unwrap_or(&mut self.current)
-    }
-
+    /// Stop the music, and the decoding of it, now.
     fn drop_music(&mut self) {
-        self.playing.retain(|_, track| *track == 0);
+        self.tracks.clear();
         self.send(Command::StopMusic);
     }
 
-    /// Start a decoded track in place of the current one.
+    /// The track the game means: the one being decoded, if there is one.
+    fn track(&mut self) -> &mut Track {
+        self.pending.as_mut().map_or(&mut self.current, |pending| &mut pending.track)
+    }
+
+    /// Start a track that has enough decoded, in place of the current one.
     ///
-    /// Returns why it cannot, if there is no room for its layers.
-    fn begin(&mut self, track: Track, layers: Vec<Vec<f32>>, looping: bool, fade: u64, crossfade: bool) -> Result<(), String> {
-        if self.music_used + layers.len() > MAX_MUSIC {
-            return Err("too many tracks are fading out at once".to_owned());
+    /// Returns why it cannot, if there is no room for it.
+    fn begin(
+        &mut self,
+        Pending { track, handle }: Pending,
+        ring: Consumer<f32>,
+        fade: u64,
+        crossfade: bool,
+    ) -> Result<(), String> {
+        if self.tracks_used >= MAX_TRACKS {
+            return Err("cannot start: too many tracks are fading out at once".to_owned());
         }
-        for (layer, samples) in layers.into_iter().enumerate() {
-            let frames = (samples.len() / 2) as f64;
-            let id = self.new_id();
-            self.start(Voice {
-                id,
-                group: GROUP_MUSIC,
-                samples: Some(Arc::new(samples)),
-                cursor: 0.0,
-                step: 1.0,
-                loop_start: 0.0,
-                loop_end: frames,
-                loops: if looping { -1 } else { 0 },
-                gain_left: self.music_gain,
-                gain_right: self.music_gain,
+        self.tracks_used += 1;
+        self.tracks.insert(track.id, handle);
+        self.send(Command::StartTrack {
+            track: engine::Track {
+                id: track.id,
+                ring,
+                levels: track.levels.iter().map(|&level| Fade::steady(level)).collect(),
+                gain: self.music_gain,
                 fade: (fade > 0).then(|| Fade::new(0.0, 1.0, fade, false)),
-                track: track.id,
-                layer,
-                level: Fade::steady(track.levels[layer]),
-                duck: None,
-                waiting: true,
                 finished: false,
-            });
-        }
-        self.send(Command::BeginTrack { track: track.id, crossfade: crossfade.then_some(fade) });
+            },
+            crossfade: crossfade.then_some(fade),
+        });
         self.current = track;
         Ok(())
     }
@@ -256,12 +262,11 @@ enum Output {
 /// Convert interleaved i16 PCM at any rate and channel count to the mixer's
 /// stereo float.
 fn to_stereo_float(samples: &[i16], channels: usize, from_rate: u32, to_rate: u32) -> Vec<f32> {
-    let float = |sample: i16| f32::from(sample) / 32768.0;
-    if from_rate == to_rate && channels == 2 {
-        return samples.iter().map(|&sample| float(sample)).collect();
-    }
-    let step = f64::from(from_rate) / f64::from(to_rate);
-    audio::resample(samples, channels, 2, step).into_iter().map(float).collect()
+    let mut out = Vec::new();
+    let mut resampler = audio::Resampler::new(channels, from_rate, to_rate);
+    resampler.push(samples, &mut out);
+    resampler.finish(&mut out);
+    out
 }
 
 /// Refuse a gain that would poison the whole mix.
@@ -465,12 +470,7 @@ impl NativeMixer {
                 loops,
                 gain_left: left,
                 gain_right: right,
-                fade: None,
-                track: 0,
-                layer: 0,
-                level: Fade::steady(1.0),
                 duck: None,
-                waiting: false,
                 finished: false,
             });
             started.then_some(id)
@@ -485,7 +485,7 @@ impl NativeMixer {
         check_gain("left", left)?;
         check_gain("right", right)?;
         self.with(|control| {
-            if control.playing.contains_key(&voice) {
+            if control.playing.contains(&voice) {
                 control.send(Command::Gains { voice, left, right });
             }
         });
@@ -495,7 +495,7 @@ impl NativeMixer {
     /// Stop a voice now. A voice that has ended is ignored.
     fn stop(&mut self, voice: u64) {
         self.with(|control| {
-            if control.playing.remove(&voice).is_some() {
+            if control.playing.remove(&voice) {
                 control.send(Command::Stop(voice));
             }
         });
@@ -503,20 +503,18 @@ impl NativeMixer {
 
     /// Whether a voice is still playing (or paused, unfinished).
     fn is_playing(&mut self, voice: u64) -> bool {
-        self.with(|control| control.playing.contains_key(&voice))
+        self.with(|control| control.playing.contains(&voice))
     }
 
     /// The voices `play` started that are still playing, or paused.
     fn playing(&mut self) -> Vec<u64> {
-        self.with(|control| {
-            control.playing.iter().filter(|(_, track)| **track == 0).map(|(id, _)| *id).collect()
-        })
+        self.with(|control| control.playing.iter().copied().collect())
     }
 
     /// How many voices `play` started are still playing.
     #[getter]
     fn voice_count(&mut self) -> usize {
-        self.with(|control| control.playing.values().filter(|track| **track == 0).count())
+        self.with(|control| control.playing.len())
     }
 
     /// Hold every voice of a group where it is, those started later included.
@@ -542,107 +540,80 @@ impl NativeMixer {
     /// Stop every voice `play` started.
     fn stop_effects(&mut self) {
         self.with(|control| {
-            control.playing.retain(|_, track| *track != 0);
+            control.playing.clear();
             control.send(Command::StopEffects);
         });
     }
 
-    /// Decode a music file on a worker thread, then play it, fading in.
+    /// Play music, decoding it as it is heard, and fading it in.
     ///
-    /// Replaces the current track at once. A file that will not decode is
-    /// reported to stderr and plays nothing; the game carries on.
+    /// One source is a track; several are the layers of one piece, which play
+    /// in step. A shorter layer is silent until the longest has ended, so they
+    /// loop together. The music starts once enough of every layer is decoded.
     ///
-    /// Args:
-    ///     path: The file.
-    ///     looping: Play it forever rather than once.
-    ///     fade_ms: The fade in.
-    ///     gain: Its loudness, which `set_music_gain` changes from then on.
-    ///     crossfade: Fade the current track out over `fade_ms` once this
-    ///         one has decoded, rather than stopping it now.
-    ///
-    /// Raises:
-    ///     ValueError: If the gain is not finite.
-    #[pyo3(signature = (path, looping=true, fade_ms=0, gain=1.0, crossfade=false))]
-    fn play_music(&mut self, path: String, looping: bool, fade_ms: u64, gain: f32, crossfade: bool) -> PyResult<()> {
-        self.start_music(vec![MusicSource::File(path)], vec![1.0], looping, fade_ms, gain, crossfade)
-    }
-
-    /// Play music held in memory, as `play_music` plays a file.
-    ///
-    /// What a packed track is played with: `pyguara.assets` reads the
-    /// bytes, and they are decoded on a worker thread like a file.
+    /// Replaces the current track at once. A source that will not decode is
+    /// reported to stderr, and the piece plays nothing, or ends where that
+    /// happened; the game carries on.
     ///
     /// Args:
-    ///     data: The file's contents.
-    ///     name: The track's path, a hint to the format probe.
-    ///     looping: Play it forever rather than once.
-    ///     fade_ms: The fade in.
-    ///     gain: As `play_music`.
-    ///     crossfade: As `play_music`.
-    ///
-    /// Raises:
-    ///     ValueError: If the gain is not finite.
-    #[pyo3(signature = (data, name, looping=true, fade_ms=0, gain=1.0, crossfade=false))]
-    fn play_music_bytes(
-        &mut self,
-        data: Vec<u8>,
-        name: String,
-        looping: bool,
-        fade_ms: u64,
-        gain: f32,
-        crossfade: bool,
-    ) -> PyResult<()> {
-        self.start_music(vec![MusicSource::Bytes(data, name)], vec![1.0], looping, fade_ms, gain, crossfade)
-    }
-
-    /// Play several tracks as layers of one piece, started on the same frame.
-    ///
-    /// Each is decoded on a worker thread, as `play_music_bytes` decodes
-    /// one, and none starts until all have. A shorter layer is padded with
-    /// silence to the longest, so looping layers stay in step. A layer that
-    /// will not decode is reported to stderr and the piece plays nothing.
-    ///
-    /// Args:
-    ///     data: Each layer's file contents.
-    ///     names: Each layer's path, a hint to the format probe.
+    ///     sources: Where each layer's encoded audio is:
+    ///         `(name, file, offset, size)` for part of a file, or
+    ///         `(name, bytes)`. The name's extension is a hint to the format.
     ///     levels: Each layer's starting level, 0 to 1.
     ///     looping: Play it forever rather than once.
     ///     fade_ms: The fade in, and the fade out of a crossfaded track.
-    ///     gain: As `play_music`.
-    ///     crossfade: As `play_music`.
+    ///     gain: Its loudness, which `set_music_gain` changes from then on.
+    ///     crossfade: Fade the current track out over `fade_ms` once this one
+    ///         can start, rather than stopping it now. If this one never can,
+    ///         the current one carries on.
     ///
     /// Raises:
-    ///     ValueError: If there are no layers or more than 32, the three
-    ///         lists differ in length, or a level or the gain is not finite.
-    #[pyo3(signature = (data, names, levels, looping=true, fade_ms=0, gain=1.0, crossfade=false))]
-    #[allow(clippy::too_many_arguments)]
-    fn play_music_layers_bytes(
+    ///     ValueError: If there are no sources or more than 32, there are not as
+    ///         many levels, or a level or the gain is not finite.
+    ///     RuntimeError: If the machine has no thread to spare for it.
+    #[pyo3(signature = (sources, levels, looping=true, fade_ms=0, gain=1.0, crossfade=false))]
+    fn play_music(
         &mut self,
-        data: Vec<Vec<u8>>,
-        names: Vec<String>,
+        sources: Vec<Source>,
         levels: Vec<f32>,
         looping: bool,
         fade_ms: u64,
         gain: f32,
         crossfade: bool,
     ) -> PyResult<()> {
-        if data.is_empty() || data.len() != names.len() || data.len() != levels.len() {
+        if sources.is_empty() || sources.len() != levels.len() {
             return Err(PyValueError::new_err(format!(
-                "a layered track needs as many names and levels as layers, and at least one; \
-                 got {} layers, {} names and {} levels",
-                data.len(),
-                names.len(),
+                "music needs at least one layer and as many levels; got {} layers and {} levels",
+                sources.len(),
                 levels.len()
             )));
         }
-        if data.len() > MAX_LAYERS {
+        if sources.len() > MAX_LAYERS {
             return Err(PyValueError::new_err(format!(
                 "a track has at most {MAX_LAYERS} layers, got {}",
-                data.len()
+                sources.len()
             )));
         }
-        let sources = data.into_iter().zip(names).map(|(bytes, name)| MusicSource::Bytes(bytes, name)).collect();
-        self.start_music(sources, levels, looping, fade_ms, gain, crossfade)
+        check_gain("gain", gain)?;
+        levels.iter().try_for_each(|&level| check_gain("a level", level))?;
+        let (fade, rate, shared) = (self.frames(fade_ms), self.rate, self.control.clone());
+        self.with(|control| {
+            if control.link.is_none() {
+                return Ok(());
+            }
+            control.music_gain = gain;
+            control.pending = None;
+            if !crossfade {
+                control.current = Track::default();
+                control.drop_music();
+            }
+            let id = control.new_id();
+            // Not before this lets go of the lock, so what it is told is there.
+            let ready = move |outcome| began(&shared, id, outcome, fade, crossfade);
+            let handle = music::stream(sources, rate, looping, ready).map_err(PyRuntimeError::new_err)?;
+            control.pending = Some(Pending { track: Track { id, levels }, handle });
+            Ok(())
+        })
     }
 
     /// Move one layer of the current track to a level over `fade_ms`.
@@ -695,7 +666,7 @@ impl NativeMixer {
         let per_frame = |milliseconds: u64| depth / self.frames(milliseconds).max(1) as f64;
         let duck = (depth > 0.0).then(|| Duck { depth, attack: per_frame(attack_ms), release: per_frame(release_ms) });
         self.with(|control| {
-            if control.playing.contains_key(&voice) {
+            if control.playing.contains(&voice) {
                 control.send(Command::Duck { voice, duck });
             }
         });
@@ -709,7 +680,14 @@ impl NativeMixer {
         control.link.as_ref().map_or(0.0, |link| f32::from_bits(link.duck.load(Ordering::Relaxed)))
     }
 
-    /// Whether a track is still being decoded to play.
+    /// How many frames of music were silent because they had not been decoded
+    /// in time.
+    #[getter]
+    fn music_missed(&self) -> u64 {
+        lock(&self.control).link.as_ref().map_or(0, |link| link.missed.load(Ordering::Relaxed))
+    }
+
+    /// Whether a track has yet to have enough decoded to start.
     #[getter]
     fn music_decoding(&self) -> bool {
         lock(&self.control).pending.is_some()
@@ -726,7 +704,6 @@ impl NativeMixer {
     fn stop_music(&mut self, fade_ms: u64) {
         let frames = self.frames(fade_ms);
         self.with(|control| {
-            control.generation += 1;
             control.pending = None;
             control.current = Track::default();
             if frames == 0 {
@@ -753,13 +730,14 @@ impl NativeMixer {
     /// Whether a track is playing or still being decoded to play.
     #[getter]
     fn music_playing(&mut self) -> bool {
-        self.with(|control| control.pending.is_some() || control.playing.values().any(|track| *track != 0))
+        self.with(|control| control.pending.is_some() || !control.tracks.is_empty())
     }
 
     /// Mix the next `frames` frames and return them.
     ///
     /// Only for an `offline` mixer: on any other the audio thread is
-    /// already consuming the mix.
+    /// already consuming the mix. Music is waited for if it is not decoded
+    /// yet, so what this returns does not depend on how long that takes.
     ///
     /// Returns:
     ///     Interleaved stereo little-endian 32-bit floats.
@@ -774,9 +752,19 @@ impl NativeMixer {
         PyBytes::new_with(py, bytes, |bytes| {
             let mut mix = vec![0.0f32; engine::BLOCK * 2];
             for block in bytes.chunks_mut(mix.len() * 4) {
-                // Requests the ring had no room for go in as it empties.
-                lock(&self.control).catch_up();
                 let mix = &mut mix[..block.len() / 4];
+                loop {
+                    // Requests the ring had no room for go in as it empties.
+                    let mut control = lock(&self.control);
+                    control.catch_up();
+                    engine.apply();
+                    if !engine.is_waiting_for(mix.len() / 2) {
+                        break;
+                    }
+                    control.tracks.values().for_each(Handle::wake);
+                    drop(control);
+                    thread::sleep(Duration::from_micros(50));
+                }
                 engine.render(mix);
                 for (out, sample) in block.chunks_exact_mut(4).zip(mix) {
                     out.copy_from_slice(&sample.to_le_bytes());
@@ -795,7 +783,7 @@ impl NativeMixer {
         control.link = None;
         control.backlog.clear();
         control.playing.clear();
-        control.generation += 1;
+        control.tracks.clear();
         control.pending = None;
         control.current = Track::default();
     }
@@ -829,84 +817,15 @@ fn open_device(link: Link, engine: Engine, rate: u32) -> Result<Opened, String> 
     silent(link, engine, rate, "this build has no audio output (the audio-output feature is off)")
 }
 
-/// Where a track's encoded audio comes from.
-enum MusicSource {
-    File(String),
-    Bytes(Vec<u8>, String),
-}
-
-impl MusicSource {
-    fn decode(self, rate: u32) -> Result<Vec<f32>, String> {
-        let (samples, from_rate, channels) = match self {
-            MusicSource::File(path) => audio::decode_to_samples(&path),
-            MusicSource::Bytes(data, name) => audio::decode_bytes_to_samples(data, &name),
-        }?;
-        Ok(to_stereo_float(&samples, channels, from_rate, rate))
-    }
-}
-
-/// Decode every layer, each padded with silence to the longest.
-fn decode_layers(sources: Vec<MusicSource>, rate: u32) -> Result<Vec<Vec<f32>>, String> {
-    let mut layers = sources.into_iter().map(|source| source.decode(rate)).collect::<Result<Vec<_>, _>>()?;
-    let longest = layers.iter().map(Vec::len).max().unwrap_or(0);
-    if longest == 0 {
-        return Err("holds no audio".to_owned());
-    }
-    for samples in &mut layers {
-        samples.resize(longest, 0.0);
-    }
-    Ok(layers)
-}
-
-impl NativeMixer {
-    /// Replace the music with a track of one or more layers, decoded on a
-    /// worker thread.
-    ///
-    /// Without `crossfade` the current track stops now. With it, the
-    /// current track plays on until the new one has decoded, then fades
-    /// out over `fade_ms` while the new one fades in; if the new one fails
-    /// to decode, the current one carries on.
-    fn start_music(
-        &mut self,
-        sources: Vec<MusicSource>,
-        levels: Vec<f32>,
-        looping: bool,
-        fade_ms: u64,
-        gain: f32,
-        crossfade: bool,
-    ) -> PyResult<()> {
-        check_gain("gain", gain)?;
-        levels.iter().try_for_each(|&level| check_gain("a level", level))?;
-        let fade = self.frames(fade_ms);
-        let rate = self.rate;
-        let generation = self.with(|control| {
-            control.generation += 1;
-            control.music_gain = gain;
-            if !crossfade {
-                control.current = Track::default();
-                control.drop_music();
-            }
-            let id = control.new_id();
-            control.pending = control.link.is_some().then_some(Track { id, levels });
-            control.generation
-        });
-        let shared = self.control.clone();
-        thread::spawn(move || {
-            let decoded = decode_layers(sources, rate);
-            let mut control = lock(&shared);
-            if control.generation != generation {
-                return;
-            }
-            control.catch_up();
-            let Some(track) = control.pending.take() else {
-                return;
-            };
-            let begun = decoded.and_then(|layers| control.begin(track, layers, looping, fade, crossfade));
-            if let Err(reason) = begun {
-                eprintln!("pyguara audio: music {reason}");
-            }
-        });
-        Ok(())
+/// Start the track `id` now that it can, unless it has been replaced since.
+fn began(shared: &Shared, id: u64, outcome: music::Outcome, fade: u64, crossfade: bool) {
+    let mut control = lock(shared);
+    control.catch_up();
+    let Some(pending) = control.pending.take_if(|pending| pending.track.id == id) else {
+        return;
+    };
+    if let Err(reason) = outcome.and_then(|ring| control.begin(pending, ring, fade, crossfade)) {
+        eprintln!("pyguara audio: music {reason}");
     }
 }
 
@@ -926,12 +845,7 @@ mod tests {
             loops: 0,
             gain_left: 1.0,
             gain_right: 1.0,
-            fade: None,
-            track: 0,
-            layer: 0,
-            level: Fade::steady(1.0),
             duck: None,
-            waiting: false,
             finished: false,
         }
     }
@@ -972,39 +886,49 @@ mod tests {
         control.catch_up();
         engine.render(&mut out);
         control.catch_up();
-        assert_eq!((control.effects_used, control.playing.len()), (0, 0));
+        assert_eq!((control.used, control.playing.len()), (0, 0));
         let voice = effect(&mut control);
         assert!(control.start(voice));
+    }
+
+    /// A track nothing decodes: its ring is what the test puts in it.
+    fn pending(id: u64, levels: Vec<f32>) -> Pending {
+        let nothing = vec![Source::Part(String::new(), String::new(), 0, 0)];
+        let handle = music::stream(nothing, 8000, false, |_| ()).expect("there is a thread");
+        Pending { track: Track { id, levels }, handle }
     }
 
     #[test]
     fn a_track_starts_at_the_gain_and_levels_of_when_it_is_ready() {
         let (link, mut engine) = engine::link();
         let mut control = Control::new(link);
-        control.pending = Some(Track { id: 7, levels: vec![1.0, 1.0] });
+        control.pending = Some(pending(7, vec![1.0, 1.0]));
         control.music_gain = 0.5;
         control.track().levels[1] = 0.0;
         let track = control.pending.take().expect("it was just set");
-        let begun = control.begin(track, vec![vec![0.4; 64], vec![0.9; 64]], true, 0, false);
-        assert_eq!(begun, Ok(()));
+        let (mut feed, ring) = rtrb::RingBuffer::new(4 * 8);
+        for _ in 0..8 {
+            for sample in [0.4, 0.4, 0.9, 0.9] {
+                assert!(feed.push(sample).is_ok());
+            }
+        }
+        assert_eq!(control.begin(track, ring, 0, false), Ok(()));
         let mut out = vec![0.0; 16];
         engine.render(&mut out);
         assert!(out.iter().all(|value| (value - 0.2).abs() < 1e-6), "{out:?}");
     }
 
     #[test]
-    fn a_track_there_is_no_room_for_is_refused_whole() {
+    fn a_track_there_is_no_room_for_is_refused() {
         let (link, _engine) = engine::link();
         let mut control = Control::new(link);
-        let layers = |count: usize| vec![vec![0.0; 8]; count];
-        for id in 0..(MAX_MUSIC / MAX_LAYERS) as u64 {
-            let track = Track { id: id + 1, levels: vec![1.0; MAX_LAYERS] };
-            assert_eq!(control.begin(track, layers(MAX_LAYERS), true, 9, true), Ok(()));
+        for id in 0..MAX_TRACKS as u64 {
+            let ring = rtrb::RingBuffer::new(2).1;
+            assert_eq!(control.begin(pending(id + 1, vec![1.0]), ring, 9, true), Ok(()));
         }
-        let before = control.playing.len();
-        let track = Track { id: 99, levels: vec![1.0] };
-        assert!(control.begin(track, layers(1), true, 9, true).is_err());
-        assert_eq!(control.playing.len(), before);
+        let ring = rtrb::RingBuffer::new(2).1;
+        assert!(control.begin(pending(99, vec![1.0]), ring, 9, true).is_err());
+        assert_eq!(control.tracks.len(), MAX_TRACKS);
         assert_ne!(control.current.id, 99);
     }
 }

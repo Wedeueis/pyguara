@@ -1,11 +1,11 @@
 """Keeping every client's world matching the host's.
 
 The host owns the simulation. Each snapshot it reads the replicated
-fields of every tracked entity and sends them, and clients draw what
-they receive, about 100 ms behind, interpolating toward the newest.
-Snapshots are complete states, so a client's world converges after any
-loss. Spawns, despawns and game events registered on the schema travel
-reliably and are applied on the same delayed timeline.
+fields of every tracked entity and sends each client those it has not
+acknowledged as they are now, so its world converges after any loss.
+Clients draw what they receive, about 100 ms behind, interpolating
+toward the newest. Spawns, despawns and game events registered on the
+schema travel reliably and are applied on the same delayed timeline.
 
 Replication's reliable messages share `Channel.EVENTS` with the
 game's; their first byte is at or above `FIRST_RESERVED_KIND`.
@@ -13,16 +13,19 @@ game's; their first byte is at or above `FIRST_RESERVED_KIND`.
 
 from __future__ import annotations
 
-import bisect
 import heapq
 import itertools
 import struct
 import zlib
 from collections import deque
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
+
+from pyguara.common.components import Transform
+from pyguara.common.types import Vector2
 from pyguara.ecs.component import BaseComponent
 from pyguara.ecs.entity import Entity
 from pyguara.ecs.manager import EntityManager
@@ -45,14 +48,24 @@ _DESPAWN = 0xE3
 _HELLO = 0xE4
 _DIGEST = 0xE5
 _EVENT = 0xE6
+_ACK = 0xE9
 
-_TICK_HEADER = struct.Struct("<BI")
+# Kind, tick, and the message's own number, which the client acknowledges.
+_SNAPSHOT_HEADER = struct.Struct("<BIH")
+# Records follow in sections: for how many ticks up to the one before this
+# snapshot their entities had stayed still, and how many records.
+_SECTION_HEADER = struct.Struct("<BB")
+# The newest message received, and a bit for it and each of the 63 before.
+_ACK_MESSAGE = struct.Struct("<BHQ")
 _SPAWN_HEADER = struct.Struct("<BIHBB")
 _DESPAWN_MESSAGE = struct.Struct("<BIH")
 _HELLO_MESSAGE = struct.Struct("<BI")
-_DIGEST_MESSAGE = struct.Struct("<BIII")
+# Kind, tick, events sent, messages in the snapshot, and the hash.
+_DIGEST_MESSAGE = struct.Struct("<BIIHI")
 _EVENT_HEADER = struct.Struct("<BIB")
 _NET_ID = struct.Struct("<H")
+_ACK_BITS = 64
+_NUMBERS = 1 << 16
 _SPAWN_FLAG_CONTROLLED = 1
 
 _MAX_ID = 65535
@@ -60,6 +73,9 @@ _MAX_PREFAB_NAME_BYTES = 64
 # Keep a message to one datagram: a sliced unreliable message is lost whole if any
 # slice is.
 _MAX_MESSAGE_BYTES = 1100
+_MAX_SECTION = 255
+# Messages a peer may still acknowledge. An older one counts as lost.
+_MAX_UNACKNOWLEDGED = 1024
 _ID_QUARANTINE_TICKS = 30 * 60
 _HISTORY = 16
 _MAX_OUTBOX = 8192
@@ -77,15 +93,51 @@ class Replicated(BaseComponent):
         prefab: The name clients create it from, through their spawners. At most 64
             bytes: one that can't be sent is refused and counted in `unreplicated`.
         owner: The player slot that alone may see it, or None for everyone. Per-player
-            drops use this.
+            drops use this. A change is seen at the next snapshot.
         controller: The player slot whose character this is. Only that client is told,
             and it predicts the entity rather than drawing it from snapshots. Set it
             before the entity's first snapshot: a later change isn't sent.
+        everywhere: Send it however far away it is, where the host has an `Interest`.
     """
 
     prefab: str = ""
     owner: int | None = None
     controller: int | None = None
+    everywhere: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class Interest:
+    """How far each player hears of the world, by distance.
+
+    An entity that comes within reach is spawned on that player's client, and one
+    that goes out of it is despawned there. One with no `Transform`, one marked
+    `Replicated.everywhere`, and the player's own character are always sent.
+
+    Attributes:
+        radius: How far away an entity is first sent, in world units.
+        margin: How much further it is still sent, as a share of the radius, so
+            that one moving along the edge does not come and go.
+        centre: Where a player slot is listening from, or None for a slot that
+            hears everything. Without this it is the character the slot controls,
+            and stays where that last was once it is gone. A slot that has not had
+            one yet hears everything.
+    """
+
+    radius: float
+    margin: float = 0.25
+    centre: Callable[[int], Vector2 | None] | None = None
+
+    def __post_init__(self) -> None:
+        """Check the distances.
+
+        Raises:
+            ValueError: If the radius is not above 0, or the margin is below it.
+        """
+        if not self.radius > 0:
+            raise ValueError("An interest radius must be above 0")
+        if not self.margin >= 0:
+            raise ValueError("An interest margin must be 0 or more")
 
 
 @dataclass(slots=True)
@@ -97,8 +149,18 @@ class _Tracked:
     # rebuilt when a component of a replicated type is added or removed.
     parts: list[tuple[ComponentSchema, Any]]
     mask: int
-    record: bytes = b""
+    # Its id and mask, and then its state, as a record is sent.
+    header: bytes
+    wire: bytes = b""
+    owner: int | None = None
     announced: bool = False
+    # The snapshot its state was new in, and the snapshots it had been the same
+    # through before that: from one up to, not including, the other.
+    changed: int = 0
+    still_from: int = 0
+    still_to: int = 0
+    # The tick of the last of those.
+    still_tick: int = 0
 
 
 @dataclass(slots=True)
@@ -106,8 +168,15 @@ class _Peer:
     peer: int
     slot: int
     outbox: deque[bytes]
+    # What it has been told exists, by network id: the last snapshot it is known
+    # to have the state of, or -1 while that is only the spawn's.
+    known: dict[int, int] = field(default_factory=dict)
+    # Messages not acknowledged yet, by number: their snapshot and their ids.
+    unacknowledged: dict[int, tuple[int, list[int]]] = field(default_factory=dict)
+    next_number: int = 0
     cursor: int = 0
     events_sent: int = 0
+    centre: Vector2 | None = None
 
 
 class ReplicationHost:
@@ -117,6 +186,7 @@ class ReplicationHost:
         dropped_snapshots: Unreliable messages the transport would not accept.
         skipped_records: Records left out of a snapshot by the byte budget. They go
             first in the next one, so nothing starves.
+        malformed: Acknowledgements that could not be read, which are dropped.
         unreplicated: Entities marked `Replicated` that can't be: 65536 ids are live, or
             the prefab name can't be sent.
     """
@@ -130,6 +200,7 @@ class ReplicationHost:
         max_snapshot_bytes: int = 16_000,
         digest_every: int = 0,
         on_backlog: Callable[[int], object] | None = None,
+        interest: Interest | None = None,
     ) -> None:
         """Start tracking.
 
@@ -144,18 +215,20 @@ class ReplicationHost:
                 check it agrees. 0 is off. For debugging and tests.
             on_backlog: Called with a peer whose reliable backlog has outgrown the
                 limit. It can't keep up, and should be removed.
+            interest: How far each player hears of the world. None is everything.
         """
         self._manager = entity_manager
         self._schema = schema
-        self._mask = struct.Struct("<" + schema.mask_format)
         self._record_header = struct.Struct("<H" + schema.mask_format)
         self._send = send
         self._interval = snapshot_interval_ticks
         self._budget = max_snapshot_bytes
         self._digest_every = digest_every
         self._on_backlog = on_backlog
+        self._interest = interest
         self._peers: dict[int, _Peer] = {}
         self._tracked: dict[str, _Tracked] = {}
+        self._by_id: dict[int, _Tracked] = {}
         self._new: list[_Tracked] = []
         # Told to clients, and gone since: despawns not stamped with a tick yet.
         self._gone: list[_Tracked] = []
@@ -169,6 +242,7 @@ class ReplicationHost:
         self.dropped_snapshots = 0
         self.skipped_records = 0
         self.unreplicated = 0
+        self.malformed = 0
 
         entity_manager.subscribe_entity_removed(self._on_entity_removed)
         entity_manager.subscribe_component_added(Replicated, self._on_replicated_added)
@@ -203,6 +277,7 @@ class ReplicationHost:
             )
         self._peers.clear()
         self._tracked.clear()
+        self._by_id.clear()
         self._new.clear()
         self._gone.clear()
 
@@ -270,16 +345,49 @@ class ReplicationHost:
         self._queue(
             state, _HELLO_MESSAGE.pack(_HELLO, self._schema.fingerprint()), False
         )
+        self._find_centres(self._tracked.values())
         for tracked in self._tracked.values():
-            if tracked.announced and self._visible(tracked, state):
-                self._refresh_record(tracked)
-                self._queue(
-                    state, self._spawn_message(tracked, state, self._stamped), True
-                )
+            if tracked.announced and self._wants(state, tracked):
+                self._read(tracked)
+                self._tell(state, tracked)
 
     def remove_peer(self, peer: int) -> None:
         """Stop replicating to a peer."""
         self._peers.pop(peer, None)
+
+    def handle_message(self, peer: int, channel: int, data: bytes) -> bool:
+        """Take a message from a player. Hostile bytes are dropped, never raised.
+
+        Args:
+            peer: Who sent it, from the authenticated connection.
+            channel: The channel it came on.
+            data: The message.
+
+        Returns:
+            True if it was replication's, False if it is for the game.
+        """
+        if channel != Channel.COMMANDS or not data or data[0] != _ACK:
+            return False
+        state = self._peers.get(peer)
+        if state is None:
+            return True
+        if len(data) != _ACK_MESSAGE.size:
+            self.malformed += 1
+            return True
+        _, newest, bits = _ACK_MESSAGE.unpack(data)
+        known, unacknowledged = state.known, state.unacknowledged
+        for back in range(bits.bit_length()):
+            if not bits >> back & 1:
+                continue
+            sent = unacknowledged.pop((newest - back) % _NUMBERS, None)
+            if sent is None:
+                continue
+            snapshot, net_ids = sent
+            for net_id in net_ids:
+                # Not one that has gone from that player's world since.
+                if known.get(net_id, snapshot) < snapshot:
+                    known[net_id] = snapshot
+        return True
 
     def step(self, tick: int) -> None:
         """Send what is due. Call once a frame, after the simulation.
@@ -294,14 +402,93 @@ class ReplicationHost:
             self._last_snapshot_tick is None
             or tick - self._last_snapshot_tick >= self._interval
         )
-        if due and self._peers:
-            self._last_snapshot_tick = tick
-            self._send_snapshots(tick)
+        due = due and bool(self._peers)
+        if due:
+            self._read_world()
+        # Before the snapshot, which has records of what these spawn.
         self._drain_outboxes()
+        if due:
+            self._send_snapshots(tick)
+            self._last_snapshot_tick = tick
 
-    def _visible(self, tracked: _Tracked, peer: _Peer) -> bool:
-        owner = tracked.replicated.owner
-        return owner is None or owner == peer.slot
+    def _wants(self, peer: _Peer, tracked: _Tracked) -> bool:
+        """Whether a player should hear of an entity it hasn't been told of."""
+        if not self._may_see(peer, tracked):
+            return False
+        interest = self._interest
+        if interest is None or peer.centre is None or _always(peer, tracked):
+            return True
+        place = _place_of(tracked)
+        return place is None or not (
+            peer.centre.get_distance_squared(place) > interest.radius**2
+        )
+
+    @staticmethod
+    def _may_see(peer: _Peer, tracked: _Tracked) -> bool:
+        return tracked.owner is None or tracked.owner == peer.slot
+
+    def _find_centres(self, among: Iterable[_Tracked]) -> None:
+        """Learn where every player is listening from."""
+        interest = self._interest
+        if interest is None:
+            return
+        if interest.centre is not None:
+            for peer in self._peers.values():
+                peer.centre = interest.centre(peer.slot)
+            return
+        slots = {peer.slot: peer for peer in self._peers.values()}
+        for tracked in among:
+            controller = tracked.replicated.controller
+            if controller is not None and controller in slots:
+                place = _place_of(tracked)
+                if place is not None:
+                    slots[controller].centre = place
+
+    def _tell(self, peer: _Peer, tracked: _Tracked) -> None:
+        """Spawn an entity in a player's world, as it was last read."""
+        peer.known[tracked.net_id] = -1
+        self._queue(peer, self._spawn_message(tracked, peer, self._stamped), True)
+
+    def _untell(self, peer: _Peer, net_id: int) -> None:
+        """Despawn an entity from a player's world."""
+        del peer.known[net_id]
+        stamp = to_wire(self._stamped)
+        self._queue(peer, _DESPAWN_MESSAGE.pack(_DESPAWN, stamp, net_id), True)
+
+    def _refocus(self) -> None:
+        """Tell each player of what came within its reach, and what left it."""
+        interest = self._interest
+        if interest is None:
+            return
+        everything = [t for t in self._tracked.values() if t.announced]
+        self._find_centres(everything)
+        if not everything:
+            return
+        nowhere = (np.nan, np.nan)
+        places = [_place_of(tracked) for tracked in everything]
+        # An entity with no place is no distance away, so it is near and never far.
+        points = np.array(
+            [nowhere if place is None else (place.x, place.y) for place in places]
+        )
+        net_ids = np.array([tracked.net_id for tracked in everything])
+        reach = interest.radius**2
+        limit = (interest.radius * (1.0 + interest.margin)) ** 2
+        for peer in self._peers.values():
+            told = peer.known.keys()
+            if peer.centre is None:
+                near, far = set(net_ids.tolist()), set[int]()
+            else:
+                offsets = points - (peer.centre.x, peer.centre.y)
+                squared = (offsets * offsets).sum(axis=1)
+                near = set(net_ids[~(squared > reach)].tolist())
+                far = set(net_ids[squared > limit].tolist())
+                near.update(t.net_id for t in everything if _always(peer, t))
+            for net_id in sorted(told & (far - near)):
+                self._untell(peer, net_id)
+            for net_id in sorted(near - told):
+                tracked = self._by_id[net_id]
+                if self._may_see(peer, tracked):
+                    self._tell(peer, tracked)
 
     def _parts_of(
         self, entity: Entity
@@ -339,8 +526,10 @@ class ReplicationHost:
             logger.error("Out of network ids: entity %s won't replicate", entity.id)
             return
         parts, mask = self._parts_of(entity)
-        tracked = _Tracked(net_id, entity, replicated, parts, mask)
+        header = self._record_header.pack(net_id, mask)
+        tracked = _Tracked(net_id, entity, replicated, parts, mask, header)
         self._tracked[entity.id] = tracked
+        self._by_id[net_id] = tracked
         self._new.append(tracked)
 
     def _on_replicated_added(self, entity: Entity, component: Any) -> None:
@@ -350,6 +539,7 @@ class ReplicationHost:
         tracked = self._tracked.get(entity.id)
         if tracked is not None:
             tracked.parts, tracked.mask = self._parts_of(entity)
+            tracked.header = self._record_header.pack(tracked.net_id, tracked.mask)
 
     def _on_replicated_removed(self, entity: Entity, component: Any) -> None:
         self._forget(entity)
@@ -361,6 +551,7 @@ class ReplicationHost:
         tracked = self._tracked.pop(entity.id, None)
         if tracked is None:
             return
+        del self._by_id[tracked.net_id]
         self._quarantine.append((self._tick + _ID_QUARANTINE_TICKS, tracked.net_id))
         if not tracked.announced:
             # Spawned and removed between snapshots: no client ever heard of it.
@@ -368,10 +559,19 @@ class ReplicationHost:
             return
         self._gone.append(tracked)
 
-    def _refresh_record(self, tracked: _Tracked) -> None:
-        tracked.record = b"".join(
+    def _read(self, tracked: _Tracked) -> None:
+        """Take an entity's state for the next snapshot, noting if it changed."""
+        wire = tracked.header + b"".join(
             [schema.encode(component) for schema, component in tracked.parts]
         )
+        if wire == tracked.wire:
+            return
+        tracked.wire = wire
+        snapshot = self._snapshots + 1
+        if snapshot - tracked.changed > 1 and self._last_snapshot_tick is not None:
+            tracked.still_from, tracked.still_to = tracked.changed, snapshot
+            tracked.still_tick = self._last_snapshot_tick
+        tracked.changed = snapshot
 
     def _spawn_message(self, tracked: _Tracked, peer: _Peer, tick: int) -> bytes:
         name = tracked.replicated.prefab.encode()
@@ -381,8 +581,7 @@ class ReplicationHost:
         return (
             _SPAWN_HEADER.pack(_SPAWN, to_wire(tick), tracked.net_id, len(name), flags)
             + name
-            + self._mask.pack(tracked.mask)
-            + tracked.record
+            + tracked.wire[_NET_ID.size :]
         )
 
     def _announce(self, tick: int) -> None:
@@ -397,22 +596,21 @@ class ReplicationHost:
     def _announce_gone(self, tick: int) -> None:
         self._stamped = max(self._stamped, tick)
         for tracked in self._gone:
-            message = _DESPAWN_MESSAGE.pack(
-                _DESPAWN, to_wire(self._stamped), tracked.net_id
-            )
             for peer in self._peers.values():
-                if self._visible(tracked, peer):
-                    self._queue(peer, message, True)
+                if tracked.net_id in peer.known:
+                    self._untell(peer, tracked.net_id)
         self._gone.clear()
 
     def _announce_new(self) -> None:
+        if self._new:
+            self._find_centres(self._new)
         for tracked in self._new:
             tracked.announced = True
-            self._refresh_record(tracked)
+            tracked.owner = tracked.replicated.owner
+            self._read(tracked)
             for peer in self._peers.values():
-                if self._visible(tracked, peer):
-                    message = self._spawn_message(tracked, peer, self._stamped)
-                    self._queue(peer, message, True)
+                if self._wants(peer, tracked):
+                    self._tell(peer, tracked)
         self._new.clear()
 
     def _queue(self, peer: _Peer, message: bytes, counted: bool) -> None:
@@ -428,64 +626,147 @@ class ReplicationHost:
             if len(outbox) > _MAX_OUTBOX and self._on_backlog is not None:
                 self._on_backlog(peer.peer)
 
+    def _read_world(self) -> None:
+        """Take every entity's state, and settle who hears of which."""
+        for tracked in self._tracked.values():
+            self._read(tracked)
+            if tracked.owner != tracked.replicated.owner:
+                self._change_owner(tracked)
+        self._refocus()
+
     def _send_snapshots(self, tick: int) -> None:
-        tracked_all = list(self._tracked.values())
-        for tracked in tracked_all:
-            tracked.record = b"".join(
-                [schema.encode(component) for schema, component in tracked.parts]
-            )
         self._snapshots += 1
         digest_due = (
             self._digest_every > 0 and self._snapshots % self._digest_every == 0
         )
-        header = _TICK_HEADER.pack(_SNAPSHOT, to_wire(tick))
         for peer in self._peers.values():
-            visible = [t for t in tracked_all if self._visible(t, peer)]
-            self._send_one_snapshot(peer, visible, header)
-            if digest_due:
-                self._send_digest(peer, visible, tick)
+            messages, whole = self._send_one_snapshot(peer, tick)
+            # With records left out, it does not have the state to compare.
+            if digest_due and whole:
+                self._send_digest(peer, messages, tick)
 
-    def _send_one_snapshot(
-        self, peer: _Peer, visible: list[_Tracked], header: bytes
-    ) -> None:
-        if not visible:
-            return
-        start = peer.cursor % len(visible)
-        rotated = visible[start:] + visible[:start]
-        parts = [header]
-        size = len(header)
-        total = 0
-        sent = 0
-        record_header = self._record_header
-        for tracked in rotated:
-            record = tracked.record
-            length = record_header.size + len(record)
+    def _change_owner(self, tracked: _Tracked) -> None:
+        tracked.owner = tracked.replicated.owner
+        for peer in self._peers.values():
+            told = tracked.net_id in peer.known
+            if told and not self._may_see(peer, tracked):
+                self._untell(peer, tracked.net_id)
+            elif not told and self._wants(peer, tracked):
+                self._tell(peer, tracked)
+
+    def _send_one_snapshot(self, peer: _Peer, tick: int) -> tuple[int, bool]:
+        """Send what a player isn't known to have.
+
+        Returns:
+            How many messages it took, and whether everything went.
+        """
+        known, by_id = peer.known, self._by_id
+        net_ids = list(known)
+        start = peer.cursor % len(net_ids) if net_ids else 0
+        if start:
+            net_ids = net_ids[start:] + net_ids[:start]
+        peer.cursor = 0
+        whole = True
+        empty = _SNAPSHOT_HEADER.size + _SECTION_HEADER.size
+        messages = total = 0
+        size = empty
+        carried: list[int] = []
+        # Records that had been still for as long go together, in a section.
+        sections: list[bytes] = []
+        section: list[bytes] = []
+        section_still = 0
+        for position, net_id in enumerate(net_ids):
+            tracked = by_id[net_id]
+            has = known[net_id]
+            if tracked.changed <= has:
+                continue
+            wire = tracked.wire
+            length = len(wire)
             # The first always goes, or one over the budget by itself would hold
             # back everything after it for good.
-            if sent and total + length > self._budget:
+            if total and total + length > self._budget:
+                self.skipped_records += sum(
+                    by_id[left].changed > known[left] for left in net_ids[position:]
+                )
+                peer.cursor = (start + position) % len(net_ids)
+                whole = False
                 break
-            if size + length > _MAX_MESSAGE_BYTES:
-                self._send_unreliable(peer, b"".join(parts))
-                parts = [header]
-                size = len(header)
-            parts.append(record_header.pack(tracked.net_id, tracked.mask))
-            parts.append(record)
-            size += length
             total += length
-            sent += 1
-        if len(parts) > 1:
-            self._send_unreliable(peer, b"".join(parts))
-        self.skipped_records += len(visible) - sent
-        peer.cursor = (start + sent) % len(visible) if sent < len(visible) else 0
+            still = 0
+            if tracked.still_from <= has < tracked.still_to:
+                still = tick - tracked.still_tick
+                if still > _MAX_SECTION:
+                    still = 0
+            if still != section_still or len(section) == _MAX_SECTION:
+                sections.append(_section(section_still, section))
+                section, section_still = [], still
+                size += _SECTION_HEADER.size
+            if size + length > _MAX_MESSAGE_BYTES and carried:
+                sections.append(_section(section_still, section))
+                self._send_message(peer, sections, carried, tick)
+                messages += 1
+                carried, sections, section = [], [], []
+                size = empty
+            section.append(wire)
+            carried.append(net_id)
+            size += length
+        # One with nothing in it keeps the client's clock.
+        if carried or not messages:
+            sections.append(_section(section_still, section))
+            self._send_message(peer, sections, carried, tick)
+            messages += 1
+        return messages, whole
 
-    def _send_unreliable(self, peer: _Peer, message: bytes) -> None:
-        if not self._send(peer.peer, Channel.SNAPSHOT, message):
+    def _send_message(
+        self, peer: _Peer, sections: list[bytes], net_ids: list[int], tick: int
+    ) -> None:
+        number = peer.next_number
+        peer.next_number = (number + 1) % _NUMBERS
+        header = _SNAPSHOT_HEADER.pack(_SNAPSHOT, to_wire(tick), number)
+        if not self._send_unreliable(peer, header + b"".join(sections)):
+            return
+        unacknowledged = peer.unacknowledged
+        unacknowledged[number] = (self._snapshots, net_ids)
+        if len(unacknowledged) > _MAX_UNACKNOWLEDGED:
+            del unacknowledged[next(iter(unacknowledged))]
+
+    def _send_unreliable(self, peer: _Peer, message: bytes) -> bool:
+        accepted = self._send(peer.peer, Channel.SNAPSHOT, message)
+        if not accepted:
             self.dropped_snapshots += 1
+        return accepted
 
-    def _send_digest(self, peer: _Peer, visible: list[_Tracked], tick: int) -> None:
-        crc = _state_crc((t.net_id, t.record) for t in visible)
-        message = _DIGEST_MESSAGE.pack(_DIGEST, to_wire(tick), peer.events_sent, crc)
-        self._send_unreliable(peer, message)
+    def _send_digest(self, peer: _Peer, messages: int, tick: int) -> None:
+        start = self._record_header.size
+        crc = _state_crc(
+            (net_id, self._by_id[net_id].wire[start:]) for net_id in peer.known
+        )
+        self._send_unreliable(
+            peer,
+            _DIGEST_MESSAGE.pack(
+                _DIGEST, to_wire(tick), peer.events_sent, messages % _NUMBERS, crc
+            ),
+        )
+
+
+def _section(still: int, records: list[bytes]) -> bytes:
+    """Pack records whose entities had been still for as many ticks."""
+    if not records:
+        return b""
+    return _SECTION_HEADER.pack(still, len(records)) + b"".join(records)
+
+
+def _always(peer: _Peer, tracked: _Tracked) -> bool:
+    """Whether a player hears of an entity from any distance."""
+    replicated = tracked.replicated
+    return replicated.everywhere or replicated.controller == peer.slot
+
+
+def _place_of(tracked: _Tracked) -> Vector2 | None:
+    entity = tracked.entity
+    if not entity.has_component(Transform):
+        return None
+    return entity.get_component(Transform).world_position
 
 
 def _state_crc(records: Any) -> int:
@@ -496,26 +777,11 @@ def _state_crc(records: Any) -> int:
 
 
 @dataclass(slots=True)
-class _Sample:
-    tick: int
-    record: bytes
-    mask: int
-    # Only the components Python writes: the ones the native interpolator
-    # blends are decoded there. See `ReplicationClient._full_values`.
-    values: dict[int, tuple[Any, ...]]
-
-
-@dataclass(slots=True)
 class _Remote:
     net_id: int
     prefab: str
-    spawn_tick: int
-    history: list[_Sample]
     handle: int
     entity: Entity | None = None
-    parts: dict[int, tuple[ComponentSchema, Any]] | None = None
-    native: dict[int, Any] | None = None
-    applied: bytes | None = None
     gone: bool = False
     controlled: bool = False
 
@@ -575,7 +841,6 @@ class ReplicationClient:
         self._manager = entity_manager
         self._schema = schema
         self._mask = struct.Struct("<" + schema.mask_format)
-        self._record_header = struct.Struct("<H" + schema.mask_format)
         self._spawners = spawners
         self._predicted = predicted_components
         self._on_controlled = on_controlled
@@ -588,24 +853,23 @@ class ReplicationClient:
         self._timeline: list[tuple[int, int, _Remote | _Arrived, bool]] = []
         self._arrivals = itertools.count()
         self._newest_tick: int | None = None
+        # The newest snapshot message kept, and a bit for each of those before.
+        self._newest_number = 0
+        self._received = 0
+        self._unanswered = False
+        # The messages of the newest snapshot that were kept whole.
+        self._snapshot_tick: int | None = None
+        self._snapshot_messages = 0
         self._render_tick: float | None = None
         self._events_received = 0
-        self._by_index = {c.index: c for c in schema.components}
-        # Components whose every field interpolates are decoded, kept and
-        # blended natively; Python writes only the rows that come back.
-        specs = [component.native_spec() for component in schema.components]
-        self._native_indices = frozenset(
-            index for index, (_, fields) in enumerate(specs) if fields is not None
-        )
-        writers = [
-            component.native_writer()
-            if component.index in self._native_indices
-            else None
-            for component in schema.components
-        ]
+        # The records are kept, matched to entities and blended natively.
         self._native: NativeInterpolator = require_extension(
             "ReplicationClient"
-        ).NativeInterpolator(specs, writers, _HISTORY)
+        ).NativeInterpolator(
+            [component.native_spec() for component in schema.components],
+            [component.native_writer() for component in schema.components],
+            _HISTORY,
+        )
         self._handles = itertools.count(1)
         self.malformed = 0
         self.stale_records = 0
@@ -630,11 +894,19 @@ class ReplicationClient:
 
     def latest_records(self) -> dict[int, bytes]:
         """Return the newest state received per known entity, as sent. For tests."""
-        return {
-            net_id: remote.history[-1].record
-            for net_id, remote in self._remotes.items()
-            if remote.history
-        }
+        return dict(self._native.records())
+
+    def take_acks(self) -> bytes | None:
+        """Return the message that tells the host what arrived, or None if nothing has.
+
+        Send it on `Channel.COMMANDS`, once a frame: a `ClientDriver` does. The host
+        repeats what it hasn't heard back about, so without it every snapshot
+        carries the whole world.
+        """
+        if not self._unanswered:
+            return None
+        self._unanswered = False
+        return _ACK_MESSAGE.pack(_ACK, self._newest_number, self._received)
 
     def handle_message(self, channel: int, data: bytes) -> bool:
         """Take a message from the host. Hostile bytes are dropped, never raised.
@@ -705,73 +977,36 @@ class ReplicationClient:
         if self._render_tick is None:
             self._render_tick = tick - self._delay
 
-    def _decode_record(
-        self, data: bytes, offset: int, mask: int, *, every: bool = False
-    ) -> tuple[dict[int, tuple[Any, ...]], int]:
-        """Read one record's payload.
-
-        The natively interpolated components are skipped unless `every`: they
-        decode there, and holding only integers they cannot be invalid.
-
-        Raises:
-            ValueError: If the mask is invalid, it does not fit, or a value is bad.
-        """
-        size = self._schema.payload_size(mask)
-        if size is None or offset + size > len(data):
-            raise ValueError("A record does not fit its message")
-        values: dict[int, tuple[Any, ...]] = {}
-        position = offset
-        native = self._native_indices
-        for component in self._schema.components:
-            if mask >> component.index & 1:
-                if every or component.index not in native:
-                    values[component.index] = component.decode(data, position)
-                position += component.size
-        return values, position
-
-    def _full_values(self, sample: _Sample) -> dict[int, tuple[Any, ...]]:
-        """Decode every component of a sample, the native ones included."""
-        values, _ = self._decode_record(sample.record, 0, sample.mask, every=True)
-        return values
-
     def _on_snapshot(self, data: bytes) -> None:
-        _, wire_tick = _TICK_HEADER.unpack_from(data, 0)
+        _, wire_tick, number = _SNAPSHOT_HEADER.unpack_from(data, 0)
         tick = from_wire(wire_tick, self._newest_tick)
-        offset = _TICK_HEADER.size
-        end = len(data)
-        # Everything is read before anything is kept, so one bad record discards
-        # the message whole rather than leaving part of it.
-        records = []
-        while offset < end:
-            net_id, mask = self._record_header.unpack_from(data, offset)
-            offset += self._record_header.size
-            start = offset
-            values, offset = self._decode_record(data, offset, mask)
-            records.append((net_id, data[start:offset], mask, values))
+        # All of it is kept or, if any of it is bad, none.
+        unknown, stale = self._native.snapshot(data[_SNAPSHOT_HEADER.size :], tick)
         self._see_tick(tick)
-        for net_id, record, mask, values in records:
-            remote = self._remotes.get(net_id)
-            if remote is None:
-                self.unknown_records += 1
-                continue
-            self._add_sample(remote, tick, record, mask, values)
-
-    def _add_sample(
-        self,
-        remote: _Remote,
-        tick: int,
-        record: bytes,
-        mask: int,
-        values: dict[int, tuple[Any, ...]],
-    ) -> None:
-        history = remote.history
-        if tick < remote.spawn_tick or (history and tick <= history[-1].tick):
-            self.stale_records += 1
+        self.unknown_records += unknown
+        self.stale_records += stale
+        if self._snapshot_tick is None or tick > self._snapshot_tick:
+            self._snapshot_tick = tick
+            self._snapshot_messages = 0
+        if unknown:
+            # A spawn still on its way, most likely. Unacknowledged, it comes again.
             return
-        self._native.push(remote.handle, tick, record, mask)
-        history.append(_Sample(tick, record, mask, values))
-        if len(history) > _HISTORY:
-            del history[0]
+        self._acknowledge(number)
+        if tick == self._snapshot_tick:
+            self._snapshot_messages += 1
+
+    def _acknowledge(self, number: int) -> None:
+        self._unanswered = True
+        if not self._received:
+            self._newest_number, self._received = number, 1
+            return
+        ahead = (number - self._newest_number) % _NUMBERS
+        if ahead < _NUMBERS // 2:
+            shifted = self._received << min(ahead, _ACK_BITS)
+            self._received = (shifted | 1) & ((1 << _ACK_BITS) - 1)
+            self._newest_number = number
+        elif _NUMBERS - ahead < _ACK_BITS:
+            self._received |= 1 << (_NUMBERS - ahead)
 
     def _on_spawn(self, data: bytes) -> None:
         _, wire_tick, net_id, name_length, flags = _SPAWN_HEADER.unpack_from(data, 0)
@@ -788,19 +1023,13 @@ class ReplicationClient:
         offset += name_length
         (mask,) = self._mask.unpack_from(data, offset)
         offset += self._mask.size
-        values, end = self._decode_record(data, offset, mask)
-        if end != len(data):
-            raise ValueError("A spawn has trailing bytes")
+        handle = next(self._handles)
+        self._native.begin(handle, net_id, tick, data[offset:], mask)
         self._events_received += 1
         self._see_tick(tick)
-        record = data[offset:end]
-        handle = next(self._handles)
-        self._native.push(handle, tick, record, mask)
         remote = _Remote(
             net_id,
             prefab,
-            tick,
-            [_Sample(tick, record, mask, values)],
             handle,
             controlled=bool(flags & _SPAWN_FLAG_CONTROLLED),
         )
@@ -816,6 +1045,7 @@ class ReplicationClient:
         if remote is None:
             self.unknown_records += 1
             return
+        self._native.end(net_id)
         self._schedule(tick, remote, False)
 
     def _on_event_message(self, data: bytes) -> None:
@@ -830,19 +1060,17 @@ class ReplicationClient:
         self._schedule(tick, _Arrived(layout, values), False)
 
     def _on_digest(self, data: bytes) -> None:
-        _, wire_tick, events_sent, crc = _DIGEST_MESSAGE.unpack(data)
+        _, wire_tick, events_sent, messages, crc = _DIGEST_MESSAGE.unpack(data)
         tick = from_wire(wire_tick, self._newest_tick)
-        comparable = events_sent == self._events_received and all(
-            remote.history and remote.history[-1].tick == tick
-            for remote in self._remotes.values()
+        comparable = (
+            events_sent == self._events_received
+            and self._snapshot_tick == tick
+            and self._snapshot_messages == messages
         )
         if not comparable:
             self.digests_skipped += 1
             return
-        ours = _state_crc(
-            (net_id, remote.history[-1].record)
-            for net_id, remote in self._remotes.items()
-        )
+        ours = _state_crc(self._native.records())
         if ours == crc:
             self.digests_matched += 1
         else:
@@ -859,11 +1087,7 @@ class ReplicationClient:
             return
         self._advance_clock(dt)
         self._run_timeline()
-        render = self._render_tick
-        for remote in self._active.values():
-            if remote.parts:
-                self._apply_interpolated(remote, render)
-        self._native.interpolate(render)
+        self._native.interpolate(self._render_tick)
 
     def _advance_clock(self, dt: float) -> None:
         assert self._render_tick is not None and self._newest_tick is not None
@@ -928,29 +1152,17 @@ class ReplicationClient:
             self._drop(remote)
             return
         remote.entity = entity
-        parts: dict[int, tuple[ComponentSchema, Any]] = {}
-        for schema in self._schema.components:
-            if entity.has_component(schema.component_type):
-                parts[schema.index] = (
-                    schema,
-                    entity.get_component(schema.component_type),
-                )
+        parts: list[tuple[int, Any]] = [
+            (schema.index, entity.get_component(schema.component_type))
+            for schema in self._schema.components
+            if entity.has_component(schema.component_type)
+        ]
         self._active[remote.net_id] = remote
         if remote.controlled and self._on_controlled is not None:
             # Where it starts comes from the spawn. After that, prediction decides.
-            self._write(parts, self._full_values(remote.history[0]))
-            for index, (schema, _) in list(parts.items()):
-                if schema.component_type in self._predicted:
-                    del parts[index]
-        remote.native = {
-            index: component
-            for index, (_, component) in parts.items()
-            if index in self._native_indices
-        }
-        remote.parts = {
-            index: part for index, part in parts.items() if index not in remote.native
-        }
-        self._native.activate(remote.handle, list(remote.native.items()))
+            self._native.place(remote.handle, parts)
+            parts = [part for part in parts if type(part[1]) not in self._predicted]
+        self._native.activate(remote.handle, parts)
         if remote.controlled and self._on_controlled is not None:
             self._on_controlled(entity)
 
@@ -969,57 +1181,3 @@ class ReplicationClient:
                 self._on_controlled(None)
             self._manager.remove_entity(remote.entity.id)
             remote.entity = None
-
-    def _apply_interpolated(self, remote: _Remote, render: float) -> None:
-        history = remote.history
-        parts = remote.parts
-        if not history or parts is None:
-            return
-        newest = history[-1]
-        if render >= newest.tick:
-            # Nothing newer to move toward, so hold the newest rather than guess.
-            if remote.applied is not newest.record:
-                self._write(parts, newest.values)
-                remote.applied = newest.record
-            return
-        index = bisect.bisect_right(history, render, key=_sample_tick)
-        if index == 0:
-            older = history[0]
-            if remote.applied is not older.record:
-                self._write(parts, older.values)
-                remote.applied = older.record
-            return
-        older = history[index - 1]
-        newer = history[index]
-        if older.mask == newer.mask and older.record == newer.record:
-            if remote.applied is not older.record:
-                self._write(parts, older.values)
-                remote.applied = older.record
-            return
-        amount = (render - older.tick) / (newer.tick - older.tick)
-        remote.applied = None
-        for component_index, (schema, component) in parts.items():
-            old_values = older.values.get(component_index)
-            new_values = newer.values.get(component_index)
-            if old_values is None:
-                continue  # It begins with the newer sample.
-            if new_values is None:
-                # It ended here, so it stays as it last was.
-                schema.apply(component, old_values)
-                continue
-            schema.write_blended(component, old_values, new_values, amount)
-        del history[: max(0, index - 2)]
-
-    @staticmethod
-    def _write(
-        parts: dict[int, tuple[ComponentSchema, Any]],
-        values: dict[int, tuple[Any, ...]],
-    ) -> None:
-        for component_index, (schema, component) in parts.items():
-            part_values = values.get(component_index)
-            if part_values is not None:
-                schema.apply(component, part_values)
-
-
-def _sample_tick(sample: _Sample) -> int:
-    return sample.tick

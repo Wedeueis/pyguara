@@ -54,8 +54,13 @@ lower priorities stolen first. On top of it:
 - **Loop points wrap in the mixer**, sample-exact, in the same loop that plays
   the voice: an intro, then `loops` laps of the region (-1 forever). No
   `update()` is needed for them and a frame stall cannot reach them.
-- **Music decodes off the frame**, on a worker thread, and starts when ready,
-  fading in; `is_music_playing()` is true while it decodes.
+- **Music is decoded as it is heard**, by a thread for each track that stays
+  about a second ahead, and starts once the first quarter of that is ready.
+  `is_music_playing()` is true meanwhile. A track costs that second in memory
+  however long it is, and is read from where it lies, in a `.pak` too if it is
+  stored there uncompressed, as `pyguara build --pack` stores `.ogg`, `.mp3`
+  and `.flac`. `mixer.music_missed` counts the frames that were silent because
+  they were not decoded in time.
 - **It also reads `.flac`**, which the default backend's loader does not.
 - **A clip must come through `NativeSoundLoader`**, which bootstrap registers
   for this backend, given the system's mixer: clips are converted to the rate
@@ -154,8 +159,8 @@ nobody can hear.
 
 ## Music
 
-`play_music(path, loop=True, fade_ms=1000)` streams one track at a time from
-disk (pygame's `mixer.music`). `stop_music`, `pause_music`, `resume_music`
+`play_music(path, loop=True, fade_ms=1000)` streams one track at a time.
+`stop_music`, `pause_music`, `resume_music`
 and `is_music_playing` control it; `get_current_music()` returns the path
 `AudioManager` last started, or `None`.
 
@@ -182,14 +187,13 @@ audio.set_music_layer(2, 1.0, fade_ms=800)  # a fight starts
 audio.set_music_layer(2, 0.0, fade_ms=3000)  # and ends
 ```
 
-- **A crossfade starts once the new track has decoded.** Until then the old
-  one plays on at full level, so a long decode leaves no gap. If the new
-  track fails to decode, the old one carries on.
-- **Layers start together, on one sample,** after every one of them has
-  decoded. A shorter layer is padded with silence to the longest, so looping
-  layers stay in step.
+- **A crossfade starts once the new track is ready to.** Until then the old
+  one plays on at full level, so there is no gap. If the new track fails to
+  decode, the old one carries on.
+- **Layers start together, on one sample, and stay together.** A shorter layer
+  is padded with silence to the longest, so looping layers stay in step.
 - A level moves over `fade_ms`, ramped per sample in the mixer. A level set
-  while the piece is still decoding is where that layer starts.
+  before the piece has started is where that layer starts.
 - `get_music_layers()` returns the current paths, one per layer.
   `get_current_music()` returns the first.
 - `set_music_layer` raises `IndexError` for a layer the music doesn't have,

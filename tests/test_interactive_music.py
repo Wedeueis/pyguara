@@ -218,7 +218,7 @@ def test_a_layer_the_music_does_not_have_is_refused(
 
 def test_layers_and_levels_must_match(system: NativeAudioSystem, low: str) -> None:
     with pytest.raises(ValueError, match="as many"):
-        system.mixer.play_music_layers_bytes([b"x"], ["a.wav"], [1.0, 1.0])
+        system.mixer.play_music([("a.wav", b"x")], [1.0, 1.0])
 
 
 def test_stopping_fades_every_layer(
