@@ -290,7 +290,7 @@ def test_the_vector_of_a_stick(game: _Game) -> None:
         ("walk_down", GamepadAxis.LEFT_STICK_Y),
     ):
         game.input.register_action(name, ActionType.ANALOG)
-        game.input.bind_input(InputDevice.GAMEPAD, axis.value, name)
+        game.input.bind_input(InputDevice.GAMEPAD, axis, name)
     game.stick(GamepadAxis.LEFT_STICK_X, -0.5)
     names = ("walk_left", "walk_right", "walk_up", "walk_down")
     assert game.input.get_vector(*names) == Vector2(-0.5, 0.0)

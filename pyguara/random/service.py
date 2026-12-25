@@ -44,14 +44,15 @@ class RandomService:
         For replay: playback puts the service back on the root seed the
         recording ran under, before the first frame.
 
-        Streams are dropped, not reseeded in place, so the next
-        `stream(name)` derives from the new root as a fresh service would.
+        A stream that somebody holds is the same object afterwards, and draws
+        what a fresh service of this root would draw under its name.
 
         Args:
             root_seed: The new root seed.
         """
         self._root_seed = root_seed
-        self._streams = {}
+        for name, stream in self._streams.items():
+            stream.reseed(self._derive_seed(name))
 
     def stream(self, name: str) -> RandomStream:
         """Get the named stream, creating it deterministically on first use."""
@@ -73,10 +74,27 @@ class RandomService:
         }
 
     def restore_state(self, state: Mapping[str, Any]) -> None:
-        """Restore a snapshot previously returned by `get_state()`."""
-        self._root_seed = state["root_seed"]
-        self._streams = {}
+        """Restore a snapshot previously returned by `get_state()`.
+
+        A stream that somebody holds is the same object afterwards. One the
+        snapshot does not name had drawn nothing then, and starts again.
+
+        Args:
+            state: The snapshot, which may have been through JSON. One that
+                cannot be read raises, and changes nothing.
+
+        Raises:
+            ValueError: If its root seed is not a whole number.
+        """
+        root_seed = state["root_seed"]
+        if type(root_seed) is not int:
+            raise ValueError(f"root_seed must be a whole number, got {root_seed!r}")
+        restored = {}
         for name, stream_state in state.get("streams", {}).items():
-            stream = RandomStream()
-            stream.restore_state(stream_state)
-            self._streams[name] = stream
+            # Into a stream of its own first, so that a bad one changes nothing.
+            read = RandomStream()
+            read.restore_state(stream_state)
+            restored[name] = read.get_state()
+        self.reseed(root_seed)
+        for name, stream_state in restored.items():
+            self.stream(name).restore_state(stream_state)

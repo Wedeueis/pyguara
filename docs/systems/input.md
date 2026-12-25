@@ -38,13 +38,13 @@ Use the constants in `pyguara.input.keys` (`SPACE`, `A`, `LEFT`, `F1`, …), not
 
 ## Actions
 
-`register_action(name, action_type, deadzone=0.1)` defines what an action *is*:
+`register_action(name, action_type, deadzone=0.0)` defines what an action *is*:
 
 | `ActionType` | Fires when |
 | --- | --- |
 | `PRESS` | the input goes down |
 | `RELEASE` | the input comes up |
-| `HOLD` | the input goes down *and* when it comes up (value `1.0` then `0.0`) |
+| `HOLD` | the input goes down *and* when the last key holding it comes up (value `1.0` then `0.0`) |
 | `ANALOG` | a bound gamepad axis moves (value is the post-deadzone axis position) |
 
 An `ANALOG` action only responds to a bound **axis**; a digital key bound to
@@ -72,6 +72,8 @@ charge = min(input_manager.held_for("attack") / 1.5, 1.0)
 | --- | --- |
 | `was_pressed_within(action, seconds, player=0)` | whether the action was pressed, or a gesture of that name made, that recently |
 | `consume_press(action, seconds, player=0)` | the same, and takes the press so it is not answered again |
+| `just_pressed(action, player=0)` | whether it was pressed, or a gesture of that name made, this frame |
+| `just_released(action, player=0)` | whether it was let go of this frame |
 | `is_held(action, player=0)` | whether any key or button holds it down |
 | `held_for(action, player=0)` | how long it has been held, 0 while up |
 
@@ -79,8 +81,13 @@ These track every registered action whatever its `ActionType`, and per
 player when a `PlayerRouter` is in use. An action bound to two keys is held
 until both are up. A release lets go of what its key pressed even after
 the context has changed, and an unplugged pad lets go of everything it held.
-`reset_timing()` forgets all of it; a replay calls it as it starts and when
-it rewinds.
+`reset_timing()` forgets all of it, and `let_go()` first tells the game that
+what is held no longer is; a replay does that as it starts, rewinds and ends.
+
+`just_pressed` and `just_released` also work in `fixed_update()`. There they
+count from the last fixed update, so a press is new to exactly one of them
+whether a frame runs three or none. They raise `KeyError` for a name that is
+no action or gesture.
 
 ## Gestures
 
@@ -116,8 +123,15 @@ lists them.
 
 ```python
 input_manager.bind_input(InputDevice.KEYBOARD, SPACE, "jump")
-input_manager.bind_input(InputDevice.GAMEPAD, GamepadButton.A.value, "jump")
+input_manager.bind_input(InputDevice.GAMEPAD, GamepadButton.A, "jump")
+input_manager.bind_input(InputDevice.GAMEPAD, GamepadAxis.LEFT_STICK_X, "steer")
 ```
+
+Name a pad's buttons and axes by their enums: `A` and the left stick are both
+number 0. A binding on an axis is kept under `InputDevice.GAMEPAD_AXIS`, which
+is what a query or an export shows, so rebinding a button never touches a
+stick. A bare number for an `ANALOG` action on a pad raises `ValueError`, as
+it could mean either.
 
 A key may carry several actions and an action may have several keys. The
 manager owns a `KeyBindingManager`; reach it for queries and rebinding through
@@ -143,7 +157,8 @@ input_manager.set_context(InputContext.GAMEPLAY) # imperative alias
 The manager starts in `InputContext.GAMEPLAY`. Contexts are
 `GAMEPLAY`, `UI`, `MENU`, `DEBUG`. Changing to a different context publishes an
 `InputContextChangedEvent` (`old_context`, `new_context`); setting the context
-it already holds is a no-op and publishes nothing. A binding registered for a
+it already holds is a no-op and publishes nothing. A key held across a change
+still belongs to the context it was pressed in, and its release is sent there. A binding registered for a
 context that is never made active never fires.
 
 ## Events
@@ -155,7 +170,7 @@ manager that emitted them).
 | --- | --- |
 | `OnActionEvent` | `action_name`, `context`, `value`, `player` |
 | `OnRawKeyEvent` | `key_code`, `is_down`, `modifiers` |
-| `OnMouseEvent` | `position`, `button`, `is_down`, `is_motion` |
+| `OnMouseEvent` | `position`, `button`, `is_down`, `is_motion`, `motion`, `modifiers` |
 | `InputContextChangedEvent` | `old_context`, `new_context` |
 | `GamepadButtonEvent` | `controller_id`, `button`, `is_pressed` |
 | `GamepadAxisEvent` | `controller_id`, `axis`, `value`, `previous_value` |
@@ -189,8 +204,21 @@ to one physical device by its backend's device id (SDL's on pygame,
 gilrs's on wgpu) for as long as that device is
 plugged in, so unplugging one controller never renumbers the others. A slot is
 freed on disconnect and reused by the next controller to connect.
-`GamepadConfig` (constructor argument) tunes `deadzone`, `trigger_deadzone`,
-`axis_sensitivity` and `vibration_enabled`.
+`GamepadConfig` tunes `enabled`, `deadzone`, `trigger_deadzone`,
+`axis_sensitivity` and `vibration_enabled`. `rumble(..., duration_ms=0)` goes
+on until the next call.
+
+A stick's deadzone is a circle, and what is past it counts from 0, so nothing
+jumps at its edge. An action's own `deadzone` is taken off after that.
+
+A game's settings live in the `input` section of its config, and take effect
+at once when changed through `ConfigManager.update_setting()`:
+
+| Setting | Governs |
+| --- | --- |
+| `gamepad_enabled` | whether pads are read at all |
+| `gamepad_deadzone` | `GamepadConfig.deadzone`, for the sticks |
+| `mouse_sensitivity` | `OnMouseEvent.motion`, how far the mouse moved. `position` is where the pointer is, and is never scaled |
 
 **A game sees its gamepads only while its window has focus.** On the wgpu
 backend pads are read through gilrs, whose Windows backend (Windows.Gaming.Input)
@@ -227,7 +255,7 @@ router.assign(InputDevice.KEYBOARD, None, 0)   # keyboard plays as player 0
 | a pad is unplugged | the same |
 
 `router.is_pressed(action, player)` and `value_for(action, player)` read
-each player's last action values. A player who leaves reads as released,
+whether each player holds an action down, and how far an axis is. A player who leaves reads as released,
 unless another device still drives them.
 
 ## Rebinding and persistence

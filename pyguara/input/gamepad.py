@@ -1,6 +1,7 @@
 """Gamepad/Controller management system."""
 
 import contextlib
+import math
 
 from pyguara.events.dispatcher import EventDispatcher
 from pyguara.input.events import (
@@ -18,6 +19,29 @@ from pyguara.input.types import (
 from pyguara.log import get_logger
 
 logger = get_logger(__name__)
+
+_OTHER_AXIS = {
+    GamepadAxis.LEFT_STICK_X: GamepadAxis.LEFT_STICK_Y,
+    GamepadAxis.LEFT_STICK_Y: GamepadAxis.LEFT_STICK_X,
+    GamepadAxis.RIGHT_STICK_X: GamepadAxis.RIGHT_STICK_Y,
+    GamepadAxis.RIGHT_STICK_Y: GamepadAxis.RIGHT_STICK_X,
+}
+"""Each stick axis, and the one that makes a stick of it."""
+
+
+def past_deadzone(value: float, deadzone: float) -> float:
+    """Return how far `value` goes beyond a deadzone, on a scale up to 1.
+
+    It starts from 0 at the edge, so nothing jumps there.
+
+    Args:
+        value: From -1 to 1. Anything not finite counts as 0.
+        deadzone: From 0 up to 1, which leaves nothing.
+    """
+    if not math.isfinite(value) or abs(value) <= deadzone or deadzone >= 1.0:
+        return 0.0
+    felt = min(1.0, (abs(value) - deadzone) / (1.0 - deadzone))
+    return math.copysign(felt, value)
 
 
 class GamepadManager:
@@ -65,11 +89,61 @@ class GamepadManager:
         self._joysticks: dict[int, IJoystick] = {}
         self._instance_ids: dict[int, int] = {}
 
+        # The live pads, put aside while a replay is feeding its own.
+        self._aside: dict[int, GamepadState] | None = None
+
+        if self._config.enabled:
+            self._open()
+
+    @property
+    def config(self) -> GamepadConfig:
+        """The settings in use. A change holds from the next `update()`."""
+        return self._config
+
+    def _open(self) -> None:
+        """Start watching for pads, and take in those already there."""
         if not self._input_backend.is_initialized():
             self._input_backend.init_joysticks()
-
-        # Initial device scan
         self._scan_devices()
+
+    def begin_replay(self) -> None:
+        """Answer queries from what a replay feeds, not from the live pads."""
+        if self._aside is None:
+            self._aside = self._controllers
+        self._controllers = {}
+
+    def end_replay(self) -> None:
+        """Go back to the live pads. What changed meanwhile fires on `update()`."""
+        if self._aside is not None:
+            self._controllers = self._aside
+            self._aside = None
+
+    def feed_button(
+        self, controller_id: int, button: GamepadButton, down: bool
+    ) -> None:
+        """Set a button of a replayed pad."""
+        self._fed(controller_id).button_states[button] = down
+
+    def feed_axis(self, controller_id: int, axis: GamepadAxis, value: float) -> float:
+        """Set an axis of a replayed pad.
+
+        Returns:
+            What it was.
+        """
+        values = self._fed(controller_id).axis_values
+        previous, values[axis] = values[axis], value
+        return previous
+
+    def feed_disconnected(self, controller_id: int) -> None:
+        """Unplug a replayed pad."""
+        self._controllers.pop(controller_id, None)
+
+    def _fed(self, controller_id: int) -> GamepadState:
+        """Return a replayed pad, which its first event plugs in."""
+        return self._controllers.setdefault(
+            controller_id,
+            GamepadState(controller_id, instance_id=-1, name="replayed gamepad"),
+        )
 
     def _allocate_controller_id(self) -> int:
         """Return the lowest slot number not currently assigned to a controller."""
@@ -176,8 +250,13 @@ class GamepadManager:
 
         Call this once per frame, typically from InputManager.update().
         """
+        if not self._config.enabled:
+            if self._joysticks:
+                self._close()
+            return
+
         # Check for hot-plug events
-        self._scan_devices()
+        self._open()
 
         # Update each connected controller
         for controller_id, joystick in self._joysticks.items():
@@ -244,40 +323,20 @@ class GamepadManager:
             state: The current gamepad state.
         """
         num_axes = joystick.get_numaxes()
+        raw = {
+            axis: joystick.get_axis(axis.value)
+            for axis in GamepadAxis
+            if axis.value < num_axes
+        }
 
-        for axis in GamepadAxis:
-            axis_index = axis.value
-
-            # Skip axes that don't exist on this controller
-            if axis_index >= num_axes:
-                continue
-
-            # Get raw axis value
-            raw_value = joystick.get_axis(axis_index)
-
-            # Apply deadzone
-            deadzone = (
-                self._config.trigger_deadzone
-                if axis in (GamepadAxis.LEFT_TRIGGER, GamepadAxis.RIGHT_TRIGGER)
-                else self._config.deadzone
-            )
-
-            if abs(raw_value) < deadzone:
-                processed_value = 0.0
-            else:
-                # Scale value to account for deadzone
-                sign = 1 if raw_value > 0 else -1
-                processed_value = sign * (abs(raw_value) - deadzone) / (1.0 - deadzone)
-                processed_value = max(-1.0, min(1.0, processed_value))
-
-            # Apply sensitivity multiplier
-            processed_value *= self._config.axis_sensitivity
-
-            # Get previous value
+        for axis, processed_value in self._processed(raw).items():
             previous_value = state.axis_values.get(axis, 0.0)
 
-            # Fire event if value changed significantly (avoid spamming)
-            if abs(processed_value - previous_value) > 0.01:
+            # A small move is not worth an event, except the last one: a
+            # stick let go of slowly would rest just off the centre for ever.
+            if abs(processed_value - previous_value) > 0.01 or (
+                processed_value != previous_value and abs(processed_value) in (0.0, 1.0)
+            ):
                 state.axis_values[axis] = processed_value
 
                 event = GamepadAxisEvent(
@@ -288,6 +347,35 @@ class GamepadManager:
                     source=self,
                 )
                 self._event_dispatcher.dispatch(event)
+
+    def _processed(self, raw: dict[GamepadAxis, float]) -> dict[GamepadAxis, float]:
+        """Apply the deadzones and the sensitivity to a pad's axes.
+
+        A stick's deadzone is a circle, measured over both its axes, so it is
+        as easy to push diagonally as straight.
+
+        Args:
+            raw: What the pad reports.
+
+        Returns:
+            The same axes, each from -1 to 1 and 0 inside the deadzone.
+        """
+        scales = {
+            axis: past_deadzone(value, self._config.trigger_deadzone)
+            for axis, value in raw.items()
+            if axis not in _OTHER_AXIS
+        }
+        for axis, other in _OTHER_AXIS.items():
+            if axis not in raw:
+                continue
+            x, y = raw[axis], raw.get(other, 0.0)
+            pushed = math.hypot(x, y)
+            felt = past_deadzone(pushed, self._config.deadzone)
+            scales[axis] = x * (felt / pushed) if felt > 0.0 else 0.0
+        return {
+            axis: max(-1.0, min(1.0, scales[axis] * self._config.axis_sensitivity))
+            for axis in raw
+        }
 
     def get_button(self, controller_id: int, button: GamepadButton) -> bool:
         """Check if a button is currently pressed.
@@ -386,12 +474,10 @@ class GamepadManager:
         joystick = self._joysticks[controller_id]
 
         try:
-            # IJoystick protocol includes rumble method
             return joystick.rumble(low_frequency, high_frequency, duration_ms)
         except Exception:
-            pass
-
-        return False
+            logger.warning("Gamepad %d could not rumble", controller_id, exc_info=True)
+            return False
 
     def stop_rumble(self, controller_id: int) -> bool:
         """Stop controller rumble/vibration.
@@ -405,11 +491,14 @@ class GamepadManager:
         return self.rumble(controller_id, 0.0, 0.0, 0)
 
     def shutdown(self) -> None:
-        """Shutdown the gamepad manager and clean up resources."""
-        for controller_id in list(self._joysticks.keys()):
-            self._disconnect_controller(controller_id)
-
+        """Let go of every pad and of the backend. Safe to call twice."""
+        self.end_replay()
+        self._close()
         if self._input_backend.is_initialized():
             self._input_backend.quit_joysticks()
 
-        logger.info("Shutdown complete")
+    def _close(self) -> None:
+        """Disconnect every pad, its rumble stopped."""
+        for controller_id in list(self._joysticks):
+            self.stop_rumble(controller_id)
+            self._disconnect_controller(controller_id)

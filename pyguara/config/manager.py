@@ -13,6 +13,7 @@ from pathlib import Path
 from types import UnionType
 from typing import Any, TypeVar, Union, get_args, get_origin, get_type_hints
 
+from pyguara.common.files import write_atomic
 from pyguara.config.events import (
     OnConfigurationChanged,
     OnConfigurationLoaded,
@@ -251,11 +252,8 @@ class ConfigManager:
 
         try:
             target_path.parent.mkdir(parents=True, exist_ok=True)
-            # Beside it, then over it: a crash halfway leaves the old settings.
-            partial = target_path.with_name(target_path.name + ".tmp")
-            with open(partial, "w", encoding="utf-8") as handle:
-                json.dump(self._document(), handle, indent=4)
-            os.replace(partial, target_path)
+            document = json.dumps(self._document(), indent=4)
+            write_atomic(target_path, document.encode("utf-8"))
         except (OSError, TypeError) as error:
             if self._logger:
                 self._logger.error(f"Failed to save config to {target_path}: {error}")

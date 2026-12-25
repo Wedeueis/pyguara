@@ -4,17 +4,15 @@ from __future__ import annotations
 
 import contextlib
 import os
-import tempfile
 from datetime import UTC, datetime
 
 import platformdirs
 
+from pyguara.common.files import TEMP_PREFIX, write_atomic
 from pyguara.log import get_logger
 from pyguara.persistence.types import DEFAULT_MAX_SAVE_BYTES, SaveTooLargeError
 
 logger = get_logger(__name__)
-
-_TEMP_PREFIX = ".tmp_"
 
 # `{key}.save.bak` holds the value this key had before the most recent
 # write, so a save that is valid-but-unreadable (bit-rot, a bad migration,
@@ -25,20 +23,6 @@ _BACKUP_SUFFIX = ".bak"
 # A primary that failed to decode is moved aside under this suffix rather
 # than deleted, so it can still be inspected after the fact.
 _CORRUPT_SUFFIX = ".corrupt"
-
-
-def _write_all(fd: int, data: bytes) -> None:
-    """Write every byte of `data`; one `os.write` may take only some of them.
-
-    Raises:
-        OSError: If a write fails, or takes nothing.
-    """
-    remaining = memoryview(data)
-    while remaining:
-        written = os.write(fd, remaining)
-        if written <= 0:
-            raise OSError(f"The disk took none of the last {len(remaining)} bytes")
-        remaining = remaining[written:]
 
 
 def require_directory_name(name: str, what: str) -> str:
@@ -61,59 +45,6 @@ def require_directory_name(name: str, what: str) -> str:
             f"'/', '\\' or ':', got {name!r}"
         )
     return name
-
-
-def _atomic_write_bytes(path: str, data: bytes) -> None:
-    """Atomically write bytes to a file using write-to-temp-then-rename.
-
-    This ensures that the target file is never left in a partial state.
-    If a crash occurs during the write, only the temp file is affected;
-    the previous contents of ``path`` remain intact until the rename.
-
-    Args:
-        path: The target file path.
-        data: The bytes to write.
-
-    Raises:
-        OSError: If the write or rename fails.
-    """
-    dir_path = os.path.dirname(path) or "."
-
-    # Create temp file in the same directory to ensure same filesystem
-    fd, temp_path = tempfile.mkstemp(dir=dir_path, prefix=_TEMP_PREFIX)
-    try:
-        _write_all(fd, data)
-        os.fsync(fd)  # Ensure data is flushed to disk
-        os.close(fd)
-        fd = -1  # Mark as closed
-
-        # Atomic rename (on POSIX systems)
-        os.replace(temp_path, path)
-    except Exception:
-        # Clean up temp file on failure
-        if fd >= 0:
-            os.close(fd)
-        if os.path.exists(temp_path):
-            os.remove(temp_path)
-        raise
-
-    # Flush the rename itself so the swap survives a crash, not just the
-    # bytes inside the file. Windows has no `os.O_DIRECTORY` and can't open a
-    # directory to sync it, so there the rename is all there is; reading the
-    # missing flag raised AttributeError, which the OSError below never caught.
-    directory_flag = getattr(os, "O_DIRECTORY", None)
-    if directory_flag is None:
-        return
-    try:
-        dir_fd = os.open(dir_path, directory_flag)
-        try:
-            os.fsync(dir_fd)
-        finally:
-            os.close(dir_fd)
-    except OSError:
-        # Directory fsync is a durability nicety; where it is not permitted
-        # the rename still stands.
-        pass
 
 
 def user_data_path(
@@ -233,7 +164,7 @@ class FileStorageBackend:
         except OSError:
             return
         for name in entries:
-            if name.startswith(_TEMP_PREFIX):
+            if name.startswith(TEMP_PREFIX):
                 with contextlib.suppress(OSError):
                     os.remove(os.path.join(self.base_path, name))
 
@@ -285,7 +216,7 @@ class FileStorageBackend:
         self._rotate_backup(path, key)
         try:
             os.makedirs(self.base_path, exist_ok=True)
-            _atomic_write_bytes(path, blob)
+            write_atomic(path, blob)
             logger.debug("Saved '%s' (%d bytes)", key, len(blob))
             return True
         except OSError as e:
@@ -310,7 +241,7 @@ class FileStorageBackend:
         if not os.path.exists(path):
             return
         try:
-            _atomic_write_bytes(path + _BACKUP_SUFFIX, self._read(path, key))
+            write_atomic(path + _BACKUP_SUFFIX, self._read(path, key))
         except (OSError, SaveTooLargeError) as e:
             logger.warning("Could not back up '%s' before overwriting: %s", key, e)
 

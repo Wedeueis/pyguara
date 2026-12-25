@@ -6,14 +6,26 @@ Handles saving and loading replay data to/from files.
 from __future__ import annotations
 
 import gzip
+import io
 import json
+import zlib
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
+from pyguara.common.files import write_atomic
+from pyguara.input.types import GamepadAxis, GamepadButton
 from pyguara.log import get_logger
-from pyguara.replay.types import ReplayData
+from pyguara.replay.types import (
+    FORMAT_VERSION,
+    InputEventType,
+    ReplayData,
+    ReplayMetadata,
+)
 
 logger = get_logger(__name__)
+
+MAX_REPLAY_BYTES = 256 * 1024 * 1024
+"""The largest replay read, before and after decompression: hours of play."""
 
 
 class ReplaySerializer:
@@ -26,23 +38,9 @@ class ReplaySerializer:
     EXTENSION = ".replay"
     COMPRESSED_EXTENSION = ".replay.gz"
 
-    # Highest replay format version this serializer can read. Replay has no
-    # migration layer (unlike persistence): a newer file is refused, not upgraded.
-    #
-    # Reading v1, v2 and v3 needs no migration either way. v2 only added
-    # an optional `controller_id` to gamepad events, which a v1 file simply
-    # does not carry and which decodes as None -- the single-pad case, and
-    # how every v1 replay behaved anyway. v3 added `native_store`, which an
-    # older file does not carry and which decodes as "" -- "unknown", which
-    # playback treats as "do not refuse" rather than as "python".
-    #
-    # **Bump this with `ReplayRecorder.FORMAT_VERSION`, in the same
-    # commit.** They are two halves of one number, and moving only the
-    # recorder makes every freshly recorded replay unloadable by the
-    # serializer that just wrote it.
-    # `tests/integration/test_replay_wiring.py` catches that, which is how
-    # it was caught.
-    SUPPORTED_VERSION = 3
+    # The newest format version it reads. There is no migration layer, so a
+    # newer file is refused, not upgraded.
+    SUPPORTED_VERSION = FORMAT_VERSION
 
     def save(
         self,
@@ -78,15 +76,10 @@ class ReplaySerializer:
         # to_dict() / json.dumps() failures are programmer errors in the data
         # model, not runtime conditions -- let them raise. Only I/O is caught.
         data = replay_data.to_dict()
-        json_str = json.dumps(data, separators=(",", ":"))
+        document = json.dumps(data, separators=(",", ":")).encode("utf-8")
 
         try:
-            if compress:
-                with gzip.open(file_path, "wt", encoding="utf-8") as f:
-                    f.write(json_str)
-            else:
-                with open(file_path, "w", encoding="utf-8") as f:
-                    f.write(json_str)
+            write_atomic(file_path, gzip.compress(document) if compress else document)
         except OSError as e:
             logger.error(f"Failed to save replay: {e}")
             return False
@@ -101,52 +94,31 @@ class ReplaySerializer:
             path: File path to load from.
 
         Returns:
-            Loaded replay data, or None if load failed.
+            Loaded replay data, or None if load failed: the file is missing,
+            damaged, too large or from a newer engine. The log says which.
         """
+        document = self._read(path)
+        if document is None:
+            return None
         try:
-            file_path = Path(path)
-
-            if not file_path.exists():
-                logger.error(f"Replay file not found: {path}")
-                return None
-
-            # Determine if compressed based on extension
-            if str(file_path).endswith(".gz"):
-                with gzip.open(file_path, "rt", encoding="utf-8") as f:
-                    json_str = f.read()
-            else:
-                with open(file_path, encoding="utf-8") as f:
-                    json_str = f.read()
-
-            # Parse JSON
-            data = json.loads(json_str)
-
-            raw_meta = data.get("metadata") if isinstance(data, dict) else None
-            file_version = (
-                raw_meta.get("version", 1) if isinstance(raw_meta, dict) else 1
-            )
-            if file_version > self.SUPPORTED_VERSION:
+            # First, so that a newer file is called newer and not damaged.
+            version = ReplayMetadata.from_dict(document.get("metadata", {})).version
+            if version > self.SUPPORTED_VERSION:
                 logger.error(
-                    f"Replay format v{file_version} in {file_path} is newer than "
+                    f"Replay format v{version} in {path} is newer than "
                     f"the supported v{self.SUPPORTED_VERSION}; cannot load"
                 )
                 return None
-
-            # Convert to ReplayData
-            replay_data = ReplayData.from_dict(data)
-
-            logger.info(
-                f"Loaded replay: {replay_data.metadata.frame_count} frames "
-                f"from {file_path}"
-            )
-            return replay_data
-
-        except json.JSONDecodeError as e:
-            logger.error(f"Invalid replay file format: {e}")
+            replay_data = ReplayData.from_dict(document)
+            _check_pads(replay_data)
+        except ValueError as error:
+            logger.error(f"Invalid replay file {path}: {error}")
             return None
-        except (OSError, gzip.BadGzipFile) as e:
-            logger.error(f"Failed to load replay: {e}")
-            return None
+
+        logger.info(
+            f"Loaded replay: {replay_data.metadata.frame_count} frames from {path}"
+        )
+        return replay_data
 
     def get_metadata(self, path: str) -> dict | None:
         """Read just the metadata block from a replay file.
@@ -161,26 +133,62 @@ class ReplaySerializer:
         Returns:
             Metadata dictionary, or None if the file is missing or unreadable.
         """
-        try:
-            file_path = Path(path)
-
-            if not file_path.exists():
-                return None
-
-            if str(file_path).endswith(".gz"):
-                with gzip.open(file_path, "rt", encoding="utf-8") as f:
-                    json_str = f.read()
-            else:
-                with open(file_path, encoding="utf-8") as f:
-                    json_str = f.read()
-
-            data = json.loads(json_str)
-            metadata: Any = data.get("metadata") if isinstance(data, dict) else None
-            return metadata if isinstance(metadata, dict) else None
-
-        except (OSError, json.JSONDecodeError, gzip.BadGzipFile) as e:
-            logger.error(f"Failed to read replay metadata: {e}")
+        document = self._read(path)
+        if document is None:
             return None
+        metadata = document.get("metadata")
+        return metadata if isinstance(metadata, dict) else None
+
+    def _read(self, path: str) -> dict[str, Any] | None:
+        """Read a file's JSON object, or say in the log why it cannot be."""
+        try:
+            with open(path, "rb") as file:
+                data = _read_bounded(file)
+            if str(path).endswith(".gz"):
+                with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
+                    data = _read_bounded(stream)
+            document = json.loads(data)
+        except FileNotFoundError:
+            logger.error(f"Replay file not found: {path}")
+        except (OSError, EOFError, zlib.error) as error:
+            logger.error(f"Failed to read replay {path}: {error}")
+        except (ValueError, RecursionError) as error:
+            logger.error(f"Invalid replay file {path}: {error}")
+        else:
+            if isinstance(document, dict):
+                return document
+            logger.error(f"Invalid replay file {path}: not a JSON object")
+        return None
+
+
+def _read_bounded(stream: BinaryIO | gzip.GzipFile) -> bytes:
+    """Read a stream to its end, unless that is too far.
+
+    Raises:
+        ValueError: If there are more than `MAX_REPLAY_BYTES`.
+    """
+    data = stream.read(MAX_REPLAY_BYTES + 1)
+    if len(data) > MAX_REPLAY_BYTES:
+        raise ValueError(f"it holds more than {MAX_REPLAY_BYTES} bytes")
+    return data
+
+
+def _check_pads(replay: ReplayData) -> None:
+    """Refuse a gamepad button or axis there is no such thing as.
+
+    Raises:
+        ValueError: If there is one.
+    """
+    known = {
+        InputEventType.GAMEPAD_BUTTON_DOWN: {button.value for button in GamepadButton},
+        InputEventType.GAMEPAD_BUTTON_UP: {button.value for button in GamepadButton},
+        InputEventType.GAMEPAD_AXIS: {axis.value for axis in GamepadAxis},
+    }
+    for frame in replay.frames:
+        for event in frame.events:
+            codes = known.get(event.event_type)
+            if codes is not None and event.code not in codes:
+                raise ValueError(f"{event.event_type.name} has no code {event.code}")
 
 
 def save_replay(replay_data: ReplayData, path: str, compress: bool = True) -> bool:

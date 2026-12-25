@@ -4,6 +4,7 @@ Provides tools for recording game input and playing it back deterministically,
 useful for debugging, testing, and sharing gameplay.
 """
 
+from pyguara.replay.checksum import world_checksum
 from pyguara.replay.controls import ReplayControls
 from pyguara.replay.library import ReplayEntry, ReplayLibrary
 from pyguara.replay.player import ReplayPlayer
@@ -19,6 +20,7 @@ from pyguara.replay.types import (
     RecordedInputEvent,
     ReplayData,
     ReplayMetadata,
+    ReplayStart,
     ReplayState,
 )
 
@@ -29,6 +31,7 @@ __all__ = [
     "RecordedInputEvent",
     "ReplayData",
     "ReplayMetadata",
+    "ReplayStart",
     "ReplayState",
     # Library
     "ReplayEntry",
@@ -41,5 +44,6 @@ __all__ = [
     # Serializer
     "ReplaySerializer",
     "load_replay",
+    "world_checksum",
     "save_replay",
 ]

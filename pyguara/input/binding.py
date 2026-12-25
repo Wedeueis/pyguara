@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from pyguara.input.types import (
     BindingConflict,
     ConflictResolution,
+    GamepadAxis,
+    GamepadButton,
     InputContext,
     InputDevice,
     RebindResult,
@@ -15,8 +18,32 @@ from pyguara.log import get_logger
 
 logger = get_logger(__name__)
 
-# Binding Key: (DeviceType, KeyCode/AxisIndex)
 BindingKey = tuple[InputDevice, int]
+"""An input and its code: a key code, a button, or a `GamepadAxis` value."""
+
+InputCode = int | GamepadButton | GamepadAxis
+"""How a caller names a code. A gamepad's two are better named than numbered."""
+
+
+def binding_key(device: InputDevice, code: InputCode) -> BindingKey:
+    """Return the key an input is bound under.
+
+    Args:
+        device: The device. `GAMEPAD` also does for a `GamepadAxis`.
+        code: Its key, button or axis.
+
+    Raises:
+        ValueError: If the device has no such thing as the code names.
+    """
+    if isinstance(code, GamepadAxis):
+        if device not in (InputDevice.GAMEPAD, InputDevice.GAMEPAD_AXIS):
+            raise ValueError(f"{device.name} has no {code}")
+        return InputDevice.GAMEPAD_AXIS, code.value
+    if isinstance(code, GamepadButton):
+        if device is not InputDevice.GAMEPAD:
+            raise ValueError(f"{device.name} has no {code}")
+        return device, code.value
+    return device, code
 
 
 class KeyBindingManager:
@@ -27,10 +54,17 @@ class KeyBindingManager:
     """
 
     # Current serialization format version
-    BINDING_FORMAT_VERSION = 1
+    BINDING_FORMAT_VERSION = 2
 
-    def __init__(self) -> None:
-        """Initialize the binding manager with default contexts."""
+    def __init__(self, is_analog: Callable[[str], bool] | None = None) -> None:
+        """Initialize the binding manager with default contexts.
+
+        Args:
+            is_analog: Whether an action is an analog one. Only bindings
+                exported in format 1 need it: they did not tell a gamepad's
+                axes from its buttons, and are read as buttons without it.
+        """
+        self._is_analog = is_analog
         # Map: Context -> BindingKey -> List[ActionName]
         self._bindings: dict[str, dict[BindingKey, list[str]]] = {}
         # Reverse map for quick action lookup: Context -> ActionName -> List[BindingKey]
@@ -43,7 +77,7 @@ class KeyBindingManager:
     def bind(
         self,
         device: InputDevice,
-        code: int,
+        code: InputCode,
         action: str,
         context: InputContext = InputContext.GAMEPLAY,
     ) -> None:
@@ -57,7 +91,7 @@ class KeyBindingManager:
         """
         ctx_name = context.value
         ctx_map = self._bindings.setdefault(ctx_name, {})
-        key: BindingKey = (device, code)
+        key = binding_key(device, code)
 
         if key not in ctx_map:
             ctx_map[key] = []
@@ -73,7 +107,7 @@ class KeyBindingManager:
             action_map[action].append(key)
 
     def get_actions(
-        self, device: InputDevice, code: int, context: InputContext
+        self, device: InputDevice, code: InputCode, context: InputContext
     ) -> list[str]:
         """Lookup actions for a specific device input.
 
@@ -85,7 +119,7 @@ class KeyBindingManager:
         Returns:
             List of action names bound to this input.
         """
-        key: BindingKey = (device, code)
+        key = binding_key(device, code)
         return self._bindings.get(context.value, {}).get(key, [])
 
     def get_bindings_for_action(
@@ -143,7 +177,7 @@ class KeyBindingManager:
         logger.debug(f"Unbound action '{action}' from context '{ctx_name}'")
 
     def unbind_key(
-        self, device: InputDevice, code: int, context: InputContext
+        self, device: InputDevice, code: InputCode, context: InputContext
     ) -> list[str]:
         """Remove all action bindings from a specific key.
 
@@ -155,7 +189,7 @@ class KeyBindingManager:
         Returns:
             List of actions that were unbound.
         """
-        key: BindingKey = (device, code)
+        key = binding_key(device, code)
         ctx_name = context.value
 
         # Get actions bound to this key
@@ -177,7 +211,7 @@ class KeyBindingManager:
         return actions
 
     def get_conflicts(
-        self, device: InputDevice, code: int, context: InputContext
+        self, device: InputDevice, code: InputCode, context: InputContext
     ) -> list[str]:
         """Get actions already bound to a key.
 
@@ -189,14 +223,14 @@ class KeyBindingManager:
         Returns:
             List of action names already bound to this key.
         """
-        key: BindingKey = (device, code)
+        key = binding_key(device, code)
         return self._bindings.get(context.value, {}).get(key, []).copy()
 
     def rebind(
         self,
         action: str,
         new_device: InputDevice,
-        new_code: int,
+        new_code: InputCode,
         context: InputContext,
         resolution: ConflictResolution = ConflictResolution.ERROR,
         *,
@@ -221,7 +255,8 @@ class KeyBindingManager:
         Raises:
             ValueError: If resolution is ERROR and a conflict exists.
         """
-        new_key: BindingKey = (new_device, new_code)
+        new_key = binding_key(new_device, new_code)
+        new_device, new_code = new_key
         ctx_name = context.value
 
         # Check for conflicts
@@ -375,6 +410,13 @@ class KeyBindingManager:
                             f"code must be an integer, got {code!r}"
                         )
                         continue
+                    if (
+                        version < 2
+                        and device is InputDevice.GAMEPAD
+                        and self._is_analog is not None
+                        and self._is_analog(action)
+                    ):
+                        device = InputDevice.GAMEPAD_AXIS
                     self.bind(device, code, action, context)
 
         logger.info("Imported key bindings")

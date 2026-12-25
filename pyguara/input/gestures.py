@@ -196,6 +196,22 @@ Fired = list[tuple[int, str]]
 """Gestures that completed, as (player, gesture name), in the order made."""
 
 
+class _Edges:
+    """The (player, action) pairs that went down and up in some time."""
+
+    __slots__ = ("down", "up")
+
+    def __init__(self) -> None:
+        """Start with none."""
+        self.down: set[tuple[int, str]] = set()
+        self.up: set[tuple[int, str]] = set()
+
+    def clear(self) -> None:
+        """Forget them."""
+        self.down.clear()
+        self.up.clear()
+
+
 class ActionTracker:
     """What each player is holding, when each action was last pressed, and gestures.
 
@@ -216,6 +232,13 @@ class ActionTracker:
         self._fired: set[tuple[int, str]] = set()
         self._last_tap: dict[tuple[int, str], float] = {}
         self._history: dict[tuple[int, str], deque[tuple[str, float]]] = {}
+
+        # What went down and up since the frame began, and since the last
+        # fixed step ended: two clocks, as a frame may have several steps
+        # or none.
+        self._frame = _Edges()
+        self._step = _Edges()
+        self._in_step = False
 
     @property
     def gestures(self) -> tuple[Gesture, ...]:
@@ -254,6 +277,31 @@ class ActionTracker:
         self._fired.clear()
         self._last_tap.clear()
         self._history.clear()
+        self._frame.clear()
+        self._step.clear()
+
+    def begin_frame(self) -> None:
+        """Start a new frame, in which nothing has been pressed or let go."""
+        self._frame.clear()
+
+    def begin_step(self) -> None:
+        """Start a fixed step: `just_pressed` counts from the last one."""
+        self._in_step = True
+
+    def end_step(self) -> None:
+        """End a fixed step. What it saw is not new to the next one."""
+        self._in_step = False
+        self._step.clear()
+
+    def just_pressed(self, action: str, player: int) -> bool:
+        """Whether `player` pressed `action`, or made that gesture, just now."""
+        edges = self._step if self._in_step else self._frame
+        return (player, action) in edges.down
+
+    def just_released(self, action: str, player: int) -> bool:
+        """Whether `player` let go of `action` just now."""
+        edges = self._step if self._in_step else self._frame
+        return (player, action) in edges.up
 
     def is_held(self, action: str, player: int) -> bool:
         """Whether any source is holding `action` down for `player`."""
@@ -294,6 +342,8 @@ class ActionTracker:
             if len(holders) == 1:
                 self._down_since[key] = now
                 self._last_press[key] = now
+                self._frame.down.add(key)
+                self._step.down.add(key)
                 self._pressed(key[0], key[1], now, fired)
         return fired
 
@@ -308,6 +358,8 @@ class ActionTracker:
             if not holders:
                 del self._holders[key]
                 since = self._down_since.pop(key)
+                self._frame.up.add(key)
+                self._step.up.add(key)
                 self._released(key[0], key[1], now, now - since, fired)
         return fired
 
@@ -341,6 +393,8 @@ class ActionTracker:
         if latch:
             self._fired.add(key)
         self._last_press[key] = now
+        self._frame.down.add(key)
+        self._step.down.add(key)
         fired.append(key)
 
     def _pressed(self, player: int, action: str, now: float, fired: Fired) -> None:

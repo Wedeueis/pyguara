@@ -26,6 +26,7 @@ from pyguara.graphics.protocols import IRenderer, TextureFactory, UIRenderer
 from pyguara.graphics.window import Window
 from pyguara.input.manager import InputManager
 from pyguara.input.protocols import IInputBackend
+from pyguara.input.types import GamepadConfig
 from pyguara.log import LogManager, default_log_manager
 from pyguara.persistence.manager import PersistenceManager
 from pyguara.persistence.migration import MigrationManager, get_global_registry
@@ -604,6 +605,14 @@ def _setup_container(
 
         input_backend = PygameInputBackend()
     container.register_instance(IInputBackend, input_backend)  # type: ignore[type-abstract]
+    input_config = config_manager.config.input
+    container.register_instance(
+        GamepadConfig,
+        GamepadConfig(
+            enabled=input_config.gamepad_enabled,
+            deadzone=input_config.gamepad_deadzone,
+        ),
+    )
     container.register_singleton(InputManager, InputManager)
     container.register_singleton(SceneManager, SceneManager)
     container.register_singleton(UIManager, UIManager)

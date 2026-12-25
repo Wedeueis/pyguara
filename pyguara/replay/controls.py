@@ -71,6 +71,7 @@ class ReplayControls:
         self._step = False
         self._seek: int | None = None
         self._timestamps = player.timestamps()
+        self._diverged_at: int | None = None
 
     @property
     def paused(self) -> bool:
@@ -106,6 +107,23 @@ class ReplayControls:
     def finished(self) -> bool:
         """Whether every recorded frame has been played."""
         return self._player.is_finished()
+
+    @property
+    def diverged_at(self) -> int | None:
+        """The first frame that did not come out as recorded, or None.
+
+        Known only for a replay recorded with a checksum and loaded with one.
+        """
+        return self._diverged_at
+
+    def note_divergence(self, frame: int) -> None:
+        """Remember that `frame` did not come out as recorded, if none did yet."""
+        if self._diverged_at is None:
+            self._diverged_at = frame
+
+    def forget_divergence(self) -> None:
+        """Start over, as the application does when it replays from the start."""
+        self._diverged_at = None
 
     def time_at(self, frame: int) -> float:
         """Return how far into the recording, in seconds, `frame` begins."""
@@ -170,8 +188,21 @@ class ReplayControls:
         self._step = False
 
     def skip(self, seconds: float) -> None:
-        """Seek `seconds` forward, or back if negative."""
-        self.seek(self.frame_at(self.time_at(self.frame) + seconds))
+        """Seek `seconds` forward, or back if negative.
+
+        Forward stops at the end, and never goes back.
+
+        Raises:
+            RuntimeError: If it goes back and the replay was loaded without
+                `restart`.
+        """
+        moment = self.time_at(self.frame) + seconds
+        if seconds < 0:
+            self.seek(self.frame_at(moment))
+        elif moment >= self._player.duration:
+            self.seek(self.total_frames)
+        else:
+            self.seek(max(self.frame_at(moment), self.frame))
 
     def handle_key(self, key_code: int) -> bool:
         """Act on one of `KEYS` while visible.
@@ -258,9 +289,12 @@ def status_text(controls: ReplayControls) -> str:
     total = controls.total_frames
     now = _clock(controls.time_at(controls.frame))
     end = _clock(controls.time_at(total))
-    return (
+    line = (
         f"{state}  {controls.speed:g}x  frame {controls.frame}/{total}  {now} / {end}"
     )
+    if controls.diverged_at is not None:
+        line += f"  diverged at {controls.diverged_at}"
+    return line
 
 
 def draw_replay_controls(

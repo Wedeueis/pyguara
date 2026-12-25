@@ -8,7 +8,9 @@ import os
 import subprocess
 import sys
 
-from pyguara.common.random import RandomStream
+import pytest
+
+from pyguara.common.random import RandomStream, weighted_choice
 from pyguara.random.service import RandomService
 
 # ========== RandomStream ==========
@@ -159,11 +161,74 @@ class TestReseed:
         assert service.root_seed == 7
 
     def test_reseeding_discards_streams_rather_than_continuing_them(self) -> None:
-        """Reseeding in place would leave a stream mid-sequence, so a replay
-        would continue rather than reproduce."""
+        """A stream left mid-sequence would continue rather than reproduce."""
         service = RandomService(root_seed=5)
-        before = service.stream("loot")
+        first = [service.stream("loot").random() for _ in range(3)]
 
         service.reseed(5)  # the *same* seed
 
-        assert service.stream("loot") is not before
+        assert [service.stream("loot").random() for _ in range(3)] == first
+
+    def test_a_stream_somebody_holds_is_reseeded_with_the_rest(self) -> None:
+        """A system keeps the stream it asked for once, such as the audio's."""
+        service = RandomService(root_seed=5)
+        held = service.stream("loot")
+        held.random()
+
+        service.reseed(7)
+
+        assert service.stream("loot") is held
+        assert held.random() == RandomService(7).stream("loot").random()
+
+    def test_a_stream_somebody_holds_is_restored_with_the_rest(self) -> None:
+        """Those of the snapshot where they were, and a later one unused."""
+        service = RandomService(root_seed=5)
+        held = service.stream("loot")
+        held.random()
+        state = json.loads(json.dumps(service.get_state()))
+        expected = held.random()
+        later = service.stream("later")
+        first_of_later = later.random()
+
+        service.restore_state(state)
+
+        assert held.random() == expected
+        assert later.random() == first_of_later
+
+    def test_a_bad_snapshot_changes_nothing(self) -> None:
+        """Half a restore would be neither run."""
+        service = RandomService(root_seed=5)
+        held = service.stream("loot")
+        state = service.get_state()
+        with pytest.raises((TypeError, ValueError)):
+            service.restore_state(
+                {"root_seed": 9, "streams": {"loot": held.get_state(), "x": [1]}}
+            )
+
+        assert service.get_state() == state
+
+
+class _Rolls(RandomStream):
+    """A stream whose `uniform` is what the test says."""
+
+    def __init__(self, share: float) -> None:
+        super().__init__(0)
+        self.share = share
+
+    def uniform(self, a: float, b: float) -> float:
+        return a + (b - a) * self.share
+
+
+def test_a_weight_of_zero_is_never_picked() -> None:
+    """Not even by a roll of exactly 0, or one that rounds to the total."""
+    choices = [("never", 0.0), ("low", 1.0), ("high", 1.0), ("last", 0.0)]
+    assert weighted_choice(_Rolls(0.0), choices) == "low"
+    assert weighted_choice(_Rolls(0.5), choices) == "high"
+    assert weighted_choice(_Rolls(1.0), choices) == "high"
+
+
+@pytest.mark.parametrize("weight", [-1.0, float("nan"), float("inf")])
+def test_a_weight_that_means_nothing_is_refused(weight: float) -> None:
+    """It used to skew the others, or always pick the last."""
+    with pytest.raises(ValueError, match="'b'"):
+        weighted_choice(RandomStream(1), [("a", 5.0), ("b", weight)])

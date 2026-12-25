@@ -59,6 +59,9 @@ class OnMouseEvent(Event):
     button: int = 0
     is_down: bool = False
     is_motion: bool = False
+    # How far it moved, times the player's `input.mouse_sensitivity`.
+    motion: tuple[float, float] = (0.0, 0.0)
+    modifiers: set[int] = field(default_factory=set)
     timestamp: float = field(default_factory=time.time)
     source: Any = None
     consumed: bool = False

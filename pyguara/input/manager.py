@@ -14,7 +14,7 @@ from pyguara.events.input import (
     MouseWheelEvent,
     TextInputEvent,
 )
-from pyguara.input.binding import KeyBindingManager
+from pyguara.input.binding import InputCode, KeyBindingManager
 from pyguara.input.coop import PlayerRouter
 from pyguara.input.events import (
     BindingCaptureEndedEvent,
@@ -26,7 +26,7 @@ from pyguara.input.events import (
     OnMouseEvent,
     OnRawKeyEvent,
 )
-from pyguara.input.gamepad import GamepadManager
+from pyguara.input.gamepad import GamepadManager, past_deadzone
 from pyguara.input.gestures import ActionTracker, Fired, Gesture
 from pyguara.input.keys import ESCAPE
 from pyguara.input.protocols import IInputBackend
@@ -68,8 +68,21 @@ class _Capture:
     player: int | None
 
 
+@dataclass(frozen=True, slots=True)
+class _Driven:
+    """What a key or button that is down drives, since it went down."""
+
+    player: int
+    context: str
+    actions: list[str]
+
+
 class InputManager:
-    """Translates Hardware Events (Keyboard/Mouse/Gamepad) into Actions."""
+    """Translates Hardware Events (Keyboard/Mouse/Gamepad) into Actions.
+
+    Attributes:
+        mouse_sensitivity: What `OnMouseEvent.motion` is multiplied by.
+    """
 
     def __init__(
         self,
@@ -94,7 +107,7 @@ class InputManager:
                 exactly like before this existed.
         """
         self._dispatcher = dispatcher
-        self._bindings = KeyBindingManager()
+        self._bindings = KeyBindingManager(self._is_analog)
         self._input_backend = input_backend
         self._player_router = player_router
 
@@ -118,7 +131,11 @@ class InputManager:
         self._window_down: dict[tuple[InputDevice, int], tuple[int, int]] = {}
         # Analog actions as they stand, for `get_vector`.
         self._values: dict[tuple[int, str], float] = {}
-        self._replayed_axes: dict[tuple[int, int], float] = {}
+        # What each key or button down is driving, and each axis off centre,
+        # so that letting go of it reaches the same place.
+        self._driven: dict[tuple[InputDevice, int, int | None], _Driven] = {}
+        self._axes: dict[tuple[int | None, int], dict[tuple[int, str], str]] = {}
+        self.mouse_sensitivity = 1.0
 
         # GamepadManager owns hot-plug, per-button/axis state, and deadzone
         # filtering; bound gamepad Actions are driven off the
@@ -171,6 +188,9 @@ class InputManager:
         drive `InputContext.GAMEPLAY` "jump" and `InputContext.MENU` "confirm".
         Setting the context it already holds is a no-op and fires no event.
 
+        What is held stays held for the context it was pressed in, until it
+        is let go of. An axis changes over when it next moves.
+
         Args:
             context: The context to make active.
         """
@@ -217,18 +237,107 @@ class InputManager:
         if not (math.isfinite(seconds) and seconds >= 0.0):
             raise ValueError(f"input time moves on by 0 or more seconds, got {seconds}")
         self._time += seconds
+        self._tracker.begin_frame()
         self._dispatch_gestures(self._tracker.advance(self._time))
 
     def reset_timing(self) -> None:
         """Forget what is held, buffered and part-way through a gesture.
 
-        A replay calls it when it starts or rewinds, so nothing pressed
-        before carries into it. The gestures themselves are kept.
+        Nothing is told that it was let go of; `let_go()` does that. The
+        gestures themselves are kept.
         """
         self._tracker.reset()
+        self._driven.clear()
+        self._axes.clear()
         self._used.clear()
         self._values.clear()
-        self._replayed_axes.clear()
+
+    def let_go(self) -> None:
+        """Release every action that is held, as if each input came up now.
+
+        Keys, buttons and axes alike, so whoever was told that an action is
+        held is told that it no longer is.
+        """
+        for device, code, controller_id in list(self._driven):
+            self._handle_input(device, code, False, controller_id)
+        for controller_id, axis in list(self._axes):
+            self._let_go_of_axis(controller_id, axis)
+
+    def begin_replay(self) -> None:
+        """Get ready to be driven by a replay, from its first frame.
+
+        Nothing pressed before carries into it: what is held is let go of,
+        and a waiting binding capture is cancelled. Until `end_replay()`,
+        `gamepad` answers from the recording.
+        """
+        self.cancel_capture()
+        self.let_go()
+        self.reset_timing()
+        self._gamepad_manager.begin_replay()
+
+    def restore_time(self, seconds: float) -> None:
+        """Set input time to what it was when a recording began.
+
+        Holds and gestures compare times, and so come out the same to the
+        last bit only when they start from the same one.
+        """
+        self._time = seconds
+
+    def end_replay(self) -> None:
+        """Take input from the player again, with nothing held."""
+        self.let_go()
+        self.reset_timing()
+        self._taken.clear()
+        self._window_down.clear()
+        self._gamepad_manager.end_replay()
+
+    def shutdown(self) -> None:
+        """Let go of the gamepads. Safe to call twice."""
+        self._gamepad_manager.shutdown()
+
+    def begin_fixed_step(self) -> None:
+        """Start a fixed update: `just_pressed()` counts from the last one.
+
+        `Application` calls this and `end_fixed_step()` around each, so a
+        press is new to exactly one of them, however many a frame has.
+        """
+        self._tracker.begin_step()
+
+    def end_fixed_step(self) -> None:
+        """End a fixed update. Also drops the presses no fixed update saw."""
+        self._tracker.end_step()
+
+    def just_pressed(self, action: str, player: int = 0) -> bool:
+        """Whether `player` pressed `action`, or made that gesture, just now.
+
+        In `update()` that is this frame; in `fixed_update()`, since the
+        last fixed update. `was_pressed_within()` gives a press more time.
+
+        Raises:
+            KeyError: If there is no action or gesture of that name.
+        """
+        self._require_known(action)
+        return self._tracker.just_pressed(action, player)
+
+    def just_released(self, action: str, player: int = 0) -> bool:
+        """Whether `player` let go of `action` just now, as `just_pressed()`.
+
+        Raises:
+            KeyError: If there is no action or gesture of that name.
+        """
+        self._require_known(action)
+        return self._tracker.just_released(action, player)
+
+    def _require_known(self, action: str) -> None:
+        """Refuse a name that is neither an action nor a gesture.
+
+        Raises:
+            KeyError: If it is not.
+        """
+        if action not in self._registered_actions and all(
+            gesture.name != action for gesture in self._tracker.gestures
+        ):
+            raise KeyError(f"no action named {action!r}; see register_action()")
 
     def add_gesture(self, gesture: Gesture) -> None:
         """Start recognising a hold, tap, double-tap, chord or sequence.
@@ -337,13 +446,15 @@ class InputManager:
             player: Take presses only from this player's devices, or None.
 
         Raises:
-            ValueError: If the action is not registered, `devices` is empty,
-                or `resolution` is `ERROR`.
+            ValueError: If the action is not registered, `devices` is empty
+                or names `GAMEPAD_AXIS`, or `resolution` is `ERROR`.
         """
         if action not in self._registered_actions:
             raise ValueError(f"cannot capture a binding for unregistered {action!r}")
         if not devices:
             raise ValueError("a capture needs at least one device to listen to")
+        if InputDevice.GAMEPAD_AXIS in devices:
+            raise ValueError("a capture takes a press, and an axis has none")
         if resolution == ConflictResolution.ERROR:
             raise ValueError(
                 "a capture cannot raise on a conflict mid-frame; "
@@ -395,13 +506,16 @@ class InputManager:
             self._key(event.code, is_down, set(event.modifiers))
         elif event.event_type in (InputEventType.MOUSE_DOWN, InputEventType.MOUSE_UP):
             is_down = event.event_type == InputEventType.MOUSE_DOWN
-            self._mouse_button(event.code, is_down, _replayed_position(event))
-        elif event.event_type == InputEventType.MOUSE_MOVE:
-            self._dispatcher.dispatch(
-                OnMouseEvent(
-                    position=_replayed_position(event), is_motion=True, source=self
-                )
+            self._mouse_button(
+                event.code, is_down, _replayed_position(event), set(event.modifiers)
             )
+        elif event.event_type == InputEventType.MOUSE_MOVE:
+            self._mouse_move(_replayed_position(event), event.delta or (0.0, 0.0))
+        elif event.event_type == InputEventType.MOUSE_WHEEL:
+            x, y = event.delta or (0.0, 0.0)
+            self._dispatcher.dispatch(MouseWheelEvent(x=x, y=y, source=self))
+        elif event.event_type == InputEventType.TEXT_INPUT:
+            self._dispatcher.dispatch(TextInputEvent(event.text or "", source=self))
         elif event.event_type in (
             InputEventType.GAMEPAD_BUTTON_DOWN,
             InputEventType.GAMEPAD_BUTTON_UP,
@@ -413,10 +527,12 @@ class InputManager:
                 return
             # The event a live pad raises, so the UI hears it too. This
             # manager is one of its handlers.
+            button = GamepadButton(event.code)
+            self._gamepad_manager.feed_button(event.controller_id, button, is_down)
             self._dispatcher.dispatch(
                 GamepadButtonEvent(
                     controller_id=event.controller_id,
-                    button=GamepadButton(event.code),
+                    button=button,
                     is_pressed=is_down,
                     source=self,
                 )
@@ -425,17 +541,27 @@ class InputManager:
             if event.controller_id is None:
                 self._handle_axis(event.code, event.value)
                 return
-            key = (event.controller_id, event.code)
+            axis = GamepadAxis(event.code)
+            previous = self._gamepad_manager.feed_axis(
+                event.controller_id, axis, event.value
+            )
             self._dispatcher.dispatch(
                 GamepadAxisEvent(
                     controller_id=event.controller_id,
-                    axis=GamepadAxis(event.code),
+                    axis=axis,
                     value=event.value,
-                    previous_value=self._replayed_axes.get(key, 0.0),
+                    previous_value=previous,
                     source=self,
                 )
             )
-            self._replayed_axes[key] = event.value
+        elif (
+            event.event_type == InputEventType.GAMEPAD_DISCONNECTED
+            and event.controller_id is not None
+        ):
+            self._gamepad_manager.feed_disconnected(event.controller_id)
+            self._dispatcher.dispatch(
+                GamepadDisconnectedEvent(event.controller_id, source=self)
+            )
         elif event.event_type == InputEventType.ACTION and event.action is not None:
             # A recorded synthetic action (ReplayRecorder.record_action())
             # was never tied to a physical device even at record time, so
@@ -483,19 +609,20 @@ class InputManager:
             )
 
     def _on_gamepad_disconnected(self, event: GamepadDisconnectedEvent) -> None:
-        """Let go of every action an unplugged pad was holding."""
+        """Let go of every action an unplugged pad was holding.
 
-        def from_pad(source: object) -> bool:
-            return (
-                isinstance(source, tuple)
-                and source[0] == InputDevice.GAMEPAD
-                and source[2] == event.controller_id
-            )
-
-        self._used = {source for source in self._used if not from_pad(source)}
-        player = self._player_of(InputDevice.GAMEPAD, event.controller_id)
-        self._values = {k: v for k, v in self._values.items() if k[0] != player}
-        self._dispatch_gestures(self._tracker.release_matching(from_pad, self._time))
+        For the player it drove when it was pressed: `PlayerRouter` may have
+        taken the pad off that player already.
+        """
+        pad = event.controller_id
+        for source in [s for s in self._driven if s[2] == pad]:
+            self._handle_input(source[0], source[1], False, pad)
+        for controller_id, axis in [key for key in self._axes if key[0] == pad]:
+            self._let_go_of_axis(controller_id, axis)
+        self._used = {source for source in self._used if source[2] != pad}
+        self._taken = {source for source in self._taken if source[2] != pad}
+        if self._recorder is not None:
+            self._recorder.record_gamepad_disconnected(pad)
 
     def _on_gamepad_axis(self, event: GamepadAxisEvent) -> None:
         """Translate a GamepadManager axis-state change into bound Actions."""
@@ -508,33 +635,60 @@ class InputManager:
             )
 
     def register_action(
-        self, name: str, action_type: ActionType, deadzone: float = 0.1
+        self, name: str, action_type: ActionType, deadzone: float = 0.0
     ) -> None:
         """Register a new action definition.
 
         Args:
             name: Unique name (e.g., "Jump").
             action_type: Behavior (PRESS, RELEASE, HOLD, ANALOG).
-            deadzone: Threshold for analog inputs.
+            deadzone: How far an axis must go before an analog action feels
+                it, on top of the gamepad's own deadzone. What is left
+                starts from 0 there.
+
+        Raises:
+            ValueError: If `deadzone` is not from 0 up to 1.
         """
+        if not 0.0 <= deadzone < 1.0:
+            raise ValueError(f"a deadzone is from 0 up to 1, got {deadzone}")
         self._registered_actions[name] = InputAction(name, action_type, deadzone)
 
     def bind_input(
         self,
         device: InputDevice,
-        code: int,
+        code: InputCode,
         action: str,
         context: InputContext = InputContext.GAMEPLAY,
     ) -> None:
-        """Bind a physical key/button to an action.
+        """Bind a physical key, button or axis to an action.
 
         Args:
-            device: KEYBOARD, MOUSE, GAMEPAD.
-            code: KeyCode or ButtonIndex.
+            device: KEYBOARD, MOUSE or GAMEPAD.
+            code: A key code or mouse button, or a `GamepadButton` or
+                `GamepadAxis`.
             action: The action name to trigger.
             context: The input context for this binding.
+
+        Raises:
+            ValueError: If the device has no such button or axis, or an
+                analog action is given a bare number on a gamepad, which may
+                mean either.
         """
+        if (
+            device is InputDevice.GAMEPAD
+            and isinstance(code, int)
+            and self._is_analog(action)
+        ):
+            raise ValueError(
+                f"{action!r} is analog, and gamepad code {code} may be a button "
+                f"or an axis; pass a GamepadButton or a GamepadAxis"
+            )
         self._bindings.bind(device, code, action, context)
+
+    def _is_analog(self, action: str) -> bool:
+        """Whether an action is registered as an analog one."""
+        known = self._registered_actions.get(action)
+        return known is not None and known.action_type == ActionType.ANALOG
 
     def process_event(self, event: Any) -> None:
         """Ingest one engine input event from the window backend.
@@ -544,15 +698,20 @@ class InputManager:
         translated SDL into these (see `graphics/backends/pygame/events.py`),
         so this method -- and everything downstream -- is pygame-free.
         """
-        if isinstance(event, (TextInputEvent, MouseWheelEvent)):
-            # Forwarded as they are: neither is a press of anything a binding
-            # could name.
-            self._dispatcher.dispatch(event)
-            return
-
         recorder = self._recorder
         if recorder is not None and not recorder.is_recording:
             recorder = None
+
+        if isinstance(event, (TextInputEvent, MouseWheelEvent)):
+            # Forwarded as they are: neither is a press of anything a binding
+            # could name.
+            if recorder is not None:
+                if isinstance(event, TextInputEvent):
+                    recorder.record_text(event.text)
+                else:
+                    recorder.record_mouse_wheel(event.x, event.y)
+            self._dispatcher.dispatch(event)
+            return
 
         if isinstance(event, (KeyDownEvent, KeyUpEvent)):
             is_down = isinstance(event, KeyDownEvent)
@@ -578,14 +737,18 @@ class InputManager:
                     else recorder.record_mouse_up
                 )
                 record_mouse(event.button, event.pos, sorted(event.modifiers))
-            self._mouse_button(event.button, event.is_down, event.pos)
+            self._mouse_button(
+                event.button, event.is_down, event.pos, set(event.modifiers)
+            )
 
         elif isinstance(event, MouseMotionEvent):
-            if recorder is not None:
-                recorder.record_mouse_move(event.pos)
-            self._dispatcher.dispatch(
-                OnMouseEvent(position=event.pos, is_motion=True, source=self)
+            motion = (
+                event.rel_x * self.mouse_sensitivity,
+                event.rel_y * self.mouse_sensitivity,
             )
+            if recorder is not None:
+                recorder.record_mouse_move(event.pos, motion)
+            self._mouse_move(event.pos, motion)
 
         # Gamepad input isn't read from window events at all: GamepadManager
         # polls device/button/axis state directly (see update(), called once
@@ -684,14 +847,30 @@ class InputManager:
         self._drive(InputDevice.KEYBOARD, code, is_down, raw.consumed)
 
     def _mouse_button(
-        self, button: int, is_down: bool, position: tuple[int, int]
+        self,
+        button: int,
+        is_down: bool,
+        position: tuple[int, int],
+        modifiers: set[int],
     ) -> None:
         """Offer a click to the UI and the game's raw handlers, then to actions."""
         raw = OnMouseEvent(
-            position=position, button=button, is_down=is_down, source=self
+            position=position,
+            button=button,
+            is_down=is_down,
+            modifiers=modifiers,
+            source=self,
         )
         self._dispatcher.dispatch(raw)
         self._drive(InputDevice.MOUSE, button, is_down, raw.consumed)
+
+    def _mouse_move(
+        self, position: tuple[int, int], motion: tuple[float, float]
+    ) -> None:
+        """Tell the UI and the game's raw handlers that the mouse moved."""
+        self._dispatcher.dispatch(
+            OnMouseEvent(position=position, is_motion=True, motion=motion, source=self)
+        )
 
     def _drive(
         self,
@@ -722,108 +901,106 @@ class InputManager:
         is_down: bool,
         controller_id: int | None = None,
     ) -> None:
-        """Handle binary inputs (Buttons/Keys)."""
-        player = self._player_of(device, controller_id)
-        if player is None:
-            return
-        actions = self._bindings.get_actions(device, code, self._context)
+        """Handle binary inputs (Buttons/Keys).
+
+        A release goes where its press went: to the same actions, player and
+        context, whatever has changed in between. A second press is the key
+        repeating if it drives the same; if not, the release was missed.
+        """
         source = (device, code, controller_id)
-        if is_down:
-            # A pad's axes and buttons share numbers, so an analog action bound
-            # to a stick also turns up here, under the button of that number.
-            registered = [
-                a
-                for a in actions
-                if a in self._registered_actions
-                and not (
-                    device == InputDevice.GAMEPAD
-                    and self._registered_actions[a].action_type == ActionType.ANALOG
-                )
-            ]
-            fired = self._tracker.press(source, player, registered, self._time)
-        else:
+        driven = self._driven.get(source)
+        fired: Fired = []
+        if not is_down:
+            if driven is None:
+                return
+            del self._driven[source]
             fired = self._tracker.release(source, self._time)
+        else:
+            player = self._player_of(device, controller_id)
+            if player is None:
+                return
+            pressed = _Driven(
+                player,
+                self._context.value,
+                [
+                    name
+                    for name in self._bindings.get_actions(device, code, self._context)
+                    if name in self._registered_actions
+                ],
+            )
+            if driven is not None and driven != pressed:
+                self._handle_input(device, code, False, controller_id)
+            self._driven[source] = driven = pressed
+            fired = self._tracker.press(source, player, driven.actions, self._time)
 
-        for action_name in actions:
-            action_def = self._registered_actions.get(action_name)
-            if not action_def:
-                continue
-
-            # Determine value (1.0 = Pressed, 0.0 = Released)
-            value = 1.0 if is_down else 0.0
-
-            # Logic: Dispatch based on Action Type
-            should_dispatch = False
-
+        for name in driven.actions:
+            held = self._tracker.is_held(name, driven.player)
+            if self._player_router is not None:
+                self._player_router.set_state(name, driven.player, float(held))
+            action_type = self._registered_actions[name].action_type
             if (
-                action_def.action_type == ActionType.PRESS
-                and is_down
-                or action_def.action_type == ActionType.RELEASE
-                and not is_down
+                action_type in (ActionType.PRESS, ActionType.HOLD)
+                if is_down
+                # Another key may hold it still.
+                else action_type == ActionType.RELEASE
+                or (action_type == ActionType.HOLD and not held)
             ):
-                should_dispatch = True
-            elif action_def.action_type == ActionType.HOLD:
-                # Holds are usually handled in update(), but state change matters here
-                should_dispatch = True
-
-            if should_dispatch:
-                self._dispatch_action(action_name, value, device, controller_id)
-
+                self._dispatch_action(
+                    name, float(is_down), driven.player, driven.context
+                )
         self._dispatch_gestures(fired)
 
     def _handle_axis(
         self, axis_index: int, value: float, controller_id: int | None = None
     ) -> None:
-        """Handle analog inputs (Sticks)."""
-        # Note: 'code' for axis is just the axis index (0=LeftX, 1=LeftY, etc.)
-        actions = self._bindings.get_actions(
-            InputDevice.GAMEPAD, axis_index, self._context
-        )
+        """Handle analog inputs (Sticks and triggers).
 
-        for action_name in actions:
-            action_def = self._registered_actions.get(action_name)
-            if not action_def:
-                continue
+        What the axis drove before and does not now, because the context
+        changed or the pad has another player, goes back to 0.
+        """
+        source = (controller_id, axis_index)
+        before = self._axes.pop(source, {})
+        now: dict[tuple[int, str], str] = {}
+        player = self._player_of(InputDevice.GAMEPAD, controller_id)
+        if player is not None:
+            for name in self._bindings.get_actions(
+                InputDevice.GAMEPAD_AXIS, axis_index, self._context
+            ):
+                if not self._is_analog(name):
+                    continue
+                felt = past_deadzone(value, self._registered_actions[name].deadzone)
+                before.pop((player, name), None)
+                if felt != 0.0:
+                    now[player, name] = self._context.value
+                self._values[player, name] = felt
+                self._dispatch_action(name, felt, player, self._context.value)
+        if now:
+            self._axes[source] = now
+        self._centre(before)
 
-            # Deadzone Check
-            if abs(value) < action_def.deadzone:
-                value = 0.0
+    def _let_go_of_axis(self, controller_id: int | None, axis_index: int) -> None:
+        """Send whatever an axis drives back to 0."""
+        self._centre(self._axes.pop((controller_id, axis_index), {}))
 
-            # Only dispatch if it's an Analog action or crosses threshold
-            if action_def.action_type == ActionType.ANALOG:
-                player = self._player_of(InputDevice.GAMEPAD, controller_id)
-                if player is not None:
-                    self._values[player, action_name] = value
-                self._dispatch_action(
-                    action_name, value, InputDevice.GAMEPAD, controller_id
-                )
+    def _centre(self, driven: dict[tuple[int, str], str]) -> None:
+        """Send analog actions back to 0, each in the context it was driven in."""
+        for (player, name), context in driven.items():
+            self._values.pop((player, name), None)
+            self._dispatch_action(name, 0.0, player, context)
 
     def _dispatch_action(
-        self,
-        name: str,
-        value: float,
-        device: InputDevice,
-        controller_id: int | None,
+        self, name: str, value: float, player: int, context: str
     ) -> None:
-        """Resolve the source device to a player and emit the semantic event.
-
-        With no `PlayerRouter` configured, every action dispatches as player
-        0 -- today's behavior, unchanged. With one, a device it has no
-        assignment for is dropped here rather than dispatched: an
-        unassigned second gamepad does nothing until it joins.
-        """
-        player = self._player_of(device, controller_id)
-        if player is None:
-            return
-
-        event = OnActionEvent(
-            action_name=name,
-            context=self._context.value,
-            value=value,
-            player=player,
-            source=self,
+        """Emit the semantic event of an action."""
+        self._dispatcher.dispatch(
+            OnActionEvent(
+                action_name=name,
+                context=context,
+                value=value,
+                player=player,
+                source=self,
+            )
         )
-        self._dispatcher.dispatch(event)
 
     def _player_of(self, device: InputDevice, controller_id: int | None) -> int | None:
         """The player a device drives: 0 with no router, None if unassigned."""
@@ -834,15 +1011,10 @@ class InputManager:
     def _dispatch_gestures(self, fired: Fired) -> None:
         """Dispatch an `OnActionEvent` for each gesture just made."""
         for player, name in fired:
-            self._dispatcher.dispatch(
-                OnActionEvent(
-                    action_name=name,
-                    context=self._context.value,
-                    value=1.0,
-                    player=player,
-                    source=self,
-                )
-            )
+            self._dispatch_action(name, 1.0, player, self._context.value)
+            if self._player_router is not None:
+                # Made, not held: there is no release to come.
+                self._player_router.set_state(name, player, 0.0)
 
     def _captured(
         self, device: InputDevice, code: int, is_down: bool, controller_id: int | None

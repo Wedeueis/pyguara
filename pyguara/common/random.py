@@ -10,6 +10,7 @@ tuples `random.Random.getstate()` returns come back as lists.
 
 from __future__ import annotations
 
+import math
 import random
 from collections.abc import MutableSequence, Sequence
 from typing import Any, TypeVar
@@ -35,6 +36,10 @@ class RandomStream:
     def __init__(self, seed: int | None = None) -> None:
         """Create a stream, optionally seeded for a reproducible sequence."""
         self._rng = random.Random(seed)
+
+    def reseed(self, seed: int) -> None:
+        """Start again as a new stream of this seed, for whoever holds this one."""
+        self._rng.seed(seed)
 
     def random(self) -> float:
         """Return a float in [0.0, 1.0)."""
@@ -80,27 +85,37 @@ def weighted_choice[T](rng: RandomStream, choices: Sequence[tuple[T, float]]) ->
         rng: Seeded stream driving the roll.
         choices: `(item, weight)` pairs. Weights need not sum to 1 -- each
             item's odds are its own weight over the total. A weight of 0
-            is never picked (in practice; only an exact floating-point
-            boundary hit could select it, which does not happen).
+            is never picked.
 
     Returns:
         One item from `choices`.
 
     Raises:
-        ValueError: If `choices` is empty, or every weight is 0 or less.
+        ValueError: If `choices` is empty, a weight is negative or not
+            finite, or none is above 0.
     """
     if not choices:
         raise ValueError("weighted_choice: choices must not be empty")
 
+    for item, weight in choices:
+        if not (math.isfinite(weight) and weight >= 0):
+            raise ValueError(
+                f"weighted_choice: the weight of {item!r} must be a finite "
+                f"number, 0 or more, got {weight}"
+            )
     total = sum(weight for _, weight in choices)
-    if total <= 0:
+    if not (math.isfinite(total) and total > 0):
         raise ValueError("weighted_choice: total weight must be positive")
 
     roll = rng.uniform(0, total)
     cumulative = 0.0
+    picked = choices[0][0]
     for item, weight in choices:
+        if weight == 0:
+            continue
+        picked = item
         cumulative += weight
-        if roll <= cumulative:
-            return item
-
-    return choices[-1][0]  # Floating-point fallback; should be unreachable.
+        if roll < cumulative:
+            break
+    # The last one that can be picked, when rounding puts the roll past it.
+    return picked
