@@ -28,12 +28,15 @@ path = "rust/src/lib.rs"
 # The RFC pins pyo3 0.23 against edition 2024, which needs rustc >= 1.85 --
 # newer than that pyo3 line. Resolved by using a current pyo3 instead; the
 # toolchain here is 1.99.
-pyo3 = { version = "0.26", features = ["extension-module", "abi3-py312"] }
+pyo3 = { version = "0.26", features = ["abi3-py312"] }
 # The native audio backend's decoder. Pure Rust, so the wheel gains no system
 # dependency, and MPL-2.0: file-level copyleft, fine to link unmodified from
 # an MIT engine, but the wheel does distribute it. MP3 is off by default and
 # on here because `resources/meta.py` advertises the extension.
 symphonia = { version = "0.5", features = ["mp3"] }
+# The two queues between the game and the audio thread. Pure Rust, MIT or
+# Apache-2.0, wait-free on both sides, and everything is allocated up front.
+rtrb = "0.4"
 # The network transport's reliability and its encrypted handshake. Pure Rust,
 # both MIT or Apache-2.0. Pinned exactly, because `rust/src/net/core.rs` guards
 # panics in these exact versions: re-run `tests/test_net_hostile.py` and re-read
@@ -99,7 +102,10 @@ codegen-units = 1
 opt-level = 3
 
 [features]
-default = ["audio-output", "gamepads"]
+default = ["audio-output", "gamepads", "extension-module"]
+# Leaves Python's symbols for the interpreter that loads the library to supply.
+# Off only for `make test-rust`, whose test program has to link a Python.
+extension-module = ["pyo3/extension-module"]
 # The mixer writes to the sound card. Off, it plays to a silent real-time
 # clock instead, and says so when it opens.
 audio-output = ["dep:cpal"]

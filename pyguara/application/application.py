@@ -18,7 +18,7 @@ from pyguara import native
 from pyguara.application.clock import Clock
 from pyguara.application.frame_profile import FrameProfiler, draw_frame_profile
 from pyguara.application.memory import settle_memory
-from pyguara.audio.audio_system import IAudioSystem
+from pyguara.audio.audio_system import IAudioSystem, apply_audio_settings
 from pyguara.common.types import Rect
 from pyguara.config.events import OnConfigurationChanged
 from pyguara.config.manager import ConfigManager
@@ -984,17 +984,21 @@ class Application:
         return self._replay_controls
 
     def _on_setting_changed(self, event: OnConfigurationChanged) -> None:
-        """Bring a changed input setting to what it governs, at once."""
+        """Bring a changed input or audio setting to what it governs, at once."""
+        if event.section == "audio":
+            settings = self._config_manager.config.audio
+            apply_audio_settings(self._audio_system, settings, event.setting)
+            return
         if event.section != "input":
             return
-        settings = self._config_manager.config.input
+        inputs = self._config_manager.config.input
         pads = self._input_manager.gamepad.config
         if event.setting == "mouse_sensitivity":
-            self._input_manager.mouse_sensitivity = settings.mouse_sensitivity
+            self._input_manager.mouse_sensitivity = inputs.mouse_sensitivity
         elif event.setting == "gamepad_enabled":
-            pads.enabled = settings.gamepad_enabled
+            pads.enabled = inputs.gamepad_enabled
         elif event.setting == "gamepad_deadzone":
-            pads.deadzone = settings.gamepad_deadzone
+            pads.deadzone = inputs.gamepad_deadzone
 
     def _begin_replay_frame(self, frame_time: float) -> None:
         """Open a recorder frame, if recording. Call before any input."""

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from pyguara.audio.audio_system import IAudioSystem
 from pyguara.audio.exceptions import UnsupportedAudioCapability
-from pyguara.audio.types import AudioCapability, SoundHandle
+from pyguara.audio.types import AudioBusType, AudioCapability, SoundHandle
 from pyguara.common.random import RandomStream
 from pyguara.events.dispatcher import EventDispatcher
 from pyguara.log import get_logger
@@ -462,12 +462,28 @@ class AudioManager:
         """
         self._audio_system.stop_sfx(sound)
 
+    def pause_bus(self, bus: AudioBusType) -> None:
+        """Hold everything on a bus; `AudioBusType.MASTER` holds it all.
+
+        Args:
+            bus: The bus to pause.
+        """
+        self._audio_system.pause_bus(bus)
+
+    def resume_bus(self, bus: AudioBusType) -> None:
+        """Let what `pause_bus` held go on.
+
+        Args:
+            bus: The bus to resume.
+        """
+        self._audio_system.resume_bus(bus)
+
     def pause_all_sfx(self) -> None:
-        """Pause all currently playing sound effects."""
+        """Pause the SFX bus. Voices and music go on; see `pause_bus`."""
         self._audio_system.pause_sfx()
 
     def resume_all_sfx(self) -> None:
-        """Resume all paused sound effects."""
+        """Resume the SFX bus."""
         self._audio_system.resume_sfx()
 
     # ========== Music Methods ==========

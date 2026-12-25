@@ -120,3 +120,45 @@ fn pyguara_core_rs(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(audio::resample_pcm, module)?)?;
     Ok(())
 }
+
+/// Counts what each thread allocates and frees, for the tests of code that
+/// runs where neither is allowed.
+#[cfg(test)]
+mod counting {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    thread_local! {
+        static TOUCHED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    struct Counting;
+
+    // SAFETY: every call goes to the system allocator unchanged.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            TOUCHED.with(|touched| touched.set(touched.get() + 1));
+            // SAFETY: the caller's own contract.
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+            TOUCHED.with(|touched| touched.set(touched.get() + 1));
+            // SAFETY: the caller's own contract.
+            unsafe { System.dealloc(pointer, layout) }
+        }
+    }
+
+    #[global_allocator]
+    static COUNTING: Counting = Counting;
+
+    /// How many times `work` allocated or freed on this thread.
+    pub fn allocations(work: impl FnOnce()) -> usize {
+        let before = TOUCHED.with(Cell::get);
+        work();
+        TOUCHED.with(Cell::get) - before
+    }
+}
+
+#[cfg(test)]
+use counting::allocations;

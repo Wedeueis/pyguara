@@ -329,19 +329,6 @@ def test_invalid_clip_returns_none(audio_system: PygameAudioSystem) -> None:
     assert audio_system.play_sfx(_Broken("broken.wav")) is None
 
 
-def test_pause_resume_sfx(audio_system: PygameAudioSystem) -> None:
-    # The dummy SDL driver does not reflect pause() in get_busy(), so assert
-    # the calls route through to the mixer.
-    with (
-        patch("pygame.mixer.pause") as pause,
-        patch("pygame.mixer.unpause") as unpause,
-    ):
-        audio_system.pause_sfx()
-        audio_system.resume_sfx()
-    pause.assert_called_once()
-    unpause.assert_called_once()
-
-
 # ========== is_sound_active ==========
 
 

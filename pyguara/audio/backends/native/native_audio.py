@@ -18,6 +18,7 @@ from pyguara.audio.types import (
     PlayingSoundInfo,
     SoundHandle,
     SpatialAudioConfig,
+    clamp_volume,
     new_sound_handle,
 )
 from pyguara.common.types import Vector2
@@ -37,6 +38,15 @@ MIN_PITCH = 0.25
 
 MAX_PITCH = 4.0
 """Two octaves up. Linear interpolation aliases audibly well before this."""
+
+
+_GROUPS = {
+    AudioBusType.SFX: 0,
+    AudioBusType.MUSIC: 1,
+    AudioBusType.VOICE: 2,
+    AudioBusType.MASTER: 3,
+}
+"""The mixer's group for each bus. The music track is always in group 1."""
 
 
 @dataclass(slots=True)
@@ -102,14 +112,19 @@ class NativeAudioSystem:
 
         Raises:
             RuntimeError: If the extension cannot be imported.
+            ValueError: If `num_channels` is not from 1 to the most voices
+                the mixer has.
         """
         extension = native.require_extension("the native audio backend")
         self.mixer: NativeMixer = extension.NativeMixer(frequency, output)
+        most = self.mixer.max_voices
+        if not 1 <= num_channels <= most:
+            self.mixer.close()
+            raise ValueError(
+                f"num_channels must be from 1 to {most}, got {num_channels}"
+            )
         self._num_channels = num_channels
         self._bus_manager = AudioBusManager()
-        self._master_volume = 1.0
-        self._sfx_volume = 1.0
-        self._music_volume = 1.0
         self._spatial_config = SpatialAudioConfig()
         self._listener_position = Vector2(0, 0)
         self._playing: dict[SoundHandle, _Playing] = {}
@@ -172,16 +187,18 @@ class NativeAudioSystem:
         pitch: float = 1.0,
         loop_start: float | None = None,
         loop_end: float | None = None,
+        spatial: SpatialAudioConfig | None = None,
     ) -> SoundHandle | None:
         """Play a sound effect attenuated and panned by its position."""
+        heard = spatial if spatial is not None else self._spatial_config
         self._check(clip, pitch, loop_start, loop_end)
         distance = math.hypot(
             source_pos.x - listener_pos.x, source_pos.y - listener_pos.y
         )
-        attenuation = self._spatial_config.calculate_attenuation(distance)
+        attenuation = heard.calculate_attenuation(distance)
         if attenuation <= 0.001:
             return None
-        pan = self._spatial_config.calculate_pan(source_pos, listener_pos)
+        pan = heard.calculate_pan(source_pos, listener_pos)
         return self._play(
             clip, volume, attenuation, pan, loops, priority, bus, source_pos,
             pitch, loop_start, loop_end,
@@ -245,10 +262,10 @@ class NativeAudioSystem:
                 )
             region = {"loop_start": float(first), "loop_end": float(last)}
 
+        base_volume = clamp_volume(volume)
         if not self._make_room(priority):
             logger.debug("No voice free for '%s'", clip.path)
             return None
-        base_volume = max(0.0, min(1.0, volume))
         meta = clip.import_meta
         import_gain = (
             meta.get_volume_multiplier() if isinstance(meta, AudioMeta) else 1.0
@@ -256,11 +273,22 @@ class NativeAudioSystem:
         gain = base_volume * import_gain * clip.gain
 
         left, right = _stereo(self._bus_gain(bus) * gain * attenuation, pan)
-        voice = int(
-            self.mixer.play(
-                clip.native_handle, left, right, pitch=pitch, loops=loops, **region
-            )
+        voice = self.mixer.play(
+            clip.native_handle,
+            left,
+            right,
+            pitch=pitch,
+            loops=loops,
+            group=_GROUPS[bus],
+            **region,
         )
+        if voice is None:
+            logger.warning(
+                "The mixer took no voice for '%s'; its output is %s",
+                clip.path,
+                self.output,
+            )
+            return None
         handle = new_sound_handle()
         info = PlayingSoundInfo(
             handle=handle,
@@ -298,10 +326,13 @@ class NativeAudioSystem:
         return True
 
     def _reap(self) -> None:
+        if not self._playing:
+            return
+        going = set(self.mixer.playing())
         ended = [
             handle
             for handle, playing in self._playing.items()
-            if not self.mixer.is_playing(playing.voice)
+            if playing.voice not in going
         ]
         for handle in ended:
             del self._playing[handle]
@@ -337,7 +368,7 @@ class NativeAudioSystem:
         playing = self._playing.get(sound)
         if playing is None:
             return
-        playing.attenuation = max(0.0, min(1.0, attenuation))
+        playing.attenuation = clamp_volume(attenuation)
         playing.pan = pan
         self._apply(playing)
 
@@ -347,13 +378,33 @@ class NativeAudioSystem:
         if playing is not None:
             self.mixer.stop(playing.voice)
 
+    def pause_bus(self, bus: AudioBusType) -> None:
+        """Hold everything on a bus where it is; the master bus holds all."""
+        self._set_paused(bus, True)
+
+    def resume_bus(self, bus: AudioBusType) -> None:
+        """Let what `pause_bus` held go on."""
+        self._set_paused(bus, False)
+
+    def is_bus_paused(self, bus: AudioBusType) -> bool:
+        """Whether a bus is held, by itself or by the master bus."""
+        return self._bus_manager.is_bus_paused(bus)
+
+    def _set_paused(self, bus: AudioBusType, paused: bool) -> None:
+        self._bus_manager.set_bus_paused(bus, paused)
+        for each, group in _GROUPS.items():
+            if self._bus_manager.is_bus_paused(each):
+                self.mixer.pause(group)
+            else:
+                self.mixer.resume(group)
+
     def pause_sfx(self) -> None:
-        """Pause all sound effects."""
-        self.mixer.pause()
+        """Pause the SFX bus."""
+        self.pause_bus(AudioBusType.SFX)
 
     def resume_sfx(self) -> None:
-        """Resume all paused sound effects."""
-        self.mixer.resume()
+        """Resume the SFX bus."""
+        self.resume_bus(AudioBusType.SFX)
 
     def update(self) -> None:
         """Forget sounds that have ended. Looping needs no help here."""
@@ -458,11 +509,11 @@ class NativeAudioSystem:
 
     def pause_music(self) -> None:
         """Pause the music."""
-        self.mixer.pause(music=True)
+        self.pause_bus(AudioBusType.MUSIC)
 
     def resume_music(self) -> None:
         """Resume the music."""
-        self.mixer.resume(music=True)
+        self.resume_bus(AudioBusType.MUSIC)
 
     def is_music_playing(self) -> bool:
         """Whether a track is playing, or being decoded to play."""
@@ -472,33 +523,27 @@ class NativeAudioSystem:
 
     def set_master_volume(self, volume: float) -> None:
         """Set the global master volume."""
-        self._master_volume = max(0.0, min(1.0, volume))
-        self._bus_manager.set_bus_volume("master", self._master_volume)
-        self._remix()
+        self.set_bus_volume(AudioBusType.MASTER, volume)
 
     def set_sfx_volume(self, volume: float) -> None:
         """Set the sound effects volume."""
-        self._sfx_volume = max(0.0, min(1.0, volume))
-        self._bus_manager.set_bus_volume("sfx", self._sfx_volume)
-        self._remix()
+        self.set_bus_volume(AudioBusType.SFX, volume)
 
     def set_music_volume(self, volume: float) -> None:
         """Set the music volume."""
-        self._music_volume = max(0.0, min(1.0, volume))
-        self._bus_manager.set_bus_volume("music", self._music_volume)
-        self._remix()
+        self.set_bus_volume(AudioBusType.MUSIC, volume)
 
     def get_master_volume(self) -> float:
         """Get the master volume."""
-        return self._master_volume
+        return self.get_bus_volume(AudioBusType.MASTER)
 
     def get_sfx_volume(self) -> float:
         """Get the sound effects volume."""
-        return self._sfx_volume
+        return self.get_bus_volume(AudioBusType.SFX)
 
     def get_music_volume(self) -> float:
         """Get the music volume."""
-        return self._music_volume
+        return self.get_bus_volume(AudioBusType.MUSIC)
 
     def set_bus_volume(self, bus: AudioBusType, volume: float) -> None:
         """Set a bus's volume; sounds already playing on it follow."""
