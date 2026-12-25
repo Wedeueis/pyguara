@@ -386,7 +386,7 @@ The shortcuts printed beside the entries are read by the menu bar:
 
 | Keys | |
 | --- | --- |
-| `Ctrl+S` | Save. The scene that was opened keeps its name |
+| `Ctrl+S`, `Cmd` for `Ctrl` on macOS | Save. The scene that was opened keeps its name |
 | `Ctrl+Z`, `Ctrl+Y` | Undo, redo |
 | `Ctrl+D`, `Del`, `Esc` | Duplicate, delete, deselect |
 | `F5`, `Shift+F5`, `F10` | Play or pause, stop, step |

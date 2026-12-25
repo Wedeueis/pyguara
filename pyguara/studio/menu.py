@@ -12,6 +12,7 @@ mode and the journal). The shortcuts they show are handled here too.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -21,6 +22,9 @@ from pyguara.log import get_logger
 from pyguara.studio.agent.journal import Actor
 
 logger = get_logger(__name__)
+
+_COMMAND = "Cmd" if sys.platform == "darwin" else "Ctrl"
+"""What a menu calls the key of its shortcuts."""
 
 DOCS_URL = "https://github.com/Wedeueis/pyguara/blob/main/docs/systems/studio.md"
 """Where *Help > Documentation* points. Copied to the clipboard rather
@@ -177,7 +181,7 @@ class StudioMenus:
         imgui.separator()
 
         can_write = session is not None and session.scene_io is not None
-        if imgui.menu_item("Save Scene", "Ctrl+S", False, can_write)[0]:
+        if imgui.menu_item("Save Scene", f"{_COMMAND}+S", False, can_write)[0]:
             self._save()
 
         if imgui.begin_menu("Open Scene", can_write):
@@ -214,15 +218,15 @@ class StudioMenus:
         can_undo = bool(editable and stack and stack.can_undo)
         can_redo = bool(editable and stack and stack.can_redo)
 
-        if imgui.menu_item("Undo", "Ctrl+Z", False, can_undo)[0]:
+        if imgui.menu_item("Undo", f"{_COMMAND}+Z", False, can_undo)[0]:
             self._undo()
-        if imgui.menu_item("Redo", "Ctrl+Y", False, can_redo)[0]:
+        if imgui.menu_item("Redo", f"{_COMMAND}+Y", False, can_redo)[0]:
             self._redo()
         imgui.separator()
 
         selected = self._selected_id()
         can_edit = editable and selected is not None
-        if imgui.menu_item("Duplicate", "Ctrl+D", False, can_edit)[0]:
+        if imgui.menu_item("Duplicate", f"{_COMMAND}+D", False, can_edit)[0]:
             self._duplicate()
         if imgui.menu_item("Delete Entity", "Del", False, can_edit)[0]:
             self._delete()
