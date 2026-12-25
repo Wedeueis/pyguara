@@ -224,7 +224,7 @@ or a collider one follows, call `entity_manager.notify_component_changed()`.
 | Type | Shape |
 |------|-------|
 | `POINT` | Radial gradient from the centre, shaped by `falloff`. The default. |
-| `DIRECTIONAL` | Parallel rays — the quad is lit evenly, with no distance falloff. `radius` bounds the area rather than shaping it, so a scene-wide sun is a directional light with a large radius. |
+| `DIRECTIONAL` | Parallel rays — the whole screen is lit evenly, wherever the entity is. `radius` and `falloff` are not read. |
 | `SPOT` | A `POINT` masked to a cone of `spot_angle` degrees (the **full** opening, so 60 reaches 30 either side) pointed along `spot_direction`. |
 
 ```python
@@ -336,7 +336,7 @@ Shipped effects:
 
 | Effect | What it does |
 | --- | --- |
-| `BloomEffect` | Bleeds a halo out of anything past a brightness threshold. |
+| `BloomEffect` | Bleeds a halo out of anything past a brightness threshold: faint just past it, full from 1.5 times it. |
 | `HeatHazeEffect` | Refracts the frame with rising hot air, with dust drifting through it. `gust()` kicks up a cloud that settles on its own. |
 | `StormEffect` | Procedural rain, sheet lightning and forked bolts. |
 | `VignetteEffect` | Darkens the edges of the frame. |

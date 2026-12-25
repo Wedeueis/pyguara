@@ -25,7 +25,19 @@ fn fragment(in: Varying) -> @location(0) vec4<f32> {
 }
 """,
 )
-"""Copy a buffer to the output."""
+"""Copy a buffer to the output, its alpha too."""
+
+SHOW = FullscreenShader(
+    "show",
+    inputs=("u_texture",),
+    wgsl="""
+@fragment
+fn fragment(in: Varying) -> @location(0) vec4<f32> {
+    return vec4<f32>(textureSample(u_texture, input_sampler, in.uv).rgb, 1.0);
+}
+""",
+)
+"""Copy a buffer to the screen, which is opaque whatever the buffer's alpha."""
 
 _BARS = Color(0, 0, 0, 255)
 
@@ -82,7 +94,7 @@ class FinalPass(BaseRenderPass):
         rect = graph.screen_rect
         letterboxed = (rect[2], rect[3]) != graph.window_size
         graph.device.run(
-            BLIT,
+            SHOW,
             {"u_texture": input_fbo},
             {},
             None,

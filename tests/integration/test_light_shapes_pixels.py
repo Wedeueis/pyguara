@@ -207,22 +207,19 @@ class TestDirectionalLight:
     def test_a_directional_light_covers_evenly_rather_than_falling_off(
         self, wgpu_frame: Any
     ) -> None:
-        """Parallel rays have no point to fall away from, so the quad is
-        lit flat -- `radius` bounds the area instead of shaping it."""
+        """Parallel rays have no point to fall away from, nor a place to end:
+        the whole screen is lit, corners included."""
         image = render_light(
             wgpu_frame,
             LightSource(
                 color=Color(255, 0, 0),
-                radius=60.0,
+                radius=10.0,
                 intensity=1.0,
                 light_type=LightType.DIRECTIONAL,
             ),
         )
 
-        near = at_angle(image, 0, 5)
-        far = at_angle(image, 0, 45)
-        assert near > 200
-        assert abs(near - far) <= 4
+        assert image[..., 0].min() > 250
 
 
 class TestTypesDiffer:

@@ -17,7 +17,7 @@ class LightType(Enum):
     """Types of 2D lights."""
 
     POINT = auto()  # Radial light from a point
-    DIRECTIONAL = auto()  # Parallel rays (sun, moon)
+    DIRECTIONAL = auto()  # Parallel rays (sun, moon): the whole screen, evenly
     SPOT = auto()  # Cone-shaped light
 
 
@@ -30,7 +30,8 @@ class LightSource(BaseComponent):
 
     Attributes:
         color: RGB color of the light.
-        radius: Maximum distance the light reaches (in world units).
+        radius: Maximum distance the light reaches (in world units). A
+            directional light, which reaches everywhere, does not read it.
         intensity: Brightness multiplier (0.0-1.0, can go higher for HDR).
         falloff: Attenuation curve exponent (1.0 = linear, 2.0 = quadratic).
         light_type: The type of light (point, directional, spot).

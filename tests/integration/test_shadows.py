@@ -158,6 +158,18 @@ def test_a_wide_light_has_a_soft_edge(lit: _Lit) -> None:
     assert edge(20.0) > edge(0.0) + 4
 
 
+def test_a_very_wide_light_looks_all_the_way_round_from_close_by(
+    lit: _Lit,
+) -> None:
+    """The light is all around, and the small box hides next to none of it."""
+    scene = lit.enter("cave")
+    _lamp(scene, 60, 60, shadow_softness=400.0)
+    _box(scene, 66, 60, size=2)
+    scene.use_lighting(NIGHT)
+
+    assert lit.shoot(scene)[60, 48:64].min() > 200
+
+
 def test_a_light_told_to_ignore_shadows_does(lit: _Lit) -> None:
     scene = lit.enter("cave")
     _lamp(scene, 30, 60, shadows=False)
@@ -220,3 +232,36 @@ def test_input_that_makes_no_sense_is_refused(
 ) -> None:
     with pytest.raises(ValueError):
         require_extension("Shadows").light_reach(points, outlines, lights, 64)
+
+
+def test_no_light_comes_out_behind_a_wall_at_any_angle() -> None:
+    """Rays that graze a face go far along it, but never past its end."""
+    columns, reach = 2048, 8.0
+    walls = {
+        "long and thin": [(200, 300), (500, 300), (500, 316), (200, 316)],
+        "hollowed out": [(200, 300), (300, 340), (400, 300), (400, 380), (200, 380)],
+    }
+    angles = (np.arange(columns) + 0.5) * math.tau / columns
+    for name, corners in walls.items():
+        a = np.array(corners, "<f4")
+        edge = np.roll(a, -1, axis=0) - a
+        for light in [(100, 299), (205, 299.5), (350, 290), (510, 299), (90, 200)]:
+            pixels, _ = require_extension("test").light_reach(
+                a.tobytes(),
+                np.array([[0, len(a), 1, reach]], "<f4").tobytes(),
+                np.array([[*light, 600]], "<f4").tobytes(),
+                columns,
+            )
+            row = np.frombuffer(pixels, np.uint8).reshape(columns, 4).astype(float)
+            seen = (row[:, 0] * 256 + row[:, 1]) / 65535 * 600
+            # Where each ray crosses each edge.
+            dx, dy = np.cos(angles)[:, None], np.sin(angles)[:, None]
+            to = a - np.array(light)
+            across = dx * edge[:, 1] - dy * edge[:, 0]
+            far = (to[:, 0] * edge[:, 1] - to[:, 1] * edge[:, 0]) / across
+            along = (to[:, 0] * dy - to[:, 1] * dx) / across
+            far[(far <= 0) | (along < 0) | (along > 1)] = np.inf
+            far.sort(axis=1)
+            out = np.isfinite(far[:, 1])
+            assert out.any()
+            assert (seen[out] <= far[out, 1] + 0.05).all(), (name, light)

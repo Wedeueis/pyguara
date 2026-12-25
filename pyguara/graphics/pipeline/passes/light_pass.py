@@ -45,10 +45,9 @@ LIGHTS = InstancedShader(
     ),
     uniforms=(Uniform("u_projection", "mat4"),),
     images=("shadow_map",),
-    # A line-for-line port of light.vert and light.frag. The projection is
-    # the same matrix, so a light lands on the same pixels; and the quad's
-    # uv runs as in_uv does -- (0, 0) at the corner nearest the screen's
-    # top left -- so the spot cone's clockwise-from-+x convention holds.
+    # The projection is the sprites', so a light lands on the same pixels;
+    # and the quad's uv is (0, 0) at the corner nearest the screen's top
+    # left, so the spot cone's clockwise-from-+x convention holds.
     wgsl="""
 struct Varying {
     @builtin(position) position: vec4<f32>,
@@ -70,6 +69,10 @@ fn vertex(@builtin(vertex_index) index: u32, light: Instance) -> Varying {
     let scaled = corner * light.radius * 2.0;
     var out: Varying;
     out.position = params.u_projection * vec4<f32>(scaled + light.pos, 0.0, 1.0);
+    if (light.kind == TYPE_DIRECTIONAL) {
+        // Parallel rays come from nowhere in particular: the whole screen.
+        out.position = vec4<f32>(corner * 2.0, 0.0, 1.0);
+    }
     out.uv = corner + vec2<f32>(0.5, 0.5);
     out.color = light.color;
     out.intensity = light.intensity;
@@ -95,12 +98,15 @@ fn seen(offset: vec2<f32>, dist: f32, row: i32, size: f32, radius: f32) -> f32 {
     let columns = i32(textureDimensions(shadow_map).x);
     let turn = atan2(offset.y, offset.x) / TAU;
     let spread = size / max(dist * radius, 1.0) / TAU * 0.5;
-    let half_width = max(spread * f32(columns), 0.5);
+    // From close by a wide light is all around, and once round is enough.
+    let half_width = clamp(spread * f32(columns), 0.5, 0.5 * f32(columns));
     let middle = (turn + 1.0) * f32(columns);
     var lit = 0.0;
     for (var tap = -SHADOW_TAPS; tap <= SHADOW_TAPS; tap++) {
         let at = middle + half_width * f32(tap) / f32(SHADOW_TAPS);
-        let texel = textureLoad(shadow_map, vec2<i32>(i32(floor(at)) % columns, row), 0);
+        // `%` keeps the sign, so a column before the first would stay negative.
+        let column = (i32(floor(at)) % columns + columns) % columns;
+        let texel = textureLoad(shadow_map, vec2<i32>(column, row), 0);
         let reach = (texel.r * 256.0 + texel.g) * 255.0 / 65535.0;
         lit += step(dist, reach + 0.5 / radius);
     }
@@ -132,7 +138,8 @@ fn fragment(in: Varying) -> @location(0) vec4<f32> {
 }
 """,
 )
-"""A quad per light: radial falloff, an even directional fill, or a cone."""
+"""A quad per light: radial falloff, a cone, or for a directional one an even
+fill of the whole screen."""
 
 
 SHADOW_COLUMNS = 2048

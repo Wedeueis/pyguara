@@ -29,9 +29,10 @@ if TYPE_CHECKING:
 Blend = Literal["replace", "alpha", "add"]
 """How a pass combines with what its output already holds.
 
-`alpha` is what the passes draw with: straight-alpha blending, as every
-pass was approved with against ModernGL. `add` is the light accumulation.
-`replace` overwrites.
+`replace` overwrites, and is what a pass that writes every pixel wants: a
+buffer keeps its pixels from one frame to the next, and blending would show
+them through a translucent one. `alpha` lays straight-alpha colours over what
+is there. `add` is the light accumulation.
 """
 
 UniformKind = Literal["f32", "i32", "vec2", "vec3", "vec4", "mat4"]
@@ -179,7 +180,7 @@ class FullscreenShader:
         name: For error messages and the cache.
         inputs: The buffers it samples, by the names its sources use -- a
             `texture_2d<f32>` the preamble declares, sampled through
-            `input_sampler`.
+            `input_sampler`, which repeats the edge beyond `in.uv`'s 0 to 1.
         uniforms: Its uniforms, in the order WGSL's `Params` lays them out.
         wgsl: A fragment entry point, `@fragment fn fragment(in: Varying)
             -> @location(0) vec4<f32>`, using `in.uv`, `params.<name>` and
@@ -432,7 +433,7 @@ class GraphicsDevice(ABC):
         uniforms: Mapping[str, Any],
         output: Framebuffer | None,
         *,
-        blend: Blend = "alpha",
+        blend: Blend = "replace",
         viewport: tuple[int, int, int, int] | None = None,
         clear: Color | None = None,
     ) -> None:
@@ -447,7 +448,8 @@ class GraphicsDevice(ABC):
             inputs: A buffer for each of `shader.inputs`, by name.
             uniforms: A value for each of `shader.uniforms`, by name.
             output: Where to write; None is the screen.
-            blend: How to combine with what `output` holds.
+            blend: How to combine with what `output` holds. The default
+                overwrites it.
             viewport: Restrict to this rectangle of `output`, as
                 `RenderGraph.screen_rect` gives it: `(x, y, width, height)`
                 with `y` measured up from the bottom.
@@ -717,7 +719,7 @@ class WgpuDevice(GraphicsDevice):
         uniforms: Mapping[str, Any],
         output: Framebuffer | None,
         *,
-        blend: Blend = "alpha",
+        blend: Blend = "replace",
         viewport: tuple[int, int, int, int] | None = None,
         clear: Color | None = None,
     ) -> None:
