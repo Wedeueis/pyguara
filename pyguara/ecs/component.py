@@ -12,6 +12,7 @@ accessors and methods marked `@pure_query`.
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -129,6 +130,25 @@ def _is_property(cls: type, name: str) -> bool:
     return False
 
 
+def _is_field_default(cls: type, name: str) -> bool:
+    """Report whether a class attribute is the default of an annotated field.
+
+    A field may hold a function, and its default then sits in the class body
+    just as a method would.
+
+    Args:
+        cls: The class whose MRO is searched.
+        name: The attribute name to resolve.
+
+    Returns:
+        True if the first class of the MRO that has `name` also annotates it.
+    """
+    for base in cls.__mro__:
+        if name in base.__dict__:
+            return name in inspect.get_annotations(base)
+    return False
+
+
 def _get_logic_methods(cls: type, base_cls: type) -> list[str]:
     """Find methods on a component class that violate the data-only rule.
 
@@ -138,8 +158,8 @@ def _get_logic_methods(cls: type, base_cls: type) -> list[str]:
 
     Returns:
         Sorted names of callables declared by `cls` (or by a parent other
-        than `base_cls`) that are neither allowed lifecycle hooks nor
-        properties.
+        than `base_cls`) that are neither allowed lifecycle hooks,
+        properties, nor what a field starts as.
     """
     logic_methods = []
 
@@ -150,6 +170,8 @@ def _get_logic_methods(cls: type, base_cls: type) -> list[str]:
             continue
 
         if _is_property(cls, name) or _is_pure_query(cls, name):
+            continue
+        if _is_field_default(cls, name):
             continue
 
         try:

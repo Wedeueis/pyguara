@@ -2,6 +2,8 @@
 logging migration (execute the logging migration)."""
 
 import logging
+import sys
+import threading
 
 import pytest
 
@@ -358,6 +360,7 @@ def test_structured_fields_reach_the_dispatched_event():
     manager = LogManager()
     manager.configure(level=LogLevel.INFO, console=False, dispatcher=dispatcher)
     manager.get_logger("test.context").info("loading", asset="hero.png", retries=2)
+    dispatcher.process_queue()
 
     assert seen[-1].context["asset"] == "hero.png"
     assert seen[-1].context["retries"] == 2
@@ -376,6 +379,7 @@ def test_event_context_reports_the_real_call_site():
     manager = LogManager()
     manager.configure(level=LogLevel.INFO, console=False, dispatcher=dispatcher)
     manager.get_logger("test.event_site").info("hello")
+    dispatcher.process_queue()
 
     assert seen[-1].context["module"] == "test_log_manager"
     manager.shutdown()
@@ -393,6 +397,7 @@ def test_a_reserved_attribute_name_is_renamed_rather_than_dropped():
     manager = LogManager()
     manager.configure(level=LogLevel.INFO, console=False, dispatcher=dispatcher)
     manager.get_logger("test.reserved").info("m", module="mine", filename="x.py")
+    dispatcher.process_queue()
 
     assert seen[-1].context["module_"] == "mine"
     assert seen[-1].context["filename_"] == "x.py"
@@ -417,6 +422,7 @@ def test_the_category_defaults_per_level():
     log.info("i")
     log.performance("op", 0.5)
     log.warning("w", category=LogCategory.PHYSICS)
+    dispatcher.process_queue()
 
     assert [e.category for e in seen] == [
         LogCategory.DEBUG,
@@ -425,3 +431,137 @@ def test_the_category_defaults_per_level():
         LogCategory.PHYSICS,
     ]
     manager.shutdown()
+
+
+# -- Shared handlers --
+
+
+def _open_files(path):
+    import os
+
+    held = 0
+    for descriptor in os.listdir("/proc/self/fd"):
+        try:
+            held += os.readlink(f"/proc/self/fd/{descriptor}") == str(path)
+        except OSError:
+            continue
+    return held
+
+
+@pytest.mark.unit
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
+def test_the_log_file_is_open_once_however_many_loggers(tmp_path):
+    log_file = tmp_path / "engine.log"
+    manager = LogManager()
+    manager.configure(console=False, log_file=log_file)
+    for index in range(20):
+        manager.get_logger(f"test.shared.{index}").info("hello")
+
+    assert _open_files(log_file) == 1
+    assert len(log_file.read_text().splitlines()) == 20
+    manager.shutdown()
+    assert _open_files(log_file) == 0
+
+
+@pytest.mark.unit
+def test_a_record_is_written_once_when_its_parent_is_managed_too(tmp_path):
+    log_file = tmp_path / "engine.log"
+    manager = LogManager()
+    manager.configure(console=False, log_file=log_file)
+    child = manager.get_logger("test.family.child")
+    manager.get_logger("test.family")
+    manager.get_logger("test")
+
+    child.info("once")
+
+    assert log_file.read_text().count("once") == 1
+    manager.shutdown()
+
+
+@pytest.mark.unit
+def test_a_module_level_logger_works_again_after_a_shutdown(tmp_path):
+    """Modules make theirs once, at import, and an application may be the
+    second in its process."""
+    manager = LogManager()
+    manager.configure(console=False, log_file=tmp_path / "first.log")
+    log = manager.get_logger("test.module_level")
+    manager.shutdown()
+
+    manager.configure(console=False, log_file=tmp_path / "second.log")
+    log.info("back")
+
+    assert "back" in (tmp_path / "second.log").read_text()
+    manager.shutdown()
+
+
+# -- Events, threads and subscribers that log --
+
+
+@pytest.fixture
+def bridged():
+    from pyguara.events.dispatcher import EventDispatcher
+
+    dispatcher = EventDispatcher()
+    manager = LogManager()
+    manager.configure(console=False, dispatcher=dispatcher)
+    yield dispatcher, manager.get_logger("test.bridged")
+    manager.shutdown()
+
+
+@pytest.mark.unit
+def test_a_worker_threads_record_is_heard_on_the_main_thread(bridged):
+    from pyguara.log.events import OnExceptionEvent, OnLogEvent
+
+    dispatcher, log = bridged
+    heard = []
+    for event_type in (OnLogEvent, OnExceptionEvent):
+        dispatcher.subscribe(
+            event_type, lambda e: heard.append((type(e), threading.get_ident()))
+        )
+    worker = threading.Thread(target=lambda: log.exception(ValueError("late")))
+    worker.start()
+    worker.join()
+    assert heard == []
+
+    dispatcher.process_queue()
+
+    here = threading.get_ident()
+    assert heard == [(OnLogEvent, here), (OnExceptionEvent, here)]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("raises", [False, True])
+def test_a_subscriber_that_logs_does_not_hear_itself(bridged, raises):
+    from pyguara.log.events import OnLogEvent
+
+    dispatcher, log = bridged
+    heard = []
+
+    def on_log(event):
+        heard.append(event.message)
+        log.info("I heard something")
+        log.exception(ValueError("and it is bad"))
+        if raises:
+            raise RuntimeError("cannot draw it")
+
+    dispatcher.subscribe(OnLogEvent, on_log)
+    log.info("first")
+    for _ in range(3):
+        if raises and dispatcher._event_queue.qsize():
+            with pytest.raises(RuntimeError):
+                dispatcher.process_queue()
+        else:
+            dispatcher.process_queue()
+
+    assert heard == ["first"]
+
+
+@pytest.mark.unit
+def test_records_nobody_listens_for_are_not_queued(bridged):
+    """An application that is never run never empties its queue."""
+    dispatcher, log = bridged
+
+    log.info("nobody")
+    log.exception(ValueError("cares"))
+
+    assert dispatcher.process_queue() == 0

@@ -15,18 +15,17 @@ from __future__ import annotations
 import dataclasses
 from collections.abc import Callable
 from enum import Enum
-from functools import cache
-from typing import Any, get_type_hints
+from typing import Any
 
 from pyguara.columnar.view import TableView
 from pyguara.common.components import Transform, set_parent
 from pyguara.common.modifiers import ModifiableValue
 from pyguara.common.types import Vector2
+from pyguara.ecs.component import Component
 from pyguara.ecs.entity import Entity
 from pyguara.ecs.manager import EntityManager
 from pyguara.log import get_logger
 from pyguara.persistence.manager import PersistenceManager
-from pyguara.physics.types import BodyType, ShapeType
 from pyguara.prefabs.registry import ComponentRegistry
 from pyguara.resources.types import Resource
 from pyguara.scene.base import Scene
@@ -45,59 +44,18 @@ TextureResolver = Callable[[str], Resource | None]
 """Turns a stored resource path back into a live resource, or None."""
 
 
-@cache
-def _resolved_hints(cls: type) -> dict[str, Any]:
-    """Return `cls`'s annotations as types rather than strings.
+@dataclasses.dataclass
+class _LoadedEntity:
+    """One entity of a scene file, built but not yet in a world."""
 
-    Cached, because resolving them walks the defining module's namespace
-    and a scene load calls this once per component instance -- 252
-    entities in the smallest demo.
-
-    Args:
-        cls: The component class.
-
-    Returns:
-        Field name to resolved type. Empty when the annotations cannot be
-        resolved, which leaves each field's raw `field.type` in play and
-        the behaviour exactly as it was.
-    """
-    try:
-        return dict(get_type_hints(cls))
-    except Exception as exc:  # pragma: no cover - a forward ref we cannot see
-        logger.debug(f"Could not resolve {cls.__name__}'s annotations: {exc}")
-        return {}
-
-
-def _to_enum(enum_type: type[Enum], value: Any) -> Any:
-    """Turn a stored value back into a member of `enum_type`.
-
-    Accepts the stored value, a member name, or a member already. A stored
-    enum is its `value`, but a hand-written scene file is likely to carry
-    the name -- and the point of this format is that a person could have
-    written it.
-
-    Args:
-        enum_type: The enum to produce.
-        value: What the file held.
-
-    Returns:
-        The member, or `value` unchanged when it matches nothing. Leaving
-        it alone lets the component's own construction raise with a
-        message naming the valid members, which is better than one from
-        here.
-    """
-    if isinstance(value, enum_type):
-        return value
-    try:
-        return enum_type(value)
-    except ValueError:
-        pass
-    if isinstance(value, str):
-        try:
-            return enum_type[value.upper()]
-        except KeyError:
-            pass
-    return value
+    id: str | None
+    tags: list[str]
+    enabled: bool
+    components: list[Component]
+    owner: str
+    """The entity it is a `ChildOf`, or an empty string."""
+    spatial_parent: str
+    """The entity its `Transform` is parented to, or an empty string."""
 
 
 class SceneSerializer:
@@ -156,11 +114,9 @@ class SceneSerializer:
     def load_scene(self, scene: Scene, filename: str) -> bool:
         """Populate a scene with entities from a save file.
 
-        The scene's world is cleared first. `load_scene` is a load, not a
-        merge: `EntityManager.add_entity` overwrites an existing id without
-        complaint, so loading into a populated world used to replace some
-        entities, keep others, and leave the result dependent on which ids
-        happened to collide.
+        The scene's world is replaced, not merged with. The whole file is read
+        first, so one that makes no sense leaves the world as it was. A
+        component that cannot be built is skipped with a warning.
 
         Args:
             scene: The scene to populate.
@@ -171,6 +127,11 @@ class SceneSerializer:
         """
         data = self.persistence.load_data(filename)
         if not data:
+            return False
+        try:
+            loaded = self._read_entities(data)
+        except ValueError as problem:
+            logger.error(f"Scene file '{filename}' was not loaded: {problem}")
             return False
 
         manager = scene.entity_manager
@@ -183,38 +144,21 @@ class SceneSerializer:
         # The two kinds are separate on purpose, and both have to be here.
         # `ChildOf` is *ownership* and cascades on destroy; `Transform`
         # parenting is *spatial* and is what makes a child's stored position
-        # local. Only the first survived a save: a turret stored at local
-        # (10, 0) under a hull at (100, 200) reloaded as a root at world
-        # (10, 0), having moved 190 pixels, because its position was read
-        # back as a world coordinate.
-        parents: dict[str, str] = {}
+        # local.
+        owners: dict[str, str] = {}
         transform_parents: dict[str, str] = {}
-        disabled: list[str] = []
+        for stored in loaded:
+            entity = manager.create_entity(stored.id)
+            entity.tags.update(stored.tags)
+            for component in stored.components:
+                entity.add_component(component)
+            if stored.owner:
+                owners[entity.id] = stored.owner
+            if stored.spatial_parent:
+                transform_parents[entity.id] = stored.spatial_parent
+            stored.id = entity.id
 
-        for ent_data in data.get("entities", []):
-            eid = ent_data.get("id")
-            entity = manager.create_entity(eid)
-            entity.tags.update(ent_data.get("tags", []))
-            if not ent_data.get("enabled", True):
-                disabled.append(entity.id)
-
-            for comp_name, comp_raw_data in ent_data.get("components", {}).items():
-                # Ownership is a relation, not a component to attach by
-                # hand: `set_parent` is what maintains the parent -> children
-                # index, and `add_component(ChildOf(...))` below would bypass
-                # the ordering guard above.
-                if comp_name == "ChildOf":
-                    parent_id = comp_raw_data.get("parent_id", "")
-                    if parent_id:
-                        parents[entity.id] = parent_id
-                    continue
-                if comp_name == "Transform":
-                    spatial_parent = comp_raw_data.get("parent", "")
-                    if spatial_parent:
-                        transform_parents[entity.id] = spatial_parent
-                self._load_component(entity, comp_name, comp_raw_data)
-
-        for child_id, parent_id in parents.items():
+        for child_id, parent_id in owners.items():
             try:
                 manager.set_parent(child_id, parent_id)
             except (KeyError, ValueError) as exc:
@@ -225,10 +169,58 @@ class SceneSerializer:
 
         self._restore_transform_parents(manager, transform_parents)
 
-        for entity_id in disabled:
-            manager.set_entity_enabled(entity_id, False)
+        for stored in loaded:
+            if not stored.enabled and stored.id is not None:
+                manager.set_entity_enabled(stored.id, False)
 
         return True
+
+    def _read_entities(self, data: Any) -> list[_LoadedEntity]:
+        """Check a scene file's shape, and build every entity it describes.
+
+        Raises:
+            ValueError: If the file is not a scene, or two entities share an id.
+        """
+        entities = data.get("entities", []) if isinstance(data, dict) else None
+        if not isinstance(entities, list):
+            raise ValueError("it has no list of entities")
+        loaded: list[_LoadedEntity] = []
+        ids: set[str] = set()
+        for index, stored in enumerate(entities):
+            if not isinstance(stored, dict):
+                raise ValueError(f"entity {index} is not a mapping")
+            eid, tags = stored.get("id"), stored.get("tags", [])
+            components = stored.get("components", {})
+            if eid is not None and (not isinstance(eid, str) or not eid):
+                raise ValueError(f"entity {index} has the id {eid!r}, not a name")
+            if eid in ids:
+                raise ValueError(f"two entities have the id '{eid}'")
+            if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
+                raise ValueError(f"entity {eid or index} has tags that are not names")
+            if not isinstance(components, dict) or not all(
+                isinstance(fields, dict) for fields in components.values()
+            ):
+                raise ValueError(
+                    f"entity {eid or index} has components that are not mappings"
+                )
+            if eid is not None:
+                ids.add(eid)
+            label = f"Entity '{eid or index}'"
+            entity = _LoadedEntity(eid, tags, stored.get("enabled", True), [], "", "")
+            for name, fields in components.items():
+                # Ownership is a relation, not a component to attach by hand:
+                # `set_parent` maintains the parent -> children index.
+                if name == "ChildOf":
+                    entity.owner = fields.get("parent_id", "")
+                    continue
+                if name == "Transform":
+                    entity.spatial_parent = fields.get("parent", "")
+                    fields = {k: v for k, v in fields.items() if k != "parent"}
+                component = self._build_component(label, name, fields)
+                if component is not None:
+                    entity.components.append(component)
+            loaded.append(entity)
+        return loaded
 
     def _restore_transform_parents(
         self, manager: EntityManager, links: dict[str, str]
@@ -281,162 +273,68 @@ class SceneSerializer:
                     f"{exc} The entity is loaded, unparented."
                 )
 
-    def _load_component(
-        self, entity: Entity, comp_name: str, comp_raw_data: dict[str, Any]
-    ) -> None:
-        """Attach one deserialized component to `entity`.
-
-        A component the registry does not know is skipped with a warning.
+    def _build_component(
+        self, label: str, name: str, stored: dict[str, Any]
+    ) -> Component | None:
+        """Build one component from its stored fields.
 
         Args:
-            entity: The entity to attach to.
-            comp_name: The component's registered name.
-            comp_raw_data: Its stored fields.
+            label: What to call the entity in a warning.
+            name: The component's registered name.
+            stored: Its stored fields.
+
+        Returns:
+            The component, or None when it is skipped, which is logged.
         """
-        if not self._registry.has(comp_name):
+        cls = self._registry.get(name)
+        if cls is None:
             logger.warning(
-                f"Entity '{entity.id}': component '{comp_name}' is not "
-                f"registered, skipping. Register it with "
-                f"`container.get(ComponentRegistry).register({comp_name})`."
+                f"{label}: component '{name}' is not registered, skipping. "
+                f"Register it with "
+                f"`container.get(ComponentRegistry).register({name})`."
             )
-            return
-
-        resolved = self._resolve_resources(comp_name, comp_raw_data)
-        if resolved is None:
-            return
-
-        try:
-            instance = self._registry.create(comp_name, resolved)
-            entity.add_component(instance)
-            return
-        except Exception:
-            # Fallback to legacy deserialization for complex types
-            pass
-
-        cls = self._registry.get(comp_name)
-        if cls is None:  # pragma: no cover - has() was just checked
-            return
-        instance = self._deserialize_component(cls, resolved)
-        if instance:
-            entity.add_component(instance)
-
-    def _resolve_resources(
-        self, comp_name: str, comp_raw_data: dict[str, Any]
-    ) -> dict[str, Any] | None:
-        """Replace encoded resource references with live resources.
-
-        Args:
-            comp_name: The component's name, for the warning message.
-            comp_raw_data: Its stored fields.
-
-        Returns:
-            The fields with resources resolved, or None when a reference
-            could not be resolved and the component must be skipped.
-        """
-        resolved: dict[str, Any] = {}
-        for key, value in comp_raw_data.items():
-            if not (isinstance(value, dict) and RESOURCE_KEY in value):
-                resolved[key] = value
-                continue
-
-            path = value[RESOURCE_KEY]
-            resource = (
-                None if self._texture_resolver is None else self._texture_resolver(path)
-            )
-            if resource is None:
+            return None
+        # Any: `is_dataclass` would narrow a component type to nothing.
+        made_of: Any = cls
+        if dataclasses.is_dataclass(made_of):
+            known = {
+                f.name
+                for f in dataclasses.fields(made_of)
+                if f.init and not f.name.startswith("_")
+            }
+            unknown = sorted(set(stored) - known)
+            if unknown:
                 logger.warning(
-                    f"Component '{comp_name}' references the resource "
-                    f"'{path}', which could not be resolved, so the "
-                    f"component is skipped. Attaching it without the "
-                    f"resource would fail later, in the renderer."
+                    f"{label}: {name} has no field(s) {unknown} any more; what "
+                    f"the file holds for them is left out."
                 )
-                return None
-            resolved[key] = resource
+                stored = {key: stored[key] for key in stored if key in known}
+        try:
+            fields = {k: self._resolve_resources(v) for k, v in stored.items()}
+            return self._registry.create(name, fields)
+        except (ValueError, TypeError, LookupError) as problem:
+            logger.warning(f"{label}: component '{name}' is skipped: {problem}")
+            return None
 
-        return resolved
+    def _resolve_resources(self, value: Any) -> Any:
+        """Replace encoded resource references with live resources, at any depth.
 
-    def _deserialize_component(self, cls: type, data: dict[str, Any]) -> Any:
-        """Deserialize a component from a dictionary.
-
-        Args:
-            cls: The component class to build.
-            data: Its stored fields.
-
-        Returns:
-            The component, or None when `cls` cannot be built this way.
+        Raises:
+            LookupError: If one cannot be resolved. A component attached
+                without it would fail later, in the renderer.
         """
-        if cls == Transform:
-            t = Transform()
-            if "position" in data:
-                pos = data["position"]
-                t.position = Vector2(pos.get("x", 0), pos.get("y", 0))
-            if "rotation" in data:
-                t.rotation = data["rotation"]
-            if "scale" in data:
-                scale = data["scale"]
-                t.scale = Vector2(scale.get("x", 1), scale.get("y", 1))
-            # Whether the renderer interpolates this transform between fixed
-            # ticks. Omitted from the three keys above for a long time, so a
-            # saved physics entity reloaded un-interpolated and visibly
-            # juddered at anything below the fixed rate.
-            t.interpolate = bool(data.get("interpolate", False))
-            return t
-
-        if dataclasses.is_dataclass(cls):
-            # Resolved rather than read off the field. Component modules
-            # use `from __future__ import annotations`, so `field.type` is
-            # the *string* "LightType", not the class.
-            hints = _resolved_hints(cls)
-            filtered = {}
-            for field in dataclasses.fields(cls):
-                if field.name in data and field.init and field.name[0] != "_":
-                    value = self._deserialize_value(
-                        data[field.name], hints.get(field.name, field.type)
-                    )
-                    filtered[field.name] = value
-            return cls(**filtered)
-
-        return None
-
-    def _deserialize_value(self, value: Any, type_hint: Any = None) -> Any:
-        """Deserialize a value from JSON form back to Python types.
-
-        Args:
-            value: The stored value.
-            type_hint: The target field's declared type, when known.
-
-        Returns:
-            The Python value.
-        """
-        # Handle Vector2 dict
-        if isinstance(value, dict) and "x" in value and "y" in value:
-            return Vector2(value["x"], value["y"])
-
-        if (
-            isinstance(type_hint, type)
-            and issubclass(type_hint, ModifiableValue)
-            and isinstance(value, (int, float))
-        ):
-            return ModifiableValue(float(value))
-
-        # Any enum the field is declared as, by the same reasoning as the
-        # encode: the two the engine shipped first are not the only two.
-        if isinstance(type_hint, type) and issubclass(type_hint, Enum):
-            return _to_enum(type_hint, value)
-
-        # Named rather than declared. A type hint arrives as a string
-        # under `from __future__ import annotations`, and the two enums
-        # the engine resolves by name are kept resolvable so a scene
-        # written before this still loads.
-        for enum_type in (BodyType, ShapeType):
-            if str(type_hint) == enum_type.__name__ and isinstance(value, (str, int)):
-                return _to_enum(enum_type, value)
-
-        # Handle lists
         if isinstance(value, list):
+            return [self._resolve_resources(item) for item in value]
+        if not isinstance(value, dict):
             return value
-
-        return value
+        if RESOURCE_KEY not in value:
+            return {k: self._resolve_resources(v) for k, v in value.items()}
+        path = value[RESOURCE_KEY]
+        resolve = self._texture_resolver
+        resource = None if resolve is None else resolve(path)
+        if resource is None:
+            raise LookupError(f"the resource '{path}' could not be resolved")
+        return resource
 
     def _serialize_entity(
         self, entity: Entity, manager: EntityManager

@@ -32,8 +32,11 @@ default_log_manager.configure(
 )
 ```
 
-`configure()` rebuilds the handlers of every logger already handed out — not
-just their levels. Most engine modules build a logger at import time, long
+The loggers share one handler of each kind, so the file is open once, and a
+record is written once even when its logger's parent is an engine logger too.
+
+`configure()` gives new handlers to every logger already handed out — not
+just new levels. Most engine modules build a logger at import time, long
 before configuration runs, so without that rebuild file and event output would
 silently never reach them.
 
@@ -78,7 +81,7 @@ except OSError as error:
 
 Unlike `logging.Logger.exception`, this takes the exception object rather than
 reading the ambient one, so it works outside an `except` block. It also
-dispatches `OnExceptionEvent` when a dispatcher is configured.
+queues `OnExceptionEvent` when a dispatcher is configured.
 
 ## Event integration
 
@@ -91,6 +94,11 @@ default_log_manager.configure(dispatcher=event_dispatcher)
 
 event_dispatcher.subscribe(OnLogEvent, console_panel.append)
 ```
+
+The events are queued, so subscribers run on the main thread, at the next
+`process_queue()`, whichever thread logged. A record is only queued while
+something is subscribed, and what a subscriber logs itself is written but not
+republished.
 
 `OnLogEvent.context` carries the structured fields plus the record's origin:
 logger name, module, line and thread.
@@ -126,7 +134,7 @@ default_log_manager.shutdown()
 Closes **and detaches** every handler the manager installed. Detaching is the
 part that matters: a closed `FileHandler` that is still attached silently
 reopens its file on the next record, so closing alone would leave logging
-running.
+running. Loggers that modules hold stay silent until the next `configure()`.
 
 Handlers installed by anyone else — the application, a test — are left alone,
 by `shutdown()` and by `configure()` alike.

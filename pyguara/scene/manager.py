@@ -74,6 +74,11 @@ class SceneManager:
         self._layers: list[LayerEntry] = []
         self._layer_sequence = 0
 
+        # Scenes entered and not yet exited, the ones there is something to
+        # tear down for. During a transition that is neither `_current_scene`
+        # nor the pending one alone.
+        self._live: weakref.WeakSet[Scene] = weakref.WeakSet()
+
         # Scenes that have exited since they were last wired. An exit drops
         # a scene's systems and disposes its scope, so entering one of these
         # again wires it afresh first.
@@ -228,7 +233,8 @@ class SceneManager:
             transition: Optional transition effect
 
         Raises:
-            ValueError: If `scene_name` is not registered.
+            ValueError: If `scene_name` is not registered, or is already on the
+                stack: a scene has one world, to enter and exit once.
         """
         if scene_name not in self._scenes:
             raise ValueError(f"Scene '{scene_name}' not registered.")
@@ -239,6 +245,12 @@ class SceneManager:
             return
 
         target_scene = self._scenes[scene_name]
+        if self._is_stacked(target_scene):
+            raise ValueError(
+                f"Cannot push '{scene_name}': it is already on the scene stack. "
+                f"Pop back to it, or register a second instance under a name of "
+                f"its own."
+            )
 
         # Pause current scene if it exists -- happens synchronously
         # regardless of transition, since the scene underneath stays alive
@@ -386,9 +398,7 @@ class SceneManager:
             return
 
         scene = self._scenes[scene_name]
-        if scene is self._current_scene or any(
-            entry.scene is scene for entry in self._stack
-        ):
+        if self._is_stacked(scene):
             raise ValueError(
                 f"Scene '{scene_name}' is already live in the scene stack and "
                 f"cannot also be a layer: the stack and the layer list would "
@@ -675,33 +685,35 @@ class SceneManager:
         """Tear down every live scene, LIFO, exiting each exactly once.
 
         Persistent layers go first (they draw on top), then the current
-        scene (entered last), then the stack top-down.
-        A scene that a transition has started entering but not yet made
-        current is included too, so an application shutting down mid-fade does
-        not leave it holding its world.
+        scene (entered last), then the stack top-down. A transition in
+        progress is dropped, and a scene it had entered exits too.
         """
-        exited: set[int] = set()
-
         # Layers first: they draw above the stack, and LIFO teardown means
         # the topmost thing goes first.
-        for layer in reversed(self._layers):
-            exited.add(id(layer.scene))
-            self._exit_scene(layer.scene)
+        leaving = [layer.scene for layer in reversed(self._layers)]
+        for scene in (self._transition_target(), self._current_scene):
+            if scene is not None:
+                leaving.append(scene)
+        leaving += [entry.scene for entry in reversed(self._stack)]
+        self._transition_manager.cancel()
+        self._pending_scene = None
         self._layers.clear()
-
-        for scene in (self._current_scene, self._transition_target()):
-            if scene is not None and id(scene) not in exited:
-                exited.add(id(scene))
-                self._exit_scene(scene)
         self._current_scene = None
-
-        for entry in reversed(self._stack):
-            if id(entry.scene) not in exited:
-                exited.add(id(entry.scene))
-                self._exit_scene(entry.scene)
-
+        self._current_pause_below = False
         self._stack.clear()
+
+        # During a transition the one on its way in may not have entered yet,
+        # and the one on its way out may have exited already.
+        for scene in leaving:
+            if scene in self._live:
+                self._exit_scene(scene)
         self._release_leaving_assets()
+
+    def _is_stacked(self, scene: Scene) -> bool:
+        """Whether a scene is the current one or anywhere beneath it."""
+        return scene is self._current_scene or any(
+            entry.scene is scene for entry in self._stack
+        )
 
     def _transition_target(self) -> Scene | None:
         """Return the scene an in-flight transition is moving to, if any.
@@ -750,6 +762,8 @@ class SceneManager:
         if scene in self._exited and self._container is not None:
             self._exited.discard(scene)
             scene.resolve_dependencies(self._container)
+        # Before the hook: one that fails half way has something to undo.
+        self._live.add(scene)
         scene.on_enter()
 
     def _exit_scene(self, scene: Scene) -> None:
@@ -761,15 +775,41 @@ class SceneManager:
         `on_exit()` without calling `super()`, so a base-class default there
         wouldn't reliably fire. `scope.dispose()` runs last, after
         `on_exit()`, so scoped services are still resolvable during a
-        scene's own exit-time cleanup.
+        scene's own exit-time cleanup. A step that raises is logged, and the
+        rest still run.
         """
-        scene.on_exit()
-        scene.run_teardown()
+        self._live.discard(scene)
+        for step in (
+            scene.on_exit,
+            scene.run_teardown,
+            lambda: self._drop_subscriptions(scene),
+            lambda: self._stop_coroutines(scene),
+            scene.system_manager.cleanup,
+            scene.release_world,
+        ):
+            try:
+                step()
+            except Exception as error:
+                logger.exception(
+                    error,
+                    f"Exiting scene '{scene.name}' failed in part; the rest of "
+                    f"its teardown still runs.",
+                )
+        if scene.scope is not None:
+            scene.scope.dispose()
+        self._exited.add(scene)
+        self._leaving_assets.append(scene.take_held_assets())
+
+    def _drop_subscriptions(self, scene: Scene) -> None:
+        """Forget every handler a scene or one of its systems subscribed."""
         # Every subscription the scene or one of its systems made, by owner.
         # A handler that outlives its scene does not merely linger: it fires
         # again for the next one, and keeps the old world in memory.
         for owner in (scene, *scene.system_manager.get_all_systems()):
             scene.event_dispatcher.clear_subscribers(owner=owner)
+
+    def _stop_coroutines(self, scene: Scene) -> None:
+        """Stop every coroutine a scene started."""
         # Coroutines the scene started, by the same owner-tag mechanism and
         # for the same reason: `CoroutineManager` is an app-global singleton,
         # so a sequence left running would tick in the next scene, against
@@ -781,12 +821,6 @@ class SceneManager:
         if self._container is not None:
             with contextlib.suppress(ServiceNotFoundException):
                 self._container.get(CoroutineManager).stop_by(scene)
-        scene.system_manager.cleanup()
-        scene.release_world()
-        if scene.scope is not None:
-            scene.scope.dispose()
-        self._exited.add(scene)
-        self._leaving_assets.append(scene.take_held_assets())
 
     def _release_leaving_assets(self) -> None:
         """Free what exited scenes had loaded and no live scene holds."""

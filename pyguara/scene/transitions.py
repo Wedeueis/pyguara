@@ -89,7 +89,8 @@ class TransitionConfig:
     """Configuration for a scene transition.
 
     Attributes:
-        duration: Total transition duration in seconds
+        duration: Total transition duration in seconds. At 0 the next update
+            completes it.
         easing: Easing function for smooth animation
         color: Color used for transition effects
         two_phase: If True, transition out then in; if False, simultaneous
@@ -135,8 +136,8 @@ class Transition(ABC):
             return self.state == TransitionState.COMPLETE
 
         # Update progress
-        self.progress += dt / self.config.duration
-        self.progress = min(self.progress, 1.0)
+        duration = self.config.duration
+        self.progress = min(self.progress + dt / duration, 1.0) if duration > 0 else 1.0
 
         # Handle two-phase transitions
         if self.config.two_phase:
@@ -600,11 +601,22 @@ class TransitionManager:
         Returns:
             True if transition is in progress
         """
+        # One that has run its time is still in progress until the scenes have
+        # been told, which one long frame does all at once.
         return (
             self.current_transition is not None
-            and self.current_transition.state
-            not in (TransitionState.IDLE, TransitionState.COMPLETE)
+            and self.current_transition.state is not TransitionState.IDLE
         )
+
+    def cancel(self) -> None:
+        """Drop the transition in progress, if any, without its callbacks."""
+        self.current_transition = None
+        self.from_scene = None
+        self.to_scene = None
+        self.on_complete_callback = None
+        self._on_from_hidden = None
+        self._on_to_shown = None
+        self._phase_switched = False
 
     def update(self, dt: float) -> None:
         """Update transition progress.
@@ -618,10 +630,11 @@ class TransitionManager:
         complete = self.current_transition.update(dt)
 
         # Two-phase: both callbacks fire together at the phase-flip
-        # midpoint -- exactly when render() swaps which scene it shows.
+        # midpoint -- exactly when render() swaps which scene it shows. A long
+        # frame may pass the midpoint and the end at once.
         if self.current_transition.config.two_phase:
             if (
-                self.current_transition.state == TransitionState.TRANSITIONING_IN
+                self.current_transition.state is not TransitionState.TRANSITIONING_OUT
                 and not self._phase_switched
             ):
                 self._phase_switched = True
@@ -638,13 +651,7 @@ class TransitionManager:
             if self.on_complete_callback:
                 self.on_complete_callback()
 
-            self.current_transition = None
-            self.from_scene = None
-            self.to_scene = None
-            self.on_complete_callback = None
-            self._on_from_hidden = None
-            self._on_to_shown = None
-            self._phase_switched = False
+            self.cancel()
 
     def render(self, world_renderer: IRenderer, ui_renderer: UIRenderer) -> None:
         """Render transition effect.

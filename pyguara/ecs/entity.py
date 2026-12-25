@@ -7,7 +7,7 @@ import dataclasses
 import re
 import uuid
 from collections.abc import Callable
-from typing import Any, TypeVar, cast
+from typing import Any, TypeVar
 
 from pyguara.ecs.component import Component
 
@@ -162,23 +162,32 @@ class Entity:
                 f"from a dead entity."
             )
 
+        component = self._drop_component(component_type)
+        if component is not None and self._on_component_removed:
+            self._on_component_removed(self.id, component_type, component)
+
+    def _drop_component(self, component_type: type[Component]) -> Component | None:
+        """Detach a component without telling the manager.
+
+        Returns:
+            The component, or None when none of that type was attached.
+        """
         component = self._components.pop(component_type, None)
         if component is None:
-            return
-
+            return None
         component.on_detach()
         self._property_cache.pop(self._get_snake_name(component_type), None)
-
-        if self._on_component_removed:
-            self._on_component_removed(self.id, component_type, component)
+        return component
 
     def clone(self, new_id: str | None = None) -> Entity:
         """Create a detached, unregistered copy of this entity's data.
 
-        Each component is deep-copied, except fields whose name starts with `_`
-        (system-injected handles such as `RigidBody._body_handle`), which are
-        reset to their dataclass default: a clone has not been registered with
-        any manager or physics/audio backend, so it cannot inherit a live handle.
+        Each component is deep-copied, except a dataclass's fields whose name
+        starts with `_` (system-injected handles such as
+        `RigidBody._body_handle`), which start at their default and are never
+        copied: a clone has not been registered with any physics/audio backend,
+        so it cannot inherit a live handle. A `Transform` stands where the
+        original is, without its parent and children.
 
         The clone starts with its component-change hooks unset. Call
         `EntityManager.add_entity(clone)` to bring it into a world.
@@ -199,24 +208,7 @@ class Entity:
         memo: dict[int, Any] = {id(self): None}
 
         for component in self._components.values():
-            cloned_component = copy.deepcopy(component, memo)
-            try:
-                component_fields = dataclasses.fields(cast(Any, cloned_component))
-            except TypeError:
-                component_fields = ()  # Not a dataclass; nothing to reset.
-
-            for field in component_fields:
-                if not field.name.startswith("_"):
-                    continue
-                if field.default is not dataclasses.MISSING:
-                    default = field.default
-                elif field.default_factory is not dataclasses.MISSING:
-                    default = field.default_factory()
-                else:
-                    default = None
-                setattr(cloned_component, field.name, default)
-
-            clone.add_component(cloned_component)
+            clone.add_component(_copy_component(component, memo))
 
         return clone
 
@@ -313,3 +305,41 @@ class Entity:
         """Return a debug representation listing attached component types."""
         components = ", ".join(c.__name__ for c in self._components)
         return f"Entity(id={self.id}, components=[{components}])"
+
+
+def _copy_component(component: Any, memo: dict[int, Any]) -> Any:
+    """Deep-copy a component, with its private fields at their defaults.
+
+    The private fields are left out rather than copied and then reset: what a
+    system keeps there may be a native handle, which cannot be copied.
+
+    Args:
+        component: The component.
+        memo: Deepcopy memo dictionary, shared by an entity's components.
+    """
+    if not dataclasses.is_dataclass(component) or hasattr(component, "__deepcopy__"):
+        return copy.deepcopy(component, memo)
+
+    cls: type = type(component)
+    fields = {field.name: field for field in dataclasses.fields(component)}
+    copied: Any = object.__new__(cls)
+    memo[id(component)] = copied
+    copied.entity = None
+    for name in dict.fromkeys([*fields, *getattr(component, "__dict__", ())]):
+        if name == "entity" or not hasattr(component, name):
+            continue
+        if name in fields and name.startswith("_"):
+            value = _default_of(fields[name])
+        else:
+            value = copy.deepcopy(getattr(component, name), memo)
+        setattr(copied, name, value)
+    return copied
+
+
+def _default_of(field: dataclasses.Field[Any]) -> Any:
+    """What a dataclass gives a field nobody sets, or None if it must be set."""
+    if field.default is not dataclasses.MISSING:
+        return field.default
+    if field.default_factory is not dataclasses.MISSING:
+        return field.default_factory()
+    return None

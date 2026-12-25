@@ -1,3 +1,4 @@
+import threading
 from typing import Protocol, runtime_checkable
 
 import pytest
@@ -750,3 +751,126 @@ def test_the_resolution_stack_is_unwound_after_a_failed_resolution(container) ->
     assert container._resolution_stack == []
     container.register_singleton(Missing, Missing)
     assert container.get(NeedsIt) is not None
+
+
+class IUnchecked(Protocol):
+    """A Protocol that Python cannot check at runtime."""
+
+    def work(self) -> str: ...
+
+
+def test_an_instance_may_be_registered_for_an_undecorated_protocol(container) -> None:
+    """`isinstance` raises for one, so there is nothing to check it with."""
+    service = ServiceImpl()
+    container.register_instance(IUnchecked, service)
+    assert container.get(IUnchecked) is service
+
+
+def test_a_service_may_wait_for_a_thread_that_uses_the_container(container) -> None:
+    """Disposing holds no lock, so such a service does not wait for ever."""
+    finished = []
+
+    class Worker:
+        def dispose(self) -> None:
+            thread = threading.Thread(
+                target=lambda: container.get(ServiceImpl), daemon=True
+            )
+            thread.start()
+            thread.join(5)
+            finished.append(not thread.is_alive())
+
+    container.register_singleton(ServiceImpl, ServiceImpl)
+    container.register_scoped(Worker, Worker)
+    with container.create_scope() as scope:
+        scope.get(Worker)
+
+    assert finished == [True]
+
+
+def test_a_scope_closed_while_a_service_is_built_does_not_keep_it(container) -> None:
+    """What was built is disposed, and the caller is told."""
+    built = []
+
+    class Late(DisposableService):
+        def __init__(self) -> None:
+            super().__init__()
+            built.append(self)
+            scope.dispose()
+
+    container.register_scoped(Late, Late)
+    scope = container.create_scope()
+
+    with pytest.raises(DIException, match="disposed"):
+        scope.get(Late)
+
+    assert [service.disposed for service in built] == [True]
+    assert scope._scoped_services == {}
+
+
+def test_closing_a_scope_does_not_lock_out_who_resolves_from_it(container) -> None:
+    """One thread closes a scope while another is half way through its `get()`.
+
+    The first uses the container from a `dispose()`, and the second comes to
+    the scope with the container's lock in hand.
+    """
+    resolving = threading.Event()
+    closing = threading.Event()
+
+    class Other:
+        """What is asked of the container meanwhile."""
+
+    class Closed:
+        def dispose(self) -> None:
+            closing.set()
+            container.get(Other)
+
+    class First:
+        def __init__(self) -> None:
+            resolving.set()
+            closing.wait(0.5)
+
+    class Resolved:
+        def __init__(self, first: First, closed: Closed) -> None:
+            """Take a slow dependency, then one of the scope."""
+
+    container.register_transient(Other, Other)
+    container.register_transient(First, First)
+    container.register_scoped(Closed, Closed)
+    # Registered by hand: the hints name classes only this test can see.
+    container._extract_dependencies = lambda _: (
+        {"first": First, "closed": Closed},
+        set(),
+    )
+    container.register_transient(Resolved, Resolved)
+    scope = container.create_scope()
+    scope.get(Closed)
+
+    getter = threading.Thread(target=scope.get, args=(Resolved,), daemon=True)
+    getter.start()
+    assert resolving.wait(5)
+    closer = threading.Thread(target=scope.dispose, daemon=True)
+    closer.start()
+    for thread in (getter, closer):
+        thread.join(5)
+
+    assert not getter.is_alive()
+    assert not closer.is_alive()
+
+
+def test_a_run_begun_while_the_last_one_ends_is_not_abandoned(container) -> None:
+    """Whichever run is left, every other one is disposed."""
+    scopes = []
+
+    class RunData:
+        def dispose(self) -> None:
+            scopes.append(container.begin_run_scope())
+
+    container.register_scoped(RunData, RunData)
+    scopes.append(container.begin_run_scope())
+    scopes[0].get(RunData)
+    scopes.append(container.begin_run_scope())
+
+    assert len(scopes) == 3
+    assert [scope for scope in scopes if not scope.disposed] == [container.run_scope]
+    container.end_run_scope()
+    assert container.run_scope is None
