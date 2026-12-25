@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import io
 import json
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -15,9 +16,12 @@ from pyguara.log import get_logger
 from pyguara.persistence.migration import MigrationError, MigrationManager
 from pyguara.persistence.serializer import Serializer
 from pyguara.persistence.types import (
+    DEFAULT_MAX_SAVE_BYTES,
     BackupCapableStorage,
+    ExistenceCheckingStorage,
     HeaderReadableStorage,
     SaveMetadata,
+    SaveTooLargeError,
     SerializationFormat,
     StorageBackend,
 )
@@ -50,6 +54,8 @@ class LoadStatus(Enum):
     """Written by a later version of the game. Left untouched."""
     NOT_MIGRATED = "not_migrated"
     """Older than this version can upgrade, or its upgrade failed. Untouched."""
+    TOO_LARGE = "too_large"
+    """Larger than the limit, as a file or decompressed. Left untouched."""
 
 
 @dataclass(frozen=True)
@@ -109,6 +115,8 @@ class PersistenceManager:
         self,
         storage_backend: StorageBackend,
         migration_manager: MigrationManager | None = None,
+        *,
+        max_payload_bytes: int = DEFAULT_MAX_SAVE_BYTES,
     ):
         """Initialize the persistence manager.
 
@@ -116,7 +124,17 @@ class PersistenceManager:
             storage_backend: The concrete blob store to persist to.
             migration_manager: Optional manager for handling schema
                 migrations on load.
+            max_payload_bytes: The largest payload saved or loaded, counted
+                before compression, so a small file cannot fill memory.
+
+        Raises:
+            ValueError: If `max_payload_bytes` is not positive.
         """
+        if max_payload_bytes <= 0:
+            raise ValueError(
+                f"max_payload_bytes must be positive, got {max_payload_bytes}"
+            )
+        self.max_payload_bytes = max_payload_bytes
         self.storage = storage_backend
         self.serializer = Serializer(default_format=SerializationFormat.JSON)
         self.migration_manager = migration_manager
@@ -145,13 +163,14 @@ class PersistenceManager:
 
         Returns:
             True if the blob was written, False if serialization or the
-            storage write failed.
+            storage write failed, or the payload is over `max_payload_bytes`.
         """
         if save_version is None:
             migrations = self.migration_manager
             save_version = 1 if migrations is None else migrations.current_version
         try:
             payload = self.serializer.serialize(data, format_type=fmt)
+            self._check_size(key, payload)
             if compress:
                 payload = gzip.compress(payload)
 
@@ -208,13 +227,15 @@ class PersistenceManager:
         Returns:
             The status, with the object when there is one.
         """
-        blob = self.storage.load(key)
-        if blob is None:
-            logger.info(f"No data found for key '{key}'")
-            return LoadResult(LoadStatus.MISSING, message=f"no save named '{key}'")
-
         try:
+            blob = self.storage.load(key)
+            if blob is None:
+                logger.info(f"No data found for key '{key}'")
+                return LoadResult(LoadStatus.MISSING, message=f"no save named '{key}'")
             data, save_version = self._decode(key, blob, verify_integrity)
+        except SaveTooLargeError as e:
+            logger.error(f"Refusing to load '{key}': {e}")
+            return LoadResult(LoadStatus.TOO_LARGE, message=str(e))
         except UnsupportedSaveFormatError as e:
             logger.error(f"Refusing to load '{key}': {e}")
             return LoadResult(LoadStatus.TOO_NEW, message=str(e))
@@ -263,10 +284,10 @@ class PersistenceManager:
         migration, a disk that lied. For a permadeath roguelike that is the
         difference between a lost run and a recovered one.
 
-        On success the corrupt primary is quarantined and the backup is
-        promoted in its place, so the *next* load does not have to repeat
-        this -- a read that silently left the broken file in place would
-        fail again every time.
+        Once the backup is decoded and upgraded, the corrupt primary is
+        quarantined and the backup promoted in its place, so the *next* load
+        does not have to repeat this. A backup that cannot be used moves
+        nothing: another build may still read what is there.
 
         Args:
             key: Unique identifier for the data.
@@ -274,22 +295,26 @@ class PersistenceManager:
             reason: Why the primary did not decode.
 
         Returns:
-            The recovered object, or CORRUPT if there is no usable backup.
+            The recovered object, CORRUPT if there is no backup that decodes,
+            or why the one that does cannot be upgraded.
         """
         lost = LoadResult(LoadStatus.CORRUPT, message=reason)
         if not isinstance(self.storage, BackupCapableStorage):
             return lost
 
-        backup = self.storage.load_backup(key)
-        if backup is None:
-            logger.error(f"No backup available for '{key}'; data is unrecoverable")
-            return lost
-
         try:
+            backup = self.storage.load_backup(key)
+            if backup is None:
+                logger.error(f"No backup available for '{key}'; data is unrecoverable")
+                return lost
             data, save_version = self._decode(key, backup, verify_integrity)
         except Exception as backup_error:
             logger.error(f"Backup for '{key}' is also unusable: {backup_error}")
             return lost
+
+        result = self._upgrade(key, data, save_version, LoadStatus.RECOVERED)
+        if not result.ok:
+            return result
 
         logger.warning(
             f"Recovered '{key}' from its backup; the primary save was unreadable"
@@ -298,7 +323,7 @@ class PersistenceManager:
         if not self.storage.save(key, backup):
             # The caller still gets its data; only the self-heal failed.
             logger.error(f"Could not promote the backup of '{key}' to primary")
-        return self._upgrade(key, data, save_version, LoadStatus.RECOVERED)
+        return result
 
     def _decode(self, key: str, blob: bytes, verify_integrity: bool) -> tuple[Any, int]:
         """Turn one blob back into the object it was framed from.
@@ -320,6 +345,7 @@ class PersistenceManager:
             Exception: Whatever decompression or deserialization raises.
             UnsupportedSaveFormatError: If the save's container format is newer
                 than this build understands.
+            SaveTooLargeError: If the payload is over `max_payload_bytes`.
         """
         meta_dict, payload = self._unframe(blob)
 
@@ -327,7 +353,7 @@ class PersistenceManager:
         # not understand cannot be read safely, and guessing would mean
         # handing back a half-understood object. Saves predating the field
         # read as 1.
-        container = int(meta_dict.get("format_version", 1))
+        container = self._header_version(meta_dict, "format_version")
         if container > CONTAINER_FORMAT_VERSION:
             raise UnsupportedSaveFormatError(
                 f"Save '{key}' uses container format v{container}, but this "
@@ -341,12 +367,55 @@ class PersistenceManager:
         # this build refuses and still have its payload touched.
         fmt = self._resolve_format(key, meta_dict.get("format", "json"))
 
-        if meta_dict.get("compressed"):
-            payload = gzip.decompress(payload)
+        save_version = self._header_version(meta_dict, "save_version")
+        if self._header_compressed(meta_dict):
+            payload = self._decompress(key, payload)
+        else:
+            self._check_size(key, payload)
 
-        data = self.serializer.deserialize(payload, format_type=fmt)
+        return self.serializer.deserialize(payload, format_type=fmt), save_version
 
-        return data, int(meta_dict.get("save_version", 1))
+    def _check_size(self, key: str, payload: bytes) -> None:
+        """Refuse an uncompressed payload over the limit.
+
+        Raises:
+            SaveTooLargeError: If it is.
+        """
+        if len(payload) > self.max_payload_bytes:
+            raise SaveTooLargeError(
+                f"Save '{key}' holds more than {self.max_payload_bytes} bytes"
+            )
+
+    def _decompress(self, key: str, payload: bytes) -> bytes:
+        """Gunzip `payload`, reading no further than one byte past the limit."""
+        with gzip.GzipFile(fileobj=io.BytesIO(payload)) as stream:
+            data = stream.read(self.max_payload_bytes + 1)
+        self._check_size(key, data)
+        return data
+
+    @staticmethod
+    def _header_version(header: dict[str, Any], field: str) -> int:
+        """Read a version from a header, which is 1 when absent.
+
+        Raises:
+            ValueError: If it is not a whole number from 1.
+        """
+        value = header.get(field, 1)
+        if type(value) is not int or value < 1:
+            raise ValueError(f"The header's {field} is {value!r}, not a version")
+        return value
+
+    @staticmethod
+    def _header_compressed(header: dict[str, Any]) -> bool:
+        """Read whether a header calls its payload compressed.
+
+        Raises:
+            ValueError: If it is not a boolean.
+        """
+        value = header.get("compressed", False)
+        if not isinstance(value, bool):
+            raise ValueError(f"The header's compressed is {value!r}, not a boolean")
+        return value
 
     def list_saves(self) -> list[str]:
         """Return every key currently in storage.
@@ -365,6 +434,8 @@ class PersistenceManager:
         Returns:
             True if the backend holds a value for it.
         """
+        if isinstance(self.storage, ExistenceCheckingStorage):
+            return self.storage.exists(key)
         return key in self.storage.list_keys()
 
     def delete(self, key: str) -> bool:
@@ -418,8 +489,8 @@ class PersistenceManager:
 
         return self._metadata_from(key, raw)
 
-    @staticmethod
-    def _metadata_from(key: str, raw: dict[str, Any]) -> SaveMetadata | None:
+    @classmethod
+    def _metadata_from(cls, key: str, raw: dict[str, Any]) -> SaveMetadata | None:
         """Rebuild `SaveMetadata` from a decoded header.
 
         Only known fields are read, so a header written by a newer build
@@ -431,8 +502,8 @@ class PersistenceManager:
             raw: The decoded header mapping.
 
         Returns:
-            The metadata, or None if a required field is missing or the
-            timestamp will not parse.
+            The metadata, or None if a required field is missing or a field
+            holds what it cannot.
         """
         try:
             return SaveMetadata(
@@ -440,10 +511,10 @@ class PersistenceManager:
                 timestamp=datetime.fromisoformat(raw["timestamp"]),
                 data_type=str(raw["data_type"]),
                 checksum=raw.get("checksum"),
-                save_version=int(raw.get("save_version", 1)),
+                save_version=cls._header_version(raw, "save_version"),
                 format=str(raw.get("format", "json")),
-                compressed=bool(raw.get("compressed", False)),
-                format_version=int(raw.get("format_version", 1)),
+                compressed=cls._header_compressed(raw),
+                format_version=cls._header_version(raw, "format_version"),
             )
         except (KeyError, TypeError, ValueError) as e:
             logger.error(f"Malformed metadata header for '{key}': {e}")

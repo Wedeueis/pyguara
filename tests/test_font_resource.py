@@ -31,6 +31,8 @@ WHITE = Color(255, 255, 255)
 
 @pytest.fixture(autouse=True)
 def _no_fallbacks_after():
+    # Another test on this worker may have quit pygame since the import.
+    pygame.font.init()
     yield
     fonts.set_fallback_fonts([])
 

@@ -14,30 +14,45 @@ state = pm.load_data("slot_1")            # -> {"level": 3, "hp": 100} or None
 ```
 
 The bootstrap wires a `PersistenceManager` backed by a `FileStorageBackend`
-rooted at `./saves` and a `MigrationManager` at `current_version=1`.
+rooted at `./saves` and a `MigrationManager` at `current_version=1`. With an
+`app_name`, `pyguara.run` saves to the per-user data directory instead.
 
 ## `save_data` / `load_data`
 
 | | |
 | --- | --- |
-| `save_data(key, data, save_version=1, compress=False, fmt=JSON)` | Serialize, checksum, and write one blob. Returns `True` only if the bytes reached storage. |
-| `load_data(key, verify_integrity=True)` | Read, verify, deserialize, migrate. Returns the object, or `None` if the key is absent, the blob is corrupt, or a migration failed. |
+| `save_data(key, data, save_version=None, compress=False, fmt=JSON)` | Serialize, checksum, and write one blob. Returns `True` only if the bytes reached storage. |
+| `load_data(key, verify_integrity=True)` | Read, verify, deserialize, migrate. Returns the object, or `None` if there is none to give. |
+| `load(key, verify_integrity=True)` | The same, as a `LoadResult` whose `status` says why there is none: `MISSING`, `CORRUPT`, `TOO_NEW`, `NOT_MIGRATED` or `TOO_LARGE`. |
 
-`data` may be any JSON-friendly graph; `Vector2`, `Color` and `Rect` are
-recognised and round-trip as themselves. A `dict` is the only top-level
-shape that migrations apply to.
+`data` may be any graph of what JSON holds, plus:
 
-- **`fmt`** — `SerializationFormat.JSON` (default, human-readable),
-  `MSGPACK` (compact binary, same value-type support as JSON), or `BINARY`
-  (pickle — handles arbitrary objects but **only load a `BINARY` file you
-  trust**; deserializing a pickle runs code).
+| Saved | Read back as |
+| --- | --- |
+| `Vector2`, `Color`, `Rect`, `set`, `frozenset` | Itself |
+| A tuple | A list |
+| An enum member | Its value |
+| A dataclass | A dict of its fields, with the class's name under `"__type__"` |
+
+A `dict` is the only top-level shape that migrations apply to.
+
+- **`fmt`** — `SerializationFormat.JSON` (default, human-readable) or
+  `MSGPACK` (compact, the same types). There is no pickle format: loading
+  one runs whatever code the file names.
 - **`compress`** — gzip the payload before writing. Transparent on load
   (the header records it).
 - **`save_version`** — the schema version stamped into the file, read back
-  by the migration step.
+  by the migration step. The migration manager's current one by default.
+
+A save is limited to 256 MiB, on disk and decompressed, so a small crafted
+file cannot fill the player's memory. `FileStorageBackend(max_bytes=...)` and
+`PersistenceManager(max_payload_bytes=...)` set the two limits; what is over
+them is neither written nor read.
 
 `load_data` never raises for a bad file: a missing key, a truncated blob, a
-failed checksum, or a failed migration all log and return `None`.
+failed checksum, or a failed migration all log and return `None`. A damaged
+save is replaced by its backup, once the backup has been read and upgraded;
+a good save this build cannot use is left where it is.
 
 ## Saving during play
 
@@ -54,7 +69,9 @@ saver.close()                                           # at shutdown
 
 **Hand over a value you won't mutate.** It is serialized later on another thread, so a
 live object could be saved half-updated. A crash loses at most the last `min_interval`,
-and storage writes atomically, so it can't corrupt a save.
+and storage writes atomically, so it can't corrupt a save. A write that fails keeps
+its value and is retried with a growing delay; `flush()` tries each value once and
+returns `False` if any failed.
 
 | Save size | `save_data` on the main thread | `request` | Worst frame with quick saves |
 | ---: | ---: | ---: | ---: |
@@ -83,7 +100,7 @@ the payload bytes:
 
 Metadata and payload share one file so there is no window in which they can
 disagree — the write either lands whole or not at all. The `checksum` is an
-MD5 of the payload bytes exactly as written (after compression, if any);
+SHA-256 of the payload bytes exactly as written (after compression, if any);
 `load_data(verify_integrity=False)` skips the comparison.
 
 ## Storage backends
@@ -107,7 +124,9 @@ startup.
 **Keys must be filesystem-safe as given** — letters, digits, `_` and `-`.
 A key containing a space, a dot, or a path separator is rejected with
 `ValueError` rather than silently rewritten: `"slot 1"` and `"slot/1"` would
-otherwise both collapse onto `slot1` and overwrite each other.
+otherwise both collapse onto `slot1` and overwrite each other. A scope of
+`MultiScopePersistence.from_directories` and the names given to
+`user_data_path` must each name one directory, for the same reason.
 
 ## Migrations
 
@@ -125,8 +144,9 @@ def _v1_to_v2(data: dict) -> dict:
 ```
 
 A migration function takes the data `dict`, mutates and returns it. The
-`MigrationManager` threads one dict through the whole chain
-(`1 → 2 → 3 → …`), so a migration sees the output of the previous step.
+`MigrationManager` threads one copy of the data through the whole chain
+(`1 → 2 → 3 → …`), so a migration sees the output of the previous step and
+a failed one leaves the caller's data as it was.
 
 - Register via `@register_migration` (collected in the global registry,
   which the bootstrap drains into the manager) or
