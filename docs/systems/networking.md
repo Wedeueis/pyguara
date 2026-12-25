@@ -2,8 +2,8 @@
 
 `pyguara.net` connects one hosting player's game to the players who join it: the transport
 and session move messages and decide who may play, and replication keeps every client's world
-matching the host's. **Prediction does not exist yet**, so a client's own character still moves
-only when the host's snapshot says so.
+matching the host's, and [prediction](#prediction) moves a player's own character at once
+rather than a round trip later.
 
 It is opt-in. A single-player game imports none of it, and importing it needs no native
 extension: only starting a session does.
@@ -32,7 +32,8 @@ client = ClientSession(
 )
 ```
 
-Poll once a frame. Neither session raises because of what a peer sent.
+Poll once a frame. Neither session raises because of what a peer sent. A host given by name is
+looked up in the background, and a name that does not exist arrives as a `SessionFailed`.
 
 ```python
 for event in host.poll():
@@ -99,7 +100,8 @@ are the real code.
 
 **Being in the host's friends-only lobby is what admits a player.** Members entering and
 leaving become `allow` and `revoke` on the host's transport, and a Steam session from anyone
-else is never accepted. A player who leaves the lobby is dropped from the game. Friends see
+else is never accepted. A player who leaves the lobby is dropped from the game, and their
+Steam session is closed a frame later, once they have been told. Friends see
 "Join Game" on the host and on every guest, which is Steam's friends-only rule.
 
 A game Steam launches to join a lobby gets `+connect_lobby <id>` on its command line:
@@ -177,6 +179,12 @@ Things that will catch you out:
 - **Teleports.** A jump over `snap_distance`, 256 units by default, is drawn at once rather than
   as motion. Shorter ones slide.
 - **A component needs to exist on the client's entity**, from its spawner, or its state is ignored.
+- **Both sides must mean the same thing by a field.** The schema's fingerprint covers names,
+  codecs, a quantised field's step and an enum's members in order. A client whose fingerprint
+  differs applies nothing and says why in `ReplicationClient.failed`. A codec of your own whose
+  settings change what its integers mean gives them in a `signature` string.
+- **A host that ends before its world does** calls `ReplicationHost.close()`, or the world goes
+  on telling it about every spawn.
 - **Pass `digest_every=` while developing.** The host then sends a hash of the state, and
   `ReplicationClient.digests_mismatched` above 0 is a real desync.
 
@@ -206,7 +214,9 @@ replication = ReplicationClient(entity_manager, schema, spawners, on_event=dispa
 - **An event lands with the snapshot it belongs to.** It goes out reliably, in order with spawns
   and despawns, and a client applies it when its delayed view reaches the event's tick. A hit
   number appears as the health drops, and a kill still names the enemy, although the host
-  removed it the same tick.
+  removed it the same tick. Pass `send_event` the tick being simulated plus one, as the relay
+  does: spawns and despawns are stamped the same way, and a client applies all three in tick
+  order.
 - **`EntityRef` names replicated entities only.** It travels as the network id and arrives as
   the client's id for that entity, or None if it isn't replicated or is already gone. An entity
   spawned the same tick can be named: sending an event announces pending spawns first.
@@ -354,6 +364,9 @@ Things that will catch you out:
 
 - **Velocity has to be a pure function of the command.** Anything else it reads, such as a
   timer, has to be in the state `capture` returns, or a replay comes out differently.
+- **Both sides need the same `CommandSchema`, and the same `max_repeat_ticks`.** The host tells
+  each client how it packs commands; one that packs them another way stops predicting and says
+  why in `PredictionClient.failed`.
 - **Only the movement is predicted.** `TopDownSystem`'s separation push needs other actors, so
   it arrives as a correction. Expect visible corrections while pressed against something the
   client doesn't simulate: phase 0 measured 10-19 px in constant contact before smoothing.

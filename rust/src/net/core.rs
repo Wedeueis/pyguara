@@ -33,7 +33,9 @@
 //! **Only authenticated traffic counts against a peer.** A UDP source address
 //! is spoofable, so throttling by address before the MAC check would hand any
 //! stranger a way to remove a real player. Unauthenticated datagrams share one
-//! global budget instead, which can delay a joiner and nothing else.
+//! global budget instead, which can delay a joiner and nothing else. What
+//! claims a player's address and is the kind of packet a connected client seals
+//! has its MAC checked whatever the rate: it is that player's or it is dropped.
 
 use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
@@ -49,7 +51,7 @@ use renetcode::{
 
 /// Bump on any wire change. Python compares it at session start, which is what
 /// turns a stale extension into an error naming `make native`.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// Fixed for good: a mismatch makes `renetcode` ignore a client in silence, so
 /// versions travel in the token's user data, where they can be refused aloud.
@@ -86,7 +88,10 @@ pub(super) const UNAUTH_DATAGRAM_BURST: f64 = 400.0;
 
 /// Past this, reliable messages wait in `renet`, whose own limit then ends the
 /// connection, and unreliable ones are dropped. So a long stall is bounded.
+/// Peers share it evenly: see `Inbox`.
 pub(super) const INBOX_LIMIT_BYTES: usize = 32 * 1024 * 1024;
+/// What keeping a message costs besides its bytes, or empty ones would be free.
+const MESSAGE_OVERHEAD_BYTES: usize = 64;
 /// Sits outside `renet`'s packet types, so it can never be read as one.
 const CONFIRM: [u8; 1] = [0xFF];
 const CONFIRM_INTERVAL: Duration = Duration::from_millis(100);
@@ -226,6 +231,36 @@ impl Bucket {
     }
 }
 
+/// What Python has not taken yet, by who sent it, so that one peer can fill its
+/// own share and nobody else's.
+pub(super) struct Inbox {
+    share: usize,
+    held: HashMap<u64, usize>,
+}
+
+impl Inbox {
+    pub(super) fn shared_by(peers: usize) -> Self {
+        Self { share: INBOX_LIMIT_BYTES / peers.max(1), held: HashMap::new() }
+    }
+
+    pub(super) fn has_room(&self, peer: u64) -> bool {
+        self.held.get(&peer).is_none_or(|held| *held < self.share)
+    }
+
+    pub(super) fn add(&mut self, peer: u64, bytes: usize) {
+        *self.held.entry(peer).or_default() += bytes + MESSAGE_OVERHEAD_BYTES;
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.held.clear();
+    }
+}
+
+/// `renetcode`'s packet types, in a datagram's low four bits.
+const RESPONSE: u8 = 3;
+const KEEPALIVE: u8 = 4;
+const DISCONNECT: u8 = 6;
+
 type Outgoing = Vec<(SocketAddr, Vec<u8>)>;
 
 struct Peer {
@@ -248,8 +283,10 @@ pub struct HostCore {
     now: Duration,
     outgoing: Outgoing,
     events: VecDeque<Event>,
-    inbox_bytes: usize,
+    inbox: Inbox,
     counters: Counters,
+    /// Whose authenticated payload is being read, for blaming a panic on.
+    reading: Option<u64>,
     fatal: bool,
 }
 
@@ -270,8 +307,9 @@ impl HostCore {
             now: Duration::ZERO,
             outgoing: Vec::new(),
             events: VecDeque::new(),
-            inbox_bytes: 0,
+            inbox: Inbox::shared_by(max_clients),
             counters: Counters::default(),
+            reading: None,
             fatal: false,
         }
     }
@@ -281,15 +319,27 @@ impl HostCore {
             self.counters.implausible += 1;
             return;
         }
-        let known = self.addrs.get(&source).copied();
-        if known.is_none() && !self.unauth.take() {
+        let known = self.addrs.contains_key(&source);
+        let kind = datagram[0] & 0x0F;
+        if known && !(RESPONSE..=DISCONNECT).contains(&kind) {
+            // Nothing a connected client sends. A request to join carries no
+            // proof of who sent it, and `renetcode` would take it for a sign
+            // that the player there is alive.
+            self.counters.implausible += 1;
+            return;
+        }
+        // Only what a connected client seals is spared the budget. Its last
+        // handshake packet, sent again, is not.
+        if !(known && kind >= KEEPALIVE) && !self.unauth.take() {
             self.counters.unauth_over_budget += 1;
             return;
         }
+        self.reading = None;
         let outcome = catch_unwind(AssertUnwindSafe(|| self.process(source, datagram)));
         if outcome.is_err() {
             self.counters.panics += 1;
-            if let Some(peer) = known {
+            // By who proved they sent it, never by address: anyone can claim one.
+            if let Some(peer) = self.reading.take() {
                 self.kick(peer, "dropped: a packet from this peer broke the protocol");
             }
         }
@@ -305,6 +355,7 @@ impl HostCore {
                 let Some(peer) = self.peers.get_mut(&client_id) else {
                     return;
                 };
+                self.reading = Some(client_id);
                 if !peer.budget.take() {
                     self.counters.peer_over_budget += 1;
                     peer.consecutive_drops += 1;
@@ -323,6 +374,9 @@ impl HostCore {
             }
             ServerResult::ClientConnected { client_id, addr, user_data, payload } => {
                 self.outgoing.push((addr, payload.to_vec()));
+                // Whoever had this id or address before is reported gone first,
+                // or their leaving would take this connection with it.
+                self.drain_renet_events();
                 self.peers.insert(
                     client_id,
                     Peer {
@@ -346,6 +400,8 @@ impl HostCore {
                 if let Some(peer) = self.peers.get_mut(&client_id) {
                     peer.kick_reason.get_or_insert_with(|| "left".to_string());
                 }
+                // Their last words came before their goodbye.
+                self.pump_peer(client_id);
                 self.renet.remove_connection(client_id);
             }
         }
@@ -445,7 +501,9 @@ impl HostCore {
                     .as_ref()
                     .is_some_and(|peer| peer.unconfirmed_user_data.is_none());
                 if let Some(state) = state {
-                    self.addrs.remove(&state.addr);
+                    if self.addrs.get(&state.addr) == Some(&client_id) {
+                        self.addrs.remove(&state.addr);
+                    }
                 }
                 if !was_reported {
                     continue;
@@ -460,18 +518,22 @@ impl HostCore {
 
     fn pump_messages(&mut self) {
         for peer in self.renet.clients_id() {
-            for spec in &CHANNELS {
-                while self.inbox_bytes < INBOX_LIMIT_BYTES {
-                    let Some(message) = self.renet.receive_message(peer, spec.id) else {
-                        break;
-                    };
-                    self.inbox_bytes += message.len();
-                    self.events.push_back(Event::Message {
-                        peer,
-                        channel: spec.id,
-                        data: message.to_vec(),
-                    });
-                }
+            self.pump_peer(peer);
+        }
+    }
+
+    fn pump_peer(&mut self, peer: u64) {
+        for spec in &CHANNELS {
+            while self.inbox.has_room(peer) {
+                let Some(message) = self.renet.receive_message(peer, spec.id) else {
+                    break;
+                };
+                self.inbox.add(peer, message.len());
+                self.events.push_back(Event::Message {
+                    peer,
+                    channel: spec.id,
+                    data: message.to_vec(),
+                });
             }
         }
     }
@@ -547,7 +609,7 @@ pub struct ClientCore {
     server: SocketAddr,
     outgoing: Outgoing,
     events: VecDeque<Event>,
-    inbox_bytes: usize,
+    inbox: Inbox,
     counters: Counters,
     announced_connect: bool,
     announced_disconnect: bool,
@@ -586,7 +648,7 @@ impl ClientCore {
             server,
             outgoing: Vec::new(),
             events: VecDeque::new(),
-            inbox_bytes: 0,
+            inbox: Inbox::shared_by(1),
             counters: Counters::default(),
             announced_connect: false,
             announced_disconnect: false,
@@ -685,11 +747,11 @@ impl ClientCore {
 
     fn pump_messages(&mut self) {
         for spec in &CHANNELS {
-            while self.inbox_bytes < INBOX_LIMIT_BYTES {
+            while self.inbox.has_room(0) {
                 let Some(message) = self.renet.receive_message(spec.id) else {
                     break;
                 };
-                self.inbox_bytes += message.len();
+                self.inbox.add(0, message.len());
                 self.events.push_back(Event::Message {
                     peer: 0,
                     channel: spec.id,
@@ -723,8 +785,7 @@ impl ClientCore {
     }
 
     /// Hand raw bytes straight to the encrypted layer, skipping `renet`. Only
-    /// tests use this, and it gives a client nothing it could not do by
-    /// compiling its own: it is how the suite proves a hostile invited peer
+    /// tests use this, over a simulated network: it is how the suite proves a hostile invited peer
     /// loses only its own connection.
     pub fn inject_payload(&mut self, payload: &[u8]) -> bool {
         match self.netcode.generate_payload_packet(payload) {
@@ -821,10 +882,10 @@ impl Core {
 
     pub fn take_events(&mut self) -> Vec<Event> {
         let (events, inbox) = match self {
-            Core::Host(core) => (&mut core.events, &mut core.inbox_bytes),
-            Core::Client(core) => (&mut core.events, &mut core.inbox_bytes),
+            Core::Host(core) => (&mut core.events, &mut core.inbox),
+            Core::Client(core) => (&mut core.events, &mut core.inbox),
         };
-        *inbox = 0;
+        inbox.clear();
         events.drain(..).collect()
     }
 

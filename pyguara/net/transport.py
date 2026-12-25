@@ -12,13 +12,15 @@ hostile bytes are dropped below this layer, and a core that fails says so with
 from __future__ import annotations
 
 import socket
+import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import IntEnum
 from typing import Any, Protocol
 
 from pyguara import native
 
-NET_PROTOCOL_VERSION = 1
+NET_PROTOCOL_VERSION = 2
 """Must equal `PROTOCOL_VERSION` in `rust/src/net/core.rs`."""
 
 HOST_PEER = 0
@@ -261,8 +263,11 @@ class UdpTransport(NativeTransport):
         port: int,
         user_data: bytes = b"",
         send_bytes_per_tick: int = DEFAULT_SEND_BYTES_PER_TICK,
-    ) -> UdpTransport:
+    ) -> Transport:
         """Start connecting to a host.
+
+        A host given by name is looked up on a thread of its own, since a lookup
+        can take many seconds. Until it is done nothing is connected.
 
         Args:
             key: The session key from the invite.
@@ -273,22 +278,113 @@ class UdpTransport(NativeTransport):
             send_bytes_per_tick: Send budget per 120 Hz tick.
 
         Returns:
-            The running transport.
+            The transport. One whose host has no such name says so from `poll`,
+            with `TransportFailed`.
 
         Raises:
             RuntimeError: If the native extension is missing or stale.
-            OSError: If the host's name cannot be resolved.
+            OSError: If no socket can be opened.
         """
         core = load_core()
-        family, _, _, _, address = socket.getaddrinfo(
-            host, port, type=socket.SOCK_DGRAM
-        )[0]
-        server = _join_address(str(address[0]), int(address[1]))
-        bind_ip = "::" if family == socket.AF_INET6 else "0.0.0.0"  # noqa: S104
-        endpoint = core.NativeNetEndpoint.client(
-            key, client_id, server, user_data, send_bytes_per_tick
+
+        def connect(address: _Address) -> UdpTransport:
+            family, ip, resolved_port = address
+            bind_ip = "::" if family == socket.AF_INET6 else "0.0.0.0"  # noqa: S104
+            endpoint = core.NativeNetEndpoint.client(
+                key,
+                client_id,
+                _join_address(ip, resolved_port),
+                user_data,
+                send_bytes_per_tick,
+            )
+            return cls(endpoint, _join_address(bind_ip, 0))
+
+        try:
+            numeric = _look_up(host, port, socket.AI_NUMERICHOST)
+        except socket.gaierror:
+            return _ResolvingTransport(lambda: _look_up(host, port), connect)
+        return connect(numeric)
+
+
+type _Address = tuple[int, str, int]
+
+
+def _look_up(host: str, port: int, flags: int = 0) -> _Address:
+    """Return the family, IP address and port of a host's first address."""
+    family, _, _, _, address = socket.getaddrinfo(
+        host, port, type=socket.SOCK_DGRAM, flags=flags
+    )[0]
+    return family, str(address[0]), int(address[1])
+
+
+class _ResolvingTransport:
+    """A client whose host's name is still being looked up.
+
+    Once it is known this passes everything on to the transport it opens. The
+    thread only looks up: the socket is opened by whoever calls `poll`.
+    """
+
+    def __init__(
+        self,
+        look_up: Callable[[], _Address],
+        connect: Callable[[_Address], UdpTransport],
+    ) -> None:
+        self._connect = connect
+        self._inner: UdpTransport | None = None
+        self._found: _Address | None = None
+        self._error: str | None = None
+        self._closed = False
+        self._thread = threading.Thread(
+            target=self._run, args=(look_up,), name="pyguara-net-lookup", daemon=True
         )
-        return cls(endpoint, _join_address(bind_ip, 0))
+        self._thread.start()
+
+    def _run(self, look_up: Callable[[], _Address]) -> None:
+        try:
+            self._found = look_up()
+        except (OSError, UnicodeError) as error:
+            self._error = f"The host's name could not be looked up: {error}"
+
+    def send(self, peer: int, channel: Channel, data: bytes) -> bool:
+        """See `Transport.send`."""
+        return self._inner is not None and self._inner.send(peer, channel, data)
+
+    def poll(self) -> list[TransportEvent]:
+        """See `Transport.poll`."""
+        if self._inner is not None:
+            return self._inner.poll()
+        if self._closed or self._thread.is_alive():
+            return []
+        if self._found is not None:
+            try:
+                self._inner = self._connect(self._found)
+            except (OSError, ValueError) as error:
+                self._error = f"The host cannot be reached: {error}"
+            else:
+                return self._inner.poll()
+        self._closed = True
+        return [TransportFailed(self._error or "The host's name was not found")]
+
+    def disconnect(self, peer: int, flush: bool = False) -> None:
+        """See `Transport.disconnect`."""
+        if self._inner is None:
+            self.close()
+        else:
+            self._inner.disconnect(peer, flush)
+
+    def stats(self, peer: int) -> LinkStats | None:
+        """See `Transport.stats`."""
+        return None if self._inner is None else self._inner.stats(peer)
+
+    def counters(self) -> dict[str, int]:
+        """See `NativeTransport.counters`. Empty until there is a socket."""
+        return {} if self._inner is None else self._inner.counters()
+
+    def close(self) -> None:
+        """See `Transport.close`."""
+        self._closed = True
+        if self._inner is not None:
+            self._inner.close()
 
 
 def _join_address(ip: str, port: int) -> str:

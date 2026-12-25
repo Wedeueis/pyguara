@@ -251,8 +251,12 @@ impl NativeNetEndpoint {
 
     /// Test only: send raw bytes under this client's encryption, skipping
     /// `renet`. See `ClientCore::inject_payload`.
-    fn _inject_payload(&self, payload: &[u8]) -> bool {
-        lock(&self.core).inject_payload(payload)
+    ///
+    /// Raises:
+    ///     RuntimeError: If this endpoint is on a real socket.
+    fn _inject_payload(&self, payload: &[u8]) -> PyResult<bool> {
+        self.require_sans_io()?;
+        Ok(lock(&self.core).inject_payload(payload))
     }
 }
 

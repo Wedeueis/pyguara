@@ -54,6 +54,7 @@ from pyguara.net import (
     ReplicationHost,
     SessionFailed,
     SimulatedNetwork,
+    Transport,
     UdpTransport,
     Versions,
 )
@@ -390,7 +391,7 @@ class JoinScene(Scene):
         self._session: ClientSession | None = None
         self._replication: ReplicationClient | None = None
         self._driver: ClientDriver | None = None
-        self._transport: UdpTransport | None = None
+        self._transport: Transport | None = None
         self._status = "Connecting..."
         self._slot = 0
         self._keys: HeldMove | None = None

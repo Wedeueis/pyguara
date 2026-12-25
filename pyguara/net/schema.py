@@ -39,7 +39,12 @@ _INT32 = (-(2**31), 2**31 - 1)
 
 
 class FieldCodec(Protocol):
-    """How one field is packed. All codecs hold plain integers on the wire."""
+    """How one field is packed. All codecs hold plain integers on the wire.
+
+    Both sides compare codecs by class name and format. One whose settings
+    change what its integers mean says so in a `signature` string, as
+    `Quantised` does with its step, so that a different setting is noticed.
+    """
 
     format: str
     interpolates: bool
@@ -112,6 +117,7 @@ class Quantised(_Codec):
         if not step > 0:
             raise ValueError("step must be positive")
         self._step = step
+        self.signature = repr(float(step))
         self.format = "i" if wide else "h"
         self._low, self._high = _INT32 if wide else _INT16
 
@@ -160,6 +166,7 @@ class QuantisedVector(_Codec):
         if not step > 0:
             raise ValueError("step must be positive")
         self._step = step
+        self.signature = repr(float(step))
         self.format = "ii" if wide else "hh"
         self._low, self._high = _INT32 if wide else _INT16
         self._snap_squared = None if snap_distance is None else snap_distance**2
@@ -311,6 +318,7 @@ class EnumField(_Codec):
         if len(self._members) > 256:
             raise ValueError("An enum field holds at most 256 members")
         self._positions = {member: i for i, member in enumerate(self._members)}
+        self.signature = "|".join(member.name for member in self._members)
 
     def encode(self, value: Any) -> tuple[int, ...]:
         """See `FieldCodec.encode`."""
@@ -441,14 +449,7 @@ class EventLayout:
             )
             self._slices.append((name, codec, position, isinstance(codec, EntityRef)))
             position += width
-        self.signature = (
-            f"{event_type.__name__}("
-            + ",".join(
-                f"{name}:{codec.format}{_extra_signature(codec)}"
-                for name, codec in self._fields
-            )
-            + ")"
-        )
+        self.signature = _signature(event_type, self._fields)
 
     def encode(self, event: Any, net_id_of: Callable[[str], int | None]) -> bytes:
         """Pack an event.
@@ -497,9 +498,16 @@ class EventLayout:
         return sum(codec.saturated for _, codec in self._fields)
 
 
-def _extra_signature(codec: FieldCodec) -> str:
-    extra = getattr(codec, "signature", None)
-    return f"[{extra}]" if isinstance(extra, str) else ""
+def _signature(owner: type, fields: list[tuple[str, FieldCodec]]) -> str:
+    """Describe a layout as text: what both sides must have alike to agree."""
+    described = []
+    for name, codec in fields:
+        settings = getattr(codec, "signature", None)
+        described.append(
+            f"{name}:{type(codec).__name__}:{codec.format}"
+            + (f"[{settings}]" if isinstance(settings, str) else "")
+        )
+    return f"{owner.__name__}({','.join(described)})"
 
 
 class ComponentSchema:
@@ -528,13 +536,7 @@ class ComponentSchema:
         self._struct = struct.Struct("<" + "".join(c.format for c in fields.values()))
         self.size = self._struct.size
         self.interpolates = any(c.interpolates for c in fields.values())
-        self.signature = (
-            f"{component_type.__name__}("
-            + ",".join(
-                f"{name}:{c.format}{_extra_signature(c)}" for name, c in self._fields
-            )
-            + ")"
-        )
+        self.signature = _signature(component_type, self._fields)
         self._slices: list[tuple[str, FieldCodec, int, int]] = []
         position = 0
         for name, codec in self._fields:
@@ -741,7 +743,11 @@ class ReplicationSchema:
         return self._by_type.get(component_type)
 
     def fingerprint(self) -> int:
-        """Return a hash of the wire layout, so two sides can check they agree."""
+        """Return a hash of the layout, so two sides can check they agree.
+
+        Of the fields' names and packing, and of what a packed value means: a
+        quantised field's step, an enum's members in order.
+        """
         layout = ";".join(c.signature for c in self.components)
         if self.events:
             layout += ";events:" + ";".join(e.signature for e in self.events)

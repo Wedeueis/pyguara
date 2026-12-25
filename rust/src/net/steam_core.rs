@@ -43,8 +43,8 @@ use std::time::Duration;
 use renet::{RenetClient, RenetServer, ServerEvent};
 
 use super::core::{
-    Bucket, CHANNELS, Counters, DISCONNECT_REPEATS, Event, FLUSH_TIMEOUT, INBOX_LIMIT_BYTES,
-    LinkStats, PEER_DATAGRAM_BURST, PEER_DATAGRAMS_PER_SECOND, PEER_DROPS_BEFORE_KICK,
+    Bucket, CHANNELS, Counters, DISCONNECT_REPEATS, Event, FLUSH_TIMEOUT, Inbox, LinkStats,
+    PEER_DATAGRAM_BURST, PEER_DATAGRAMS_PER_SECOND, PEER_DROPS_BEFORE_KICK,
     SLICE_SIZE, TIMEOUT_SECONDS, UNAUTH_DATAGRAM_BURST, UNAUTH_DATAGRAMS_PER_SECOND,
     bytes_to_check, connection_config,
 };
@@ -65,6 +65,9 @@ const MAX_REASON_BYTES: usize = 200;
 const HELLO_INTERVAL: Duration = Duration::from_millis(100);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_millis(250);
 const TIMEOUT: Duration = Duration::from_secs(TIMEOUT_SECONDS as u64);
+/// A connected client is never quiet for this long, so a `HELLO` after it is
+/// from a game that was started again, not one that was delayed on the way.
+const REJOIN_SILENCE: Duration = Duration::from_secs(1);
 
 type Outgoing = Vec<(u64, Vec<u8>)>;
 
@@ -91,6 +94,8 @@ struct Peer {
     budget: Bucket,
     consecutive_drops: u32,
     last_heard: Duration,
+    /// When it last sent what only a connected client sends.
+    last_connected: Option<Duration>,
     since_sent: Duration,
     flush_deadline: Option<Duration>,
     kick_reason: Option<String>,
@@ -107,7 +112,7 @@ pub struct SteamHostCore {
     now: Duration,
     outgoing: Outgoing,
     events: VecDeque<Event>,
-    inbox_bytes: usize,
+    inbox: Inbox,
     counters: Counters,
     fatal: bool,
 }
@@ -123,7 +128,7 @@ impl SteamHostCore {
             now: Duration::ZERO,
             outgoing: Vec::new(),
             events: VecDeque::new(),
-            inbox_bytes: 0,
+            inbox: Inbox::shared_by(max_clients),
             counters: Counters::default(),
             fatal: false,
         }
@@ -193,6 +198,7 @@ impl SteamHostCore {
                     budget: Bucket::new(PEER_DATAGRAMS_PER_SECOND, PEER_DATAGRAM_BURST),
                     consecutive_drops: 0,
                     last_heard: self.now,
+                    last_connected: None,
                     since_sent: Duration::ZERO,
                     flush_deadline: None,
                     kick_reason: None,
@@ -213,12 +219,25 @@ impl SteamHostCore {
             peer.consecutive_drops += 1;
             if peer.consecutive_drops > PEER_DROPS_BEFORE_KICK {
                 self.kick(source, "dropped: sending far over the rate limit");
+                self.drain_renet_events();
             }
             return;
         }
         peer.consecutive_drops = peer.consecutive_drops.saturating_sub(1);
         peer.last_heard = now;
+        if matches!(tag, PAYLOAD | KEEPALIVE) {
+            peer.last_connected = Some(now);
+        }
         match tag {
+            HELLO
+                if peer
+                    .last_connected
+                    .is_some_and(|last| now.saturating_sub(last) >= REJOIN_SILENCE) =>
+            {
+                // Its old connection's acks and order mean nothing to it.
+                self.leave(source);
+                self.on_datagram(source, datagram);
+            }
             HELLO => self.outgoing.push((source, vec![WELCOME])),
             PAYLOAD => {
                 let outcome = catch_unwind(AssertUnwindSafe(|| {
@@ -227,17 +246,24 @@ impl SteamHostCore {
                 if outcome.is_err() {
                     self.counters.panics += 1;
                     self.kick(source, "dropped: a packet from this peer broke the protocol");
+                    self.drain_renet_events();
                 }
             }
-            BYE => {
-                if let Some(peer) = self.peers.get_mut(&source) {
-                    peer.kick_reason.get_or_insert_with(|| "left".to_string());
-                }
-                self.renet.remove_connection(source);
-            }
+            BYE => self.leave(source),
             KEEPALIVE => {}
             _ => self.counters.implausible += 1,
         }
+    }
+
+    /// Remove a peer that has gone, at once: it may be joining again already.
+    fn leave(&mut self, peer: u64) {
+        if let Some(state) = self.peers.get_mut(&peer) {
+            state.kick_reason.get_or_insert_with(|| "left".to_string());
+        }
+        // Its last words came before its goodbye.
+        self.pump_peer(peer);
+        self.renet.remove_connection(peer);
+        self.drain_renet_events();
     }
 
     /// Say goodbye and remove a peer now. Safe after a panic in that peer's
@@ -316,18 +342,22 @@ impl SteamHostCore {
 
     fn pump_messages(&mut self) {
         for peer in self.renet.clients_id() {
-            for spec in &CHANNELS {
-                while self.inbox_bytes < INBOX_LIMIT_BYTES {
-                    let Some(message) = self.renet.receive_message(peer, spec.id) else {
-                        break;
-                    };
-                    self.inbox_bytes += message.len();
-                    self.events.push_back(Event::Message {
-                        peer,
-                        channel: spec.id,
-                        data: message.to_vec(),
-                    });
-                }
+            self.pump_peer(peer);
+        }
+    }
+
+    fn pump_peer(&mut self, peer: u64) {
+        for spec in &CHANNELS {
+            while self.inbox.has_room(peer) {
+                let Some(message) = self.renet.receive_message(peer, spec.id) else {
+                    break;
+                };
+                self.inbox.add(peer, message.len());
+                self.events.push_back(Event::Message {
+                    peer,
+                    channel: spec.id,
+                    data: message.to_vec(),
+                });
             }
         }
     }
@@ -412,7 +442,7 @@ pub struct SteamClientCore {
     since_sent: Duration,
     outgoing: Outgoing,
     events: VecDeque<Event>,
-    inbox_bytes: usize,
+    inbox: Inbox,
     counters: Counters,
     fatal: bool,
 }
@@ -429,7 +459,7 @@ impl SteamClientCore {
             since_sent: Duration::ZERO,
             outgoing: Vec::new(),
             events: VecDeque::new(),
-            inbox_bytes: 0,
+            inbox: Inbox::shared_by(1),
             counters: Counters::default(),
             fatal: false,
         }
@@ -449,6 +479,9 @@ impl SteamClientCore {
             return;
         }
         match tag {
+            // Until it is welcomed, what else arrives was for this player's last
+            // game, which the host may not know has gone.
+            PAYLOAD | KEEPALIVE if matches!(self.state, ClientState::Joining { .. }) => {}
             WELCOME | PAYLOAD | KEEPALIVE => {
                 self.last_heard = self.now;
                 if matches!(self.state, ClientState::Joining { .. }) {
@@ -531,11 +564,11 @@ impl SteamClientCore {
 
     fn pump_messages(&mut self) {
         for spec in &CHANNELS {
-            while self.inbox_bytes < INBOX_LIMIT_BYTES {
+            while self.inbox.has_room(0) {
                 let Some(message) = self.renet.receive_message(spec.id) else {
                     break;
                 };
-                self.inbox_bytes += message.len();
+                self.inbox.add(0, message.len());
                 self.events.push_back(Event::Message { peer: 0, channel: spec.id, data: message.to_vec() });
             }
         }
@@ -562,13 +595,13 @@ pub enum SteamCore {
 }
 
 impl SteamCore {
-    fn parts(&mut self) -> (&mut VecDeque<Event>, &mut bool, &mut Counters, &mut usize) {
+    fn parts(&mut self) -> (&mut VecDeque<Event>, &mut bool, &mut Counters, &mut Inbox) {
         match self {
             SteamCore::Host(core) => {
-                (&mut core.events, &mut core.fatal, &mut core.counters, &mut core.inbox_bytes)
+                (&mut core.events, &mut core.fatal, &mut core.counters, &mut core.inbox)
             }
             SteamCore::Client(core) => {
-                (&mut core.events, &mut core.fatal, &mut core.counters, &mut core.inbox_bytes)
+                (&mut core.events, &mut core.fatal, &mut core.counters, &mut core.inbox)
             }
         }
     }
@@ -653,7 +686,7 @@ impl SteamCore {
 
     pub fn take_events(&mut self) -> Vec<Event> {
         let (events, _, _, inbox) = self.parts();
-        *inbox = 0;
+        inbox.clear();
         events.drain(..).collect()
     }
 
