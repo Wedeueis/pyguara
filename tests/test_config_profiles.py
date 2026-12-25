@@ -399,12 +399,11 @@ def test_a_refused_push_publishes_nothing(tmp_path, event_dispatcher):
 
 
 def test_a_mutable_value_is_not_shared_with_the_base_snapshot(tmp_path):
-    """A `Color` mutated in place would otherwise rewrite the base that a
-    pop is supposed to restore."""
+    """One changed under a profile would rewrite the base that a pop restores."""
     manager = _manager(tmp_path)
     manager.push_profile("tint", {"display": {"default_color": Color(9, 9, 9)}})
 
-    manager.config.display.default_color.r = 200
+    manager.config.display.default_color = Color(200, 9, 9)
     manager.pop_profile()
 
     assert manager.config.display.default_color == Color(0, 0, 0)

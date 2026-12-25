@@ -117,6 +117,25 @@ Two details worth keeping in mind, both handled:
   bisection settling near the answer any more, so there's no reason to
   tolerate one.
 
+## What stops a character
+
+`CharacterMover`'s `move()`, `slide()` and `probe()` take the character's
+`layer`, and are stopped by what a body on that layer would collide with:
+each of the two has to accept the other, and members of one non-zero group
+never do. The movement kits pass their `Collider.layer`. Without a layer,
+every solid stops it.
+
+A one-way collider stops a character only by its solid face
+(`one_way_normal`, up by default). One rising through a platform, walking
+past its end, or already inside it is not stopped; one that comes down on it
+lands. A one-way slope is walked up and down like any other. A
+`MovingSolid` that is one-way pushes only out of that face, and one whose
+layer does not collide with a character's neither carries nor pushes it.
+
+The box is level however the entity is turned. `character_bounds()` in
+`pyguara/physics/bounds.py` gives it, and `collider_bounds()` the box around
+a collider turned with its entity.
+
 ## Where these live
 
 `CharacterMover` is **core**: axis-separated sweep-and-resolve, no gravity

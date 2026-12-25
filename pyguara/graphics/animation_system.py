@@ -55,8 +55,10 @@ class AnimationSystem:
         for entity in manager.get_entities_with_cached(AnimationStateMachine):
             driven.add(entity.id)
             fsm = entity.get_component(AnimationStateMachine)
+            # Before it advances, which may move it on to the next state.
+            clip_name = fsm._animator.current_clip_name
             for name in advance_state_machine(fsm, dt):
-                self._dispatch_frame_event(entity.id, fsm.current_state_name, name)
+                self._dispatch_frame_event(entity.id, clip_name, name)
 
         # Then every animator no state machine drives, in one pass.
         animators = (

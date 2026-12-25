@@ -23,6 +23,7 @@ Example:
 """
 
 import time
+from collections import Counter
 
 from pyguara.common.types import Vector2
 from pyguara.events.dispatcher import EventDispatcher
@@ -36,6 +37,17 @@ from pyguara.physics.events import (
 )
 
 
+def _let_go[K](touching: Counter[K], key: K) -> bool:
+    """Count one shape less in `touching`, and say whether it was the last."""
+    if key not in touching:
+        return False
+    touching[key] -= 1
+    if touching[key] > 0:
+        return False
+    del touching[key]
+    return True
+
+
 class CollisionSystem:
     """Bridges the physics engine's collision reports to the event system.
 
@@ -45,8 +57,8 @@ class CollisionSystem:
 
     Attributes:
         _dispatcher: EventDispatcher for publishing collision events.
-        _active_collisions: Set of entity pairs currently in collision.
-        _active_triggers: Dict tracking which entities are in which triggers.
+        _active_collisions: How many shapes of each pair of entities touch.
+        _active_triggers: How many shapes of each entity are in each trigger.
     """
 
     def __init__(self, event_dispatcher: EventDispatcher):
@@ -57,13 +69,11 @@ class CollisionSystem:
         """
         self._dispatcher = event_dispatcher
 
-        # Track active collisions to distinguish begin/persist/end
-        # Key: frozenset of (entity_a, entity_b)
-        self._active_collisions: set[frozenset[str]] = set()
-
-        # Track active triggers
-        # Key: (trigger_entity_id, other_entity_id), Value: True if active
-        self._active_triggers: dict[tuple[str, str], bool] = {}
+        # Counts, because an entity may have several shapes: it has left only
+        # when the last of them has.
+        self._active_collisions: Counter[frozenset[str]] = Counter()
+        # Key: (trigger_entity_id, other_entity_id)
+        self._active_triggers: Counter[tuple[str, str]] = Counter()
 
     @staticmethod
     def _order_trigger_pair(
@@ -124,7 +134,7 @@ class CollisionSystem:
         else:
             # Handle as physical collision
             collision_key = frozenset({entity_a, entity_b})
-            self._active_collisions.add(collision_key)
+            self._active_collisions[collision_key] += 1
 
             event = OnCollisionBegin(
                 entity_a=entity_a,
@@ -203,7 +213,7 @@ class CollisionSystem:
         else:
             # Remove from active collisions
             collision_key = frozenset({entity_a, entity_b})
-            self._active_collisions.discard(collision_key)
+            _let_go(self._active_collisions, collision_key)
 
             # Dispatch end event
             # Note: No contact point/normal/impulse available at separation
@@ -225,13 +235,9 @@ class CollisionSystem:
             other_entity: Entity that entered the trigger.
         """
         trigger_key = (trigger_entity, other_entity)
-        reverse_key = (other_entity, trigger_entity)
+        self._active_triggers[trigger_key] += 1
 
-        # Mark as active (handle both orderings)
-        if trigger_key not in self._active_triggers:
-            self._active_triggers[trigger_key] = True
-            self._active_triggers[reverse_key] = True
-
+        if self._active_triggers[trigger_key] == 1:
             # Dispatch enter event
             event = OnTriggerEnter(
                 trigger_entity=trigger_entity,
@@ -249,7 +255,7 @@ class CollisionSystem:
         """
         trigger_key = (trigger_entity, other_entity)
 
-        if self._active_triggers.get(trigger_key, False):
+        if trigger_key in self._active_triggers:
             # Dispatch stay event
             event = OnTriggerStay(
                 trigger_entity=trigger_entity,
@@ -266,13 +272,8 @@ class CollisionSystem:
             other_entity: Entity that exited the trigger.
         """
         trigger_key = (trigger_entity, other_entity)
-        reverse_key = (other_entity, trigger_entity)
 
-        # Remove from active triggers
-        if trigger_key in self._active_triggers:
-            del self._active_triggers[trigger_key]
-            del self._active_triggers[reverse_key]
-
+        if _let_go(self._active_triggers, trigger_key):
             # Dispatch exit event
             event = OnTriggerExit(
                 trigger_entity=trigger_entity,
@@ -301,9 +302,9 @@ class CollisionSystem:
         """Get number of active trigger interactions.
 
         Returns:
-            Number of entity pairs in trigger volumes.
+            Number of entities in trigger volumes, one in two counted twice.
         """
-        return len(self._active_triggers) // 2  # Divide by 2 (bidirectional tracking)
+        return len(self._active_triggers)
 
     def is_colliding(self, entity_a: str, entity_b: str) -> bool:
         """Check if two entities are currently colliding.
@@ -329,4 +330,4 @@ class CollisionSystem:
             True if other_entity is inside trigger, False otherwise.
         """
         trigger_key = (trigger_entity, other_entity)
-        return self._active_triggers.get(trigger_key, False)
+        return trigger_key in self._active_triggers

@@ -62,7 +62,7 @@ class IPhysicsBody(Protocol):
         ...
 
     def apply_force(self, force: Vector2, point: Vector2 | None = None) -> None:
-        """Apply a continuous force to the body."""
+        """Apply a force to the body, for the whole of the next `update()`."""
         ...
 
     def apply_impulse(self, impulse: Vector2, point: Vector2 | None = None) -> None:
@@ -213,6 +213,9 @@ class IPhysicsEngine(Protocol):
         half_extents: Vector2,
         mask: int = 0xFFFFFFFF,
         ignore_entity_id: int | str | None = None,
+        *,
+        layer: CollisionLayer | None = None,
+        moving: Vector2 | None = None,
     ) -> int | str | None:
         """Report which entity's solid shape an axis-aligned box overlaps.
 
@@ -229,6 +232,11 @@ class IPhysicsEngine(Protocol):
             half_extents: Half width and half height.
             mask: Collision mask; shapes outside it are ignored.
             ignore_entity_id: Body to disregard, normally the mover itself.
+            layer: The box's own layer, in place of `mask`: only shapes it
+                collides with are found, as between two bodies.
+            moving: The step that brought the box here. A one-way shape then
+                counts only where the step enters it by its solid face;
+                without it, one counts like any other.
 
         Returns:
             The entity id of the first solid, non-sensor shape found
@@ -392,6 +400,10 @@ class IPhysicsEngine(Protocol):
         damping: float,
         max_force: float,
         collide_connected: bool,
+        *,
+        axis: Vector2 = Vector2(1.0, 0.0),
+        ratio: float = 1.0,
+        motor_speed: float = 0.0,
     ) -> Any:
         """Create a joint/constraint between two bodies.
 
@@ -401,12 +413,17 @@ class IPhysicsEngine(Protocol):
             joint_type: Type of joint (PIN, DISTANCE, SPRING, etc.).
             anchor_a: Local anchor point on body A.
             anchor_b: Local anchor point on body B.
-            min_distance: Minimum distance (for DISTANCE/SLIDER joints).
-            max_distance: Maximum distance (for DISTANCE/SLIDER joints).
+            min_distance: Minimum distance (for DISTANCE joints), or the
+                least position along `axis` (for SLIDER joints).
+            max_distance: The greatest of either.
             stiffness: Spring stiffness (for SPRING joints).
             damping: Spring damping (for SPRING joints).
-            max_force: Maximum force limit (0 = infinite).
+            max_force: Maximum force limit, a torque for MOTOR (0 = infinite).
             collide_connected: Allow connected bodies to collide.
+            axis: The direction a SLIDER slides in, in body A's frame.
+            ratio: How far B turns for each radian A does (for GEAR joints).
+            motor_speed: B's spin relative to A, in radians per second (for
+                MOTOR joints).
 
         Returns:
             Physics engine-specific joint handle.

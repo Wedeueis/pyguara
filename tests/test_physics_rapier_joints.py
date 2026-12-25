@@ -1,7 +1,7 @@
 """Rapier's joints keep the meaning each joint type has.
 
 The joint types map onto constraints as they did on Chipmunk (`PIN` is a
-rod, `SLIDER` a pair of distance limits), and what is held here is that
+rod, `DISTANCE` a pair of limits), and what is held here is that
 mapping's behaviour, to a pixel or a degree.
 """
 
@@ -60,9 +60,21 @@ def _joint(
     damping: float = 0.0,
     max_force: float = 0.0,
     collide: bool = False,
+    **more: Any,
 ) -> Any:
     return engine.create_joint(
-        a, b, kind, ORIGIN, ORIGIN, low, high, stiffness, damping, max_force, collide
+        a,
+        b,
+        kind,
+        ORIGIN,
+        ORIGIN,
+        low,
+        high,
+        stiffness,
+        damping,
+        max_force,
+        collide,
+        **more,
     )
 
 
@@ -92,12 +104,85 @@ def test_distance_limits_hold_the_far_end(engine: Any) -> None:
     assert _distance(anchor, bob) == pytest.approx(120.0, abs=1.5)
 
 
-def test_a_slider_is_distance_limits_too(engine: Any) -> None:
+def test_a_slider_keeps_to_its_line_and_its_limits(engine: Any) -> None:
+    """Pushed sideways and spun, it goes only down the line it is on."""
     anchor = _box(engine, "anchor", Vector2(0, 0), BodyType.STATIC)
     bob = _box(engine, "bob", Vector2(0, 40))
-    _joint(engine, anchor, bob, JointType.SLIDER, 30.0, 80.0)
+    _joint(engine, anchor, bob, JointType.SLIDER, 30.0, 80.0, axis=Vector2(0, 2))
+    bob.velocity = Vector2(300, 0)
+    bob.angular_velocity = 6.0
     _run(engine, 2.0)
-    assert _distance(anchor, bob) == pytest.approx(80.0, abs=1.5)
+    assert bob.position.x == pytest.approx(0.0, abs=0.5)
+    assert bob.position.y == pytest.approx(80.0, abs=1.5)
+    assert bob.rotation == pytest.approx(0.0, abs=0.02)
+
+
+def test_a_slider_slides_along_an_axis_of_its_first_body(engine: Any) -> None:
+    """The bodies also keep the angle they had when they were joined."""
+    rail = _box(engine, "rail", Vector2(0, 0), BodyType.STATIC)
+    rail.rotation = math.pi / 6
+    car = _box(engine, "car", Vector2(50, 0).rotated(math.pi / 6), gravity_scale=0.0)
+    car.rotation = 1.0
+    _joint(engine, rail, car, JointType.SLIDER, 0.0, 100.0)
+    car.velocity = Vector2(0, 100)
+    _run(engine, 3.0)
+    along = car.position.rotated(-math.pi / 6)
+    assert along.y == pytest.approx(0.0, abs=0.5)
+    assert along.x == pytest.approx(100.0, abs=1.5)
+    assert car.rotation == pytest.approx(1.0, abs=0.02)
+
+
+@pytest.mark.parametrize("ratio", [2.0, -0.5])
+def test_a_gear_turns_the_second_body_by_its_ratio(engine: Any, ratio: float) -> None:
+    """More than once round, so the angles have to be counted, not compared."""
+    first = _box(engine, "first", Vector2(0, 0), gravity_scale=0.0)
+    second = _box(engine, "second", Vector2(90, 0), gravity_scale=0.0)
+    second.rotation = 0.7
+    _joint(engine, first, second, JointType.GEAR, ratio=ratio)
+    first.angular_velocity = 5.0
+    turned = [0.0, 0.0]
+    last = [first.rotation, second.rotation]
+    for _ in range(180):
+        engine.update(DT)
+        for i, body in enumerate((first, second)):
+            turned[i] += math.remainder(body.rotation - last[i], math.tau)
+            last[i] = body.rotation
+    assert abs(turned[0]) > math.tau / 4
+    assert turned[1] == pytest.approx(ratio * turned[0], abs=0.02)
+
+
+def test_a_gear_goes_with_either_of_its_bodies(engine: Any) -> None:
+    first = _box(engine, "first", Vector2(0, 0), gravity_scale=0.0)
+    second = _box(engine, "second", Vector2(90, 0), gravity_scale=0.0)
+    _joint(engine, first, second, JointType.GEAR, ratio=2.0)
+    engine.destroy_body(second)
+    first.angular_velocity = 5.0
+    _run(engine, 0.5)
+    assert first.angular_velocity == pytest.approx(5.0)
+
+
+@pytest.mark.parametrize("speed", [6.0, -3.0])
+def test_a_motor_spins_its_second_body(engine: Any, speed: float) -> None:
+    base = _box(engine, "base", Vector2(0, 0), BodyType.STATIC)
+    wheel = _box(engine, "wheel", Vector2(90, 0), gravity_scale=0.0)
+    _joint(engine, base, wheel, JointType.MOTOR, motor_speed=speed)
+    _run(engine, 0.5)
+    assert wheel.angular_velocity == pytest.approx(speed, rel=0.02)
+
+
+def test_a_motor_has_no_more_torque_than_it_is_given(engine: Any) -> None:
+    base = _box(engine, "base", Vector2(0, 0), BodyType.STATIC)
+    wheels = []
+    for index, torque in enumerate((1000.0, 2000.0)):
+        wheel = _box(engine, f"w{index}", Vector2(90, 60 * index), gravity_scale=0.0)
+        _joint(
+            engine, base, wheel, JointType.MOTOR, max_force=torque, motor_speed=1000.0
+        )
+        wheels.append(wheel)
+    _run(engine, 0.25)
+    weak, strong = (wheel.angular_velocity for wheel in wheels)
+    assert 0 < weak < 1000.0
+    assert strong == pytest.approx(2 * weak, rel=0.02)
 
 
 def test_equal_distance_limits_are_a_stiff_spring(engine: Any) -> None:

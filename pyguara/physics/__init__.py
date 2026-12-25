@@ -8,6 +8,8 @@ from pyguara.physics.joint_system import JointSystem
 from pyguara.physics.joints import (
     Joint,
     create_distance_joint,
+    create_gear_joint,
+    create_motor_joint,
     create_pin_joint,
     create_slider_joint,
     create_spring_joint,
@@ -34,6 +36,8 @@ __all__ = [
     "create_distance_joint",
     "create_spring_joint",
     "create_slider_joint",
+    "create_gear_joint",
+    "create_motor_joint",
     "TriggerVolume",
     "EntityTags",
     "TriggerSystem",

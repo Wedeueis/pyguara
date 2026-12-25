@@ -76,6 +76,16 @@ class CollisionLayer:
     group: int = 0
 
 
+def layers_collide(first: CollisionLayer, second: CollisionLayer) -> bool:
+    """Whether shapes on two layers collide: each has to accept the other.
+
+    Two in the same non-zero group never do.
+    """
+    if first.group != 0 and first.group == second.group:
+        return False
+    return bool(first.category & second.mask) and bool(second.category & first.mask)
+
+
 @dataclass(frozen=True)
 class PhysicsMaterial:
     """Physical properties of a surface.

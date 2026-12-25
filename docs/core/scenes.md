@@ -274,7 +274,16 @@ class Level(Scene):
 
 `resolve_dependencies()` registers the five engine systems in the 100–399 band
 and calls `initialize()`. Game systems should use **500 or above** to stay
-clear of it.
+clear of it. `pyguara.systems.phases.Phase` names the points in between:
+
+| Phase | Priority | What runs there |
+| --- | --- | --- |
+| `INPUT` | 100 | Turning device state into intent |
+| `AI` | 200 | The engine's AI, and yours |
+| `LOGIC` | 500 | The game's own systems |
+| `PHYSICS` | 900 | `use_physics()`; triggers at 890 and joints at 895 |
+| `POST` | 1000 | What reacts to where physics left things |
+| `PRESENTATION` | 1100 | `use_lighting()`, and what only drives the picture |
 
 Registering after `initialize()` is fine: a late system is initialised as it is
 registered. That matters because `resolve_dependencies()` runs *before*

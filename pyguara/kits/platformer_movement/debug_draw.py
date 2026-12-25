@@ -22,7 +22,7 @@ from pyguara.common.types import Color, Vector2
 from pyguara.ecs.manager import EntityManager
 from pyguara.graphics.protocols import IRenderer
 from pyguara.kits.platformer_movement.controller import PlatformerController
-from pyguara.physics.bounds import collider_bounds
+from pyguara.physics.bounds import character_bounds
 from pyguara.physics.components import Collider
 
 # Kept in step with `physics/debug_draw.py`'s palette rather than imported
@@ -80,7 +80,7 @@ class PlatformerProbeDebugRenderer:
         collider = entity.get_component(Collider)  # type: ignore[attr-defined]
         controller = entity.get_component(PlatformerController)  # type: ignore[attr-defined]
 
-        centre, half = collider_bounds(transform, collider, Vector2.zero())
+        centre, half = character_bounds(transform, collider, Vector2.zero())
         half_width, half_height = half.x, half.y
         position = centre - offset
 

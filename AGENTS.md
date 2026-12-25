@@ -176,7 +176,7 @@ PyGuara is a code-first 2D game engine for Python 3.12+: an Entity-Component-Sys
 - **Query through the manager.** `entity_manager.get_entities_with(Transform, Sprite)`
   is an indexed lookup; iterating every entity and testing is not.
 - **Some components need a notification when they change.** After
-  writing a field of a `RigidBody`, `Collider` or `LightOccluder`
+  writing a field of a `RigidBody`, `Collider`, `Joint` or `LightOccluder`
   already in use, call `entity_manager.notify_component_changed(entity_id, Type)`,
   or the physics body or the shadow keeps the old value. A
   `Transform` needs none: a new position, rotation or scale is

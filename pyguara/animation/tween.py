@@ -121,16 +121,30 @@ class Tween:
             dt: Delta time in seconds
 
         Returns:
-            True if tween is still playing, False if complete
+            Whether there is more to come: False once complete, and True for
+            a tween that is paused or not started.
+        """
+        if self._advance(dt):
+            self._settle()
+        return self.state != TweenState.COMPLETE
+
+    def _advance(self, dt: float) -> bool:
+        """Move `current_value` on, telling nobody yet.
+
+        Apart from `_settle()` so that `TweenSystem` can write the value to
+        its property first, for the callbacks to find there and to change.
+
+        Returns:
+            Whether there is a new value.
         """
         if self.state != TweenState.PLAYING:
-            return self.state != TweenState.COMPLETE
+            return False
 
         self.elapsed += dt
 
         # Handle delay
         if self.elapsed < self.delay:
-            return True
+            return False
 
         # Calculate progress
         time_in_tween = self.elapsed - self.delay
@@ -146,16 +160,17 @@ class Tween:
         else:
             # Interpolate from start to end
             self._interpolate(eased)
+        return True
 
-        # Call update callback
+    def _settle(self) -> None:
+        """Run the callbacks for the value `_advance()` came to, and loop or end."""
+        reached = self.elapsed - self.delay >= self.duration
         if self.on_update:
             self.on_update(self.current_value)
-
-        # Check for completion
-        if progress >= 1.0:
+        # The callback may have stopped the tween, or started it again. One
+        # it paused at its very end is still at its end.
+        if reached and self.elapsed - self.delay >= self.duration:
             self._handle_completion()
-
-        return self.state == TweenState.PLAYING
 
     def _interpolate(self, t: float) -> None:
         """Interpolate between start and end values.
@@ -273,11 +288,12 @@ class TweenManager:
         Returns:
             True if tween was removed, False if not found
         """
-        try:
-            self._tweens.remove(tween)
-            return True
-        except ValueError:
-            return False
+        # The tween itself: two that are equal are still two.
+        for index, held in enumerate(self._tweens):
+            if held is tween:
+                del self._tweens[index]
+                return True
+        return False
 
     def update(self, dt: float) -> None:
         """Update all active tweens.
@@ -288,8 +304,8 @@ class TweenManager:
         # Update all tweens
         for tween in self._tweens[:]:  # Copy list to allow removal during iteration
             if not tween.update(dt):
-                # Tween is complete, remove it
-                self._tweens.remove(tween)
+                # Complete, unless its callback has removed it already.
+                self.remove(tween)
 
     def clear(self) -> None:
         """Remove all tweens."""

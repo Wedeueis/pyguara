@@ -158,14 +158,16 @@ class TestBodies:
         box.apply_impulse(Vector2(400, 0))
         assert box.velocity.x == pytest.approx(1.0, rel=1e-6)
 
-    def test_a_force_lasts_one_solver_step(self, engine: Any) -> None:
-        """Chipmunk clears forces after each step; with four substeps the
-        force acts for a quarter of the tick."""
+    @pytest.mark.parametrize("substeps", [1, 4, 7])
+    def test_a_force_lasts_the_whole_step(self, substeps: int) -> None:
+        """And that step alone, however many substeps it is solved in."""
+        engine: Any = RapierEngine(substeps=substeps)
+        engine.initialize(Vector2(0, 0))
         box = _box(engine, "box", Vector2(0, 0), gravity_scale=0.0)
         box.apply_force(Vector2(4000, 0))
         engine.update(DT)
         engine.update(DT)
-        assert box.velocity.x == pytest.approx(4000 / 400 * DT / 4, rel=1e-6)
+        assert box.velocity.x == pytest.approx(4000 / 400 * DT, rel=1e-6)
 
     def test_setting_position_and_rotation_reads_back(self, engine: Any) -> None:
         box = _box(engine, "box", Vector2(0, 0), gravity_scale=0.0)

@@ -5,12 +5,10 @@
 //! owner slot that Python maps to an entity id, so nothing here knows what
 //! an entity is.
 //!
-//! Three places where Chipmunk's behaviour is reproduced on purpose:
+//! Two places where Chipmunk's behaviour is reproduced on purpose:
 //!
 //! - Friction and restitution combine by multiplying, as Chipmunk does, not
 //!   by Rapier's default average.
-//! - A force lasts one solver step, as Chipmunk clears `force` after each
-//!   `space.step`; with substeps that is the first substep only.
 //! - Two shapes in the same non-zero group never touch, which Rapier's
 //!   group bits cannot say, so a hook filters those pairs.
 //!
@@ -31,6 +29,48 @@ use rapier2d_f64::prelude::*;
 
 /// Mask that a query accepts everything with.
 const FULL_MASK: u32 = u32::MAX;
+
+/// Who is asking a query: its category, its mask, and its group.
+type Layer = (u32, u32, u32);
+
+/// A query by nobody in particular, which finds everything `mask` names.
+fn anyone(mask: u32) -> Layer {
+    (FULL_MASK, mask, 0)
+}
+
+/// How much of a gear's accumulated error each solver step takes out.
+const GEAR_CORRECTION: f64 = 0.2;
+
+/// Refuse a number that would spread through the world and never leave it.
+fn finite(what: &str, values: &[f64]) -> PyResult<()> {
+    match values.iter().find(|value| !value.is_finite()) {
+        Some(value) => Err(PyValueError::new_err(format!("{what} must be finite, got {value}"))),
+        None => Ok(()),
+    }
+}
+
+/// Refuse a number below zero, or not finite.
+fn not_negative(what: &str, value: f64) -> PyResult<()> {
+    if value.is_finite() && value >= 0.0 {
+        return Ok(());
+    }
+    Err(PyValueError::new_err(format!("{what} must be 0 or more, got {value}")))
+}
+
+/// Refuse a size that is not above zero, or not finite.
+fn positive(what: &str, value: f64) -> PyResult<()> {
+    if value.is_finite() && value > 0.0 {
+        return Ok(());
+    }
+    Err(PyValueError::new_err(format!("{what} must be above 0, got {value}")))
+}
+
+/// The angle a rotation went through, by the shorter way round.
+fn turned(from: f64, to: f64) -> f64 {
+    let turn = std::f64::consts::TAU;
+    let delta = (to - from).rem_euclid(turn);
+    if delta > turn / 2.0 { delta - turn } else { delta }
+}
 
 /// Pixels in one of Rapier's length units: its tolerances are tuned for
 /// metre-sized bodies, and the engine's are tens of pixels.
@@ -73,8 +113,9 @@ fn collider_key(handle: ColliderHandle) -> u64 {
 type Swept = (f64, f64, f64, f64, Option<u64>, Option<u64>);
 
 /// One body for `step_bodies`: box centre, collider offset, half extents
-/// before the skin, velocity, remainder, and the body's own owner slot.
-type StepRow = (f64, f64, f64, f64, f64, f64, f64, f64, f64, f64, Option<u64>);
+/// before the skin, velocity, remainder, the body's own owner slot, and
+/// its layer.
+type StepRow = (f64, f64, f64, f64, f64, f64, f64, f64, f64, f64, Option<u64>, Layer);
 
 /// A capsule filling a `width` by `height` box, along its longer side.
 fn capsule(width: f64, height: f64) -> Capsule {
@@ -174,24 +215,58 @@ impl PhysicsHooks for Filter<'_> {
     }
 }
 
-/// One pair touching after a substep: where and how hard, and which side
-/// is a sensor, if either.
+/// One pair touching during a step: where and how hard, and which sides
+/// are sensors.
 #[derive(Clone, Copy)]
 struct Touch {
+    /// Where the hardest of the step's contacts was, and its normal.
     point: Vector,
     normal: Vector,
+    hardest: f64,
+    /// Over the whole step.
     impulse: f64,
     /// The two colliders' owners, kept so an end can still name them after
     /// a collider is removed.
     owners: (u64, u64),
-    sensor_owner: Option<u64>,
+    sensors: (bool, bool),
 }
 
 impl Touch {
     /// An overlap with no contact point: a sensor, or a declined pair.
-    fn still(owners: (u64, u64), sensor_owner: Option<u64>) -> Self {
-        Touch { point: Vector::ZERO, normal: Vector::new(0.0, 1.0), impulse: 0.0, owners, sensor_owner }
+    fn still(owners: (u64, u64), sensors: (bool, bool)) -> Self {
+        Touch {
+            point: Vector::ZERO,
+            normal: Vector::new(0.0, 1.0),
+            hardest: 0.0,
+            impulse: 0.0,
+            owners,
+            sensors,
+        }
     }
+
+    /// Take in the same pair as a later substep left it.
+    fn add(&mut self, later: &Touch) {
+        self.impulse += later.impulse;
+        if later.hardest > self.hardest {
+            (self.point, self.normal, self.hardest) = (later.point, later.normal, later.hardest);
+        }
+    }
+}
+
+/// Two bodies whose rotations are geared: as the first turns by an angle,
+/// the second turns by `ratio` times it.
+///
+/// Rapier has no such joint. The velocities are put right before each solver
+/// step, with what is still off taken out over the next ones.
+struct Gear {
+    /// The joint that holds the pair, free on every axis.
+    joint: ImpulseJointHandle,
+    first: RigidBodyHandle,
+    second: RigidBodyHandle,
+    ratio: f64,
+    /// Their angles when last looked at, and how far the second is ahead.
+    angles: (f64, f64),
+    ahead: f64,
 }
 
 /// One collision event for Python: kind (0 begin, 1 persist, 2 end), the
@@ -219,6 +294,8 @@ pub struct NativePhysicsWorld {
     reported: HashMap<RigidBodyHandle, (f64, f64, f64)>,
     /// What touched after the last substep.
     touching: HashMap<Pair, Touch>,
+    /// In the order they were made, so a world repeats itself exactly.
+    gears: Vec<Gear>,
     /// Events since Python last took them.
     events: Vec<Event>,
     /// Whether anyone takes the events. Diffing every pair after every
@@ -295,9 +372,10 @@ impl NativePhysicsWorld {
                 Touch {
                     point,
                     normal,
+                    hardest: contact.total_impulse_magnitude(),
                     impulse: contact.total_impulse_magnitude(),
                     owners,
-                    sensor_owner: None,
+                    sensors: (false, false),
                 },
             );
         }
@@ -307,16 +385,13 @@ impl NativePhysicsWorld {
             }
             let key = pair(first, second);
             let Some(owners) = self.owners(key) else { continue };
-            let sensor_owner = [first, second]
-                .into_iter()
-                .find(|handle| self.world.colliders.get(*handle).is_some_and(|c| c.is_sensor()))
-                .and_then(|handle| self.owner_of_collider(handle));
-            now.insert(key, Touch::still(owners, sensor_owner));
+            let sensor = |handle| self.world.colliders.get(handle).is_some_and(|c| c.is_sensor());
+            now.insert(key, Touch::still(owners, (sensor(key.0), sensor(key.1))));
         }
         for &suppressed in &self.suppressed {
             if !now.contains_key(&suppressed) && self.overlap(suppressed.0, suppressed.1) {
                 if let Some(owners) = self.owners(suppressed) {
-                    now.insert(suppressed, Touch::still(owners, None));
+                    now.insert(suppressed, Touch::still(owners, (false, false)));
                 }
             }
         }
@@ -343,38 +418,111 @@ impl NativePhysicsWorld {
         Some((self.owner_of_collider(key.0)?, self.owner_of_collider(key.1)?))
     }
 
-    /// Compare what touches now with what touched before, as events.
-    fn record_events(&mut self) {
-        let now = self.touching_now();
-        let mut begun: Vec<(&Pair, &Touch)> = now.iter().collect();
+    /// Report a step's contacts against what touched before it.
+    ///
+    /// One event per pair and step, whatever the number of substeps, save
+    /// that a pair that met and parted within the step begins and ends.
+    ///
+    /// Args:
+    ///     met: Every pair that touched during the step.
+    ///     now: Those that still do.
+    fn record_events(&mut self, met: HashMap<Pair, Touch>, now: HashMap<Pair, Touch>) {
+        let before = std::mem::replace(&mut self.touching, now);
+        let mut began: Vec<(&Pair, &Touch)> = met.iter().collect();
         // A fixed order, so a seeded world reports its events the same way
         // every run; a `HashMap` iterates in a different order each time.
-        begun.sort_by_key(|(key, _)| (key.0.into_raw_parts(), key.1.into_raw_parts()));
-        for (key, touch) in begun {
-            let persisting = self.touching.contains_key(key);
+        began.sort_by_key(|(key, _)| (key.0.into_raw_parts(), key.1.into_raw_parts()));
+        // A volume several shapes of one body are in says so once.
+        let mut inside = HashSet::new();
+        for (key, touch) in began {
+            let persisting = before.contains_key(key);
             // As Chipmunk: a pair whose bodies are all asleep still touches,
             // and is not reported again until one of them wakes.
-            if persisting && self.asleep(*key) {
+            if persisting && (!self.touching.contains_key(key) || self.asleep(*key)) {
                 continue;
             }
-            let kind = if persisting { 1 } else { 0 };
-            self.events.push(Self::event(kind, *key, touch));
+            self.report(if persisting { 1 } else { 0 }, *key, touch, &mut inside);
         }
-        let mut ended: Vec<(Pair, Touch)> = self
-            .touching
-            .iter()
-            .filter(|(key, _)| !now.contains_key(*key))
-            .map(|(key, touch)| (*key, *touch))
+        let mut ended: Vec<(Pair, Touch)> = before
+            .into_iter()
+            .chain(met)
+            .filter(|(key, _)| !self.touching.contains_key(key))
             .collect();
         ended.sort_by_key(|(key, _)| (key.0.into_raw_parts(), key.1.into_raw_parts()));
+        ended.dedup_by_key(|(key, _)| *key);
         for (key, touch) in ended {
             self.suppressed.remove(&key);
-            self.events.push(Self::event(2, key, &Touch { point: Vector::ZERO, normal: Vector::ZERO, impulse: 0.0, ..touch }));
+            let parted = Touch { point: Vector::ZERO, normal: Vector::ZERO, impulse: 0.0, ..touch };
+            self.report(2, key, &parted, &mut inside);
         }
-        self.touching = now;
     }
 
-    fn event(kind: u8, key: Pair, touch: &Touch) -> Event {
+    /// Queue one event, or one for each of two sensors that overlap.
+    fn report(&mut self, kind: u8, key: Pair, touch: &Touch, inside: &mut HashSet<(u64, u64)>) {
+        let (first, second) = touch.owners;
+        for (is_sensor, sensor, other) in [(touch.sensors.0, first, second), (touch.sensors.1, second, first)] {
+            if is_sensor && (kind != 1 || inside.insert((sensor, other))) {
+                self.events.push(Self::event(kind, key, touch, Some(sensor)));
+            }
+        }
+        if touch.sensors == (false, false) {
+            self.events.push(Self::event(kind, key, touch, None));
+        }
+    }
+
+    /// Bring each gear's two bodies to the speeds its ratio asks for.
+    fn turn_gears(&mut self, dt: f64) {
+        let world = &mut self.world;
+        // Rapier drops a joint with either of its bodies.
+        self.gears.retain(|gear| world.impulse_joints.get(gear.joint).is_some());
+        for gear in &mut self.gears {
+            let (Some(first), Some(second)) = (world.bodies.get(gear.first), world.bodies.get(gear.second)) else {
+                continue;
+            };
+            let angles = (first.rotation().angle(), second.rotation().angle());
+            gear.ahead += turned(gear.angles.1, angles.1) - gear.ratio * turned(gear.angles.0, angles.0);
+            gear.angles = angles;
+            if first.is_sleeping() && second.is_sleeping() {
+                continue;
+            }
+            // How readily each turns: not at all, for one nothing can push.
+            let ease = |body: &RigidBody| {
+                if body.is_dynamic() && body.is_enabled() && !body.is_rotation_locked() {
+                    body.mass_properties().effective_world_inv_inertia
+                } else {
+                    0.0
+                }
+            };
+            let (ease_first, ease_second) = (ease(first), ease(second));
+            let shared = ease_second + gear.ratio * gear.ratio * ease_first;
+            let off = second.angvel() - gear.ratio * first.angvel() + GEAR_CORRECTION * gear.ahead / dt;
+            if shared <= 0.0 || off.abs() < 1e-9 {
+                continue;
+            }
+            let impulse = -off / shared;
+            let speeds = (
+                first.angvel() - gear.ratio * impulse * ease_first,
+                second.angvel() + impulse * ease_second,
+            );
+            for (handle, speed, ease) in [(gear.first, speeds.0, ease_first), (gear.second, speeds.1, ease_second)] {
+                if let Some(body) = world.bodies.get_mut(handle).filter(|_| ease > 0.0) {
+                    let asleep = body.is_sleeping();
+                    body.set_angvel(speed, asleep);
+                }
+            }
+        }
+    }
+
+    /// Forget what was said about colliders that are going away.
+    fn forget_colliders(&mut self, colliders: &[ColliderHandle]) {
+        for collider in colliders {
+            self.one_way.remove(collider);
+        }
+        self.suppressed
+            .retain(|(first, second)| !colliders.contains(first) && !colliders.contains(second));
+    }
+
+    fn event(kind: u8, key: Pair, touch: &Touch, sensor_owner: Option<u64>) -> Event {
         (
             kind,
             collider_key(key.0),
@@ -386,20 +534,17 @@ impl NativePhysicsWorld {
             touch.normal.x,
             touch.normal.y,
             touch.impulse,
-            touch.sensor_owner,
+            sensor_owner,
         )
     }
 
-    fn filter(mask: u32, ignore: Option<u64>) -> QueryFilter<'static> {
-        let filter = QueryFilter::default()
-            .exclude_sensors()
-            .groups(InteractionGroups::new(
-                Group::ALL,
-                Group::from_bits_truncate(mask),
-                InteractionTestMode::And,
-            ));
-        let _ = ignore;
-        filter
+    /// Solid shapes that collide with a layer, its group apart.
+    fn filter(layer: Layer) -> QueryFilter<'static> {
+        QueryFilter::default().exclude_sensors().groups(InteractionGroups::new(
+            Group::from_bits_truncate(layer.0),
+            Group::from_bits_truncate(layer.1),
+            InteractionTestMode::And,
+        ))
     }
 
     /// The owner of a collider's body, unless it is the ignored one.
@@ -419,13 +564,34 @@ impl NativePhysicsWorld {
         seen
     }
 
-/// The first owner of a solid shape overlapping a box: what `overlap_box`
-    /// answers, so a native sweep stops where the Python loop would.
-    fn first_overlap(&mut self, x: f64, y: f64, half_x: f64, half_y: f64, ignore: Option<u64>) -> Option<u64> {
-        let shape = Cuboid::new(Vector::new(half_x, half_y));
-        self.overlapping(&shape, Pose::from_translation(Vector::new(x, y)), FULL_MASK, ignore)
-            .first()
-            .copied()
+    /// The owners of solid shapes overlapping a box that got there by
+    /// `moving`, or by no move in particular: what `overlap_box` answers.
+    ///
+    /// A one-way shape stops only a move into its solid face, by a box that
+    /// was not in it already. Without a move it counts as any other.
+    fn blockers<'a>(
+        &'a self,
+        shape: &'a Cuboid,
+        centre: Vector,
+        moving: Option<Vector>,
+        layer: Layer,
+        ignore: Option<u64>,
+    ) -> impl Iterator<Item = u64> + 'a {
+        self.world
+            .intersect_shape(Pose::from_translation(centre), shape, Self::filter(layer))
+            .filter(move |(handle, collider)| {
+                if layer.2 != 0 && group_of(collider.user_data) == layer.2 {
+                    return false;
+                }
+                let (Some(step), Some(face)) = (moving, self.one_way.get(handle)) else {
+                    return true;
+                };
+                let before = Pose::from_translation(centre - step);
+                step.dot(*face) < 0.0
+                    && !intersection_test(&before, shape, collider.position(), collider.shape())
+                        .is_ok_and(|hit| hit.intersecting)
+            })
+            .filter_map(move |(_, collider)| self.owner(collider, ignore))
     }
 
     /// One axis of `CharacterMover._move_axis`, on the same doubles in the
@@ -442,6 +608,7 @@ impl NativePhysicsWorld {
         distance: f64,
         mut remainder: f64,
         horizontal: bool,
+        layer: Layer,
         ignore: Option<u64>,
     ) -> Option<(f64, f64, Option<u64>)> {
         remainder += distance;
@@ -456,13 +623,16 @@ impl NativePhysicsWorld {
         }
         let step: i64 = if amount > 0 { 1 } else { -1 };
         let stride = step as f64;
+        self.fresh();
+        let shape = Cuboid::new(Vector::new(half_x, half_y));
         while amount != 0 {
             let candidate = current + stride;
-            let found = if horizontal {
-                self.first_overlap(candidate, fixed, half_x, half_y, ignore)
+            let (centre, moving) = if horizontal {
+                (Vector::new(candidate, fixed), Vector::new(stride, 0.0))
             } else {
-                self.first_overlap(fixed, candidate, half_x, half_y, ignore)
+                (Vector::new(fixed, candidate), Vector::new(0.0, stride))
             };
+            let found = self.blockers(&shape, centre, Some(moving), layer, ignore).next();
             if found.is_some() {
                 return Some((current, 0.0, found));
             }
@@ -484,12 +654,13 @@ impl NativePhysicsWorld {
         delta_y: f64,
         remainder_x: f64,
         remainder_y: f64,
+        layer: Layer,
         ignore: Option<u64>,
     ) -> Option<Swept> {
         let (new_x, rem_x, block_x) =
-            self.sweep_axis(x, y, half_x, half_y, delta_x, remainder_x, true, ignore)?;
+            self.sweep_axis(x, y, half_x, half_y, delta_x, remainder_x, true, layer, ignore)?;
         let (new_y, rem_y, block_y) =
-            self.sweep_axis(y, new_x, half_x, half_y, delta_y, remainder_y, false, ignore)?;
+            self.sweep_axis(y, new_x, half_x, half_y, delta_y, remainder_y, false, layer, ignore)?;
         Some((new_x, new_y, rem_x, rem_y, block_x, block_y))
     }
 
@@ -497,7 +668,7 @@ impl NativePhysicsWorld {
         self.fresh();
         let found: Vec<u64> = self
             .world
-            .intersect_shape(pose, shape, Self::filter(mask, ignore))
+            .intersect_shape(pose, shape, Self::filter(anyone(mask)))
             .filter_map(|(_, collider)| self.owner(collider, ignore))
             .collect();
         Self::distinct(found.into_iter())
@@ -517,6 +688,7 @@ impl NativePhysicsWorld {
         if substeps == 0 {
             return Err(PyValueError::new_err("substeps must be at least 1"));
         }
+        finite("gravity", &[gravity_x, gravity_y])?;
         let mut world = PhysicsWorld::new();
         world.gravity = Vector::new(gravity_x, gravity_y);
         world.integration_parameters.length_unit = PIXELS_PER_UNIT;
@@ -530,14 +702,17 @@ impl NativePhysicsWorld {
             one_way: HashMap::new(),
             reported: HashMap::new(),
             touching: HashMap::new(),
+            gears: Vec::new(),
             events: Vec::new(),
             reporting: false,
         })
     }
 
     /// Change gravity.
-    fn set_gravity(&mut self, x: f64, y: f64) {
+    fn set_gravity(&mut self, x: f64, y: f64) -> PyResult<()> {
+        finite("gravity", &[x, y])?;
         self.world.gravity = Vector::new(x, y);
+        Ok(())
     }
 
     /// Add a body.
@@ -570,6 +745,9 @@ impl NativePhysicsWorld {
             2 => RigidBodyBuilder::dynamic(),
             other => return Err(PyValueError::new_err(format!("no body kind {other}"))),
         };
+        finite("a position", &[x, y])?;
+        finite("gravity_scale", &[gravity_scale])?;
+        not_negative("mass", mass)?;
         let mut builder = builder
             .translation(Vector::new(x, y))
             .gravity_scale(gravity_scale)
@@ -593,9 +771,8 @@ impl NativePhysicsWorld {
     fn remove_body(&mut self, handle: u64) {
         let body = Self::body_handle(handle);
         if let Some(rigid) = self.world.bodies.get(body) {
-            for collider in rigid.colliders() {
-                self.one_way.remove(collider);
-            }
+            let colliders = rigid.colliders().to_vec();
+            self.forget_colliders(&colliders);
         }
         self.world.remove_body(body);
         self.pending_mass.remove(&body);
@@ -610,9 +787,10 @@ impl NativePhysicsWorld {
     ///     handle: The body's handle.
     ///     mass: The body's mass until a collider with density gives it one.
     fn clear_colliders(&mut self, handle: u64, mass: f64) -> PyResult<()> {
+        not_negative("mass", mass)?;
         let colliders = self.body(handle)?.colliders().to_vec();
+        self.forget_colliders(&colliders);
         for collider in colliders {
-            self.one_way.remove(&collider);
             self.world.remove_collider(collider);
         }
         let body = Self::body_handle(handle);
@@ -654,6 +832,9 @@ impl NativePhysicsWorld {
             2 => RigidBodyType::Dynamic,
             other => return Err(PyValueError::new_err(format!("no body kind {other}"))),
         };
+        finite("gravity_scale", &[gravity_scale])?;
+        not_negative("linear_damping", linear_damping)?;
+        not_negative("angular_damping", angular_damping)?;
         let body = self.body_mut(handle)?;
         body.set_body_type(kind, true);
         body.lock_rotations(fixed_rotation, true);
@@ -679,6 +860,7 @@ impl NativePhysicsWorld {
 
     /// Set a body's spin, in radians per second, waking it.
     fn set_angular_velocity(&mut self, handle: u64, value: f64) -> PyResult<()> {
+        finite("an angular velocity", &[value])?;
         self.body_mut(handle)?.set_angvel(value, true);
         Ok(())
     }
@@ -747,6 +929,24 @@ impl NativePhysicsWorld {
         points: Vec<(f64, f64)>,
     ) -> PyResult<u64> {
         let owner = owner_of(self.body(body)?.user_data);
+        finite("an offset", &[offset_x, offset_y])?;
+        not_negative("friction", friction)?;
+        not_negative("restitution", restitution)?;
+        not_negative("density", density)?;
+        for &(x, y) in &points {
+            finite("a point", &[x, y])?;
+        }
+        if let Some((x, y)) = one_way {
+            finite("a one-way normal", &[x, y])?;
+        }
+        match kind {
+            "circle" => positive("a radius", a)?,
+            "box" | "capsule" => {
+                positive("a width", a)?;
+                positive("a height", b)?;
+            }
+            _ => {}
+        }
         let builder = match kind {
             "circle" => ColliderBuilder::ball(a),
             "box" => ColliderBuilder::cuboid(a / 2.0, b / 2.0),
@@ -817,6 +1017,7 @@ impl NativePhysicsWorld {
 
     /// Move a body, waking it.
     fn set_position(&mut self, handle: u64, x: f64, y: f64) -> PyResult<()> {
+        finite("a position", &[x, y])?;
         self.body_mut(handle)?.set_translation(Vector::new(x, y), true);
         self.stale = true;
         Ok(())
@@ -824,6 +1025,7 @@ impl NativePhysicsWorld {
 
     /// Turn a body to an angle in radians, waking it.
     fn set_rotation(&mut self, handle: u64, angle: f64) -> PyResult<()> {
+        finite("a rotation", &[angle])?;
         self.body_mut(handle)?.set_rotation(Rotation::new(angle), true);
         self.stale = true;
         Ok(())
@@ -831,12 +1033,14 @@ impl NativePhysicsWorld {
 
     /// Set a body's linear velocity, waking it.
     fn set_velocity(&mut self, handle: u64, x: f64, y: f64) -> PyResult<()> {
+        finite("a velocity", &[x, y])?;
         self.body_mut(handle)?.set_linvel(Vector::new(x, y), true);
         Ok(())
     }
 
-    /// Apply a force at a point in the body's own frame, for the next solver step.
+    /// Apply a force at a point in the body's own frame, for all of the next `step`.
     fn apply_force(&mut self, handle: u64, fx: f64, fy: f64, px: f64, py: f64) -> PyResult<()> {
+        finite("a force and its point", &[fx, fy, px, py])?;
         let body = self.body_mut(handle)?;
         let point = body.position().transform_point(Vector::new(px, py));
         body.add_force_at_point(Vector::new(fx, fy), point, true);
@@ -849,6 +1053,7 @@ impl NativePhysicsWorld {
 
     /// Apply an impulse at a point in the body's own frame.
     fn apply_impulse(&mut self, handle: u64, ix: f64, iy: f64, px: f64, py: f64) -> PyResult<()> {
+        finite("an impulse and its point", &[ix, iy, px, py])?;
         let body = self.body_mut(handle)?;
         let point = body.position().transform_point(Vector::new(px, py));
         body.apply_impulse_at_point(Vector::new(ix, iy), point, true);
@@ -856,26 +1061,36 @@ impl NativePhysicsWorld {
     }
 
     /// Advance by `dt` seconds, in `substeps` equal solver steps.
-    fn step(&mut self, dt: f64) {
+    fn step(&mut self, dt: f64) -> PyResult<()> {
+        finite("a step", &[dt])?;
         if dt <= 0.0 {
-            return;
+            return Ok(());
         }
-        self.world.integration_parameters.dt = dt / self.substeps as f64;
-        for substep in 0..self.substeps {
+        let solver_step = dt / self.substeps as f64;
+        self.world.integration_parameters.dt = solver_step;
+        let mut met: HashMap<Pair, Touch> = HashMap::new();
+        let mut now = HashMap::new();
+        for _ in 0..self.substeps {
+            self.turn_gears(solver_step);
             let filter = Filter { suppressed: &self.suppressed, one_way: &self.one_way };
             self.world.step_with_events(&filter, &());
             if self.reporting {
-                self.record_events();
-            }
-            if substep == 0 {
-                for handle in self.forced.drain(..) {
-                    if let Some(body) = self.world.bodies.get_mut(handle) {
-                        body.reset_forces(false);
-                    }
+                now = self.touching_now();
+                for (key, touch) in &now {
+                    met.entry(*key).and_modify(|sum| sum.add(touch)).or_insert(*touch);
                 }
             }
         }
+        if self.reporting {
+            self.record_events(met, now);
+        }
+        for handle in self.forced.drain(..) {
+            if let Some(body) = self.world.bodies.get_mut(handle) {
+                body.reset_forces(false);
+            }
+        }
         self.stale = false;
+        Ok(())
     }
 
     /// The nearest solid hit along a segment.
@@ -919,7 +1134,7 @@ impl NativePhysicsWorld {
         let ray = Ray::new(origin, direction);
         let mut hits: Vec<(f64, f64, f64, f64, f64, u64)> = self
             .world
-            .intersect_ray(ray, 1.0, true, Self::filter(mask, ignore))
+            .intersect_ray(ray, 1.0, true, Self::filter(anyone(mask)))
             .filter_map(|(_, collider, hit)| {
                 let owner = self.owner(collider, ignore)?;
                 let point = origin + direction * hit.time_of_impact;
@@ -933,7 +1148,20 @@ impl NativePhysicsWorld {
     }
 
     /// Owners of solid shapes overlapping an axis-aligned box.
-    #[pyo3(signature = (x, y, half_width, half_height, mask = FULL_MASK, ignore = None))]
+    ///
+    /// Args:
+    ///     x: The box's centre.
+    ///     y: Likewise.
+    ///     half_width: Half its width.
+    ///     half_height: Half its height.
+    ///     mask: What it finds.
+    ///     ignore: An owner to leave out.
+    ///     layer: The `(category, mask, group)` it is on, which each shape
+    ///         must collide with. In place of `mask`.
+    ///     moving: The step that brought it here, which a one-way shape
+    ///         stops only into its solid face.
+    #[pyo3(signature = (x, y, half_width, half_height, mask = FULL_MASK, ignore = None, layer = None, moving = None))]
+    #[allow(clippy::too_many_arguments)]
     fn overlap_box(
         &mut self,
         x: f64,
@@ -942,9 +1170,14 @@ impl NativePhysicsWorld {
         half_height: f64,
         mask: u32,
         ignore: Option<u64>,
+        layer: Option<Layer>,
+        moving: Option<(f64, f64)>,
     ) -> Vec<u64> {
+        self.fresh();
         let shape = Cuboid::new(Vector::new(half_width, half_height));
-        self.overlapping(&shape, Pose::from_translation(Vector::new(x, y)), mask, ignore)
+        let step = moving.map(|(x, y)| Vector::new(x, y));
+        let layer = layer.unwrap_or(anyone(mask));
+        Self::distinct(self.blockers(&shape, Vector::new(x, y), step, layer, ignore))
     }
 
     /// Owners of sensors overlapping an axis-aligned box that belongs to
@@ -987,7 +1220,7 @@ impl NativePhysicsWorld {
         let point = Vector::new(x, y);
         let mut found: Vec<(f64, u64)> = self
             .world
-            .intersect_point(point, Self::filter(mask, ignore))
+            .intersect_point(point, Self::filter(anyone(mask)))
             .filter_map(|(_, collider)| {
                 let owner = self.owner(collider, ignore)?;
                 // How far inside: the distance to the boundary, deepest first.
@@ -1019,7 +1252,7 @@ impl NativePhysicsWorld {
         let bounds = Aabb::new(Vector::new(left, top), Vector::new(right, bottom));
         let found: Vec<u64> = self
             .world
-            .intersect_aabb_conservative(bounds, Self::filter(mask, ignore))
+            .intersect_aabb_conservative(bounds, Self::filter(anyone(mask)))
             .filter(|(_, collider)| collider.compute_aabb().intersects(&bounds))
             .filter_map(|(_, collider)| self.owner(collider, ignore))
             .collect();
@@ -1031,9 +1264,10 @@ impl NativePhysicsWorld {
     /// Args:
     ///     kind: 0 pin (a rod at the anchors' current distance), 1 distance
     ///         (a stiff spring at `min` when `min == max`, else limits),
-    ///         2 spring (rest length `min`), 3 slider (distance limits),
-    ///         4 gear (relative rotation held), 5 motor (relative spin held
-    ///         at zero).
+    ///         2 spring (rest length `min`), 3 slider (along `axis`, from
+    ///         `min` to `max`, not turning), 4 gear (the second turns
+    ///         `ratio` times as far as the first), 5 motor (the second
+    ///         spins at `motor_speed` relative to the first).
     ///     body_a: First body.
     ///     body_b: Second body.
     ///     anchor_ax: Anchor on the first body, in its own frame.
@@ -1046,9 +1280,13 @@ impl NativePhysicsWorld {
     ///     damping: A spring's damping.
     ///     max_force: A motor's force limit; 0 is unlimited.
     ///     collide: Whether the two bodies still collide with each other.
+    ///     axis: A slider's direction, in the first body's frame.
+    ///     ratio: A gear's ratio; negative turns them opposite ways.
+    ///     motor_speed: A motor's speed, in radians per second.
     ///
     /// Returns:
     ///     The joint's handle.
+    #[pyo3(signature = (kind, body_a, body_b, anchor_ax, anchor_ay, anchor_bx, anchor_by, min, max, stiffness, damping, max_force, collide, axis = (1.0, 0.0), ratio = 1.0, motor_speed = 0.0))]
     #[allow(clippy::too_many_arguments)]
     fn create_joint(
         &mut self,
@@ -1065,13 +1303,27 @@ impl NativePhysicsWorld {
         damping: f64,
         max_force: f64,
         collide: bool,
+        axis: (f64, f64),
+        ratio: f64,
+        motor_speed: f64,
     ) -> PyResult<u64> {
+        finite("an anchor", &[anchor_ax, anchor_ay, anchor_bx, anchor_by])?;
+        finite("a joint's settings", &[min, max, ratio, motor_speed, axis.0, axis.1])?;
+        not_negative("stiffness", stiffness)?;
+        not_negative("damping", damping)?;
+        not_negative("max_force", max_force)?;
+        let along = Vector::new(axis.0, axis.1);
+        if kind == 3 && along.length_squared() == 0.0 {
+            return Err(PyValueError::new_err("a slider's axis needs a direction"));
+        }
         let first = Self::body_handle(body_a);
         let second = Self::body_handle(body_b);
         let anchor_a = Vector::new(anchor_ax, anchor_ay);
         let anchor_b = Vector::new(anchor_bx, anchor_by);
-        let world_a = self.body(body_a)?.position().transform_point(anchor_a);
-        let world_b = self.body(body_b)?.position().transform_point(anchor_b);
+        let (pose_a, pose_b) = (*self.body(body_a)?.position(), *self.body(body_b)?.position());
+        let world_a = pose_a.transform_point(anchor_a);
+        let world_b = pose_b.transform_point(anchor_b);
+        let angles = (pose_a.rotation.angle(), pose_b.rotation.angle());
         let builder = GenericJointBuilder::new(JointAxesMask::empty())
             .local_anchor1(anchor_a)
             .local_anchor2(anchor_b)
@@ -1093,11 +1345,23 @@ impl NativePhysicsWorld {
                 distance(builder, length, length)
             }
             1 if min == max => spring(builder, min, 10_000.0, 100.0),
-            1 | 3 => distance(builder, min, max),
+            1 => distance(builder, min, max),
             2 => spring(builder, min, stiffness, damping),
-            4 => builder.locked_axes(JointAxesMask::ANG_X),
+            3 => {
+                // The same direction in both frames as they now are, so the
+                // bodies keep the angle they have to each other.
+                let along = along.normalize();
+                let across_frames = Rotation::new(angles.0 - angles.1);
+                builder
+                    .locked_axes(JointAxesMask::LOCKED_PRISMATIC_AXES)
+                    .local_axis1(along)
+                    .local_axis2(across_frames * along)
+                    .limits(JointAxis::LinX, [min, max])
+            }
+            // Free on every axis: `turn_gears` does the work.
+            4 => builder,
             5 => {
-                let motor = builder.motor_velocity(JointAxis::AngX, 0.0, 1.0e6);
+                let motor = builder.motor_velocity(JointAxis::AngX, motor_speed, 1.0e6);
                 if max_force > 0.0 {
                     motor.motor_max_force(JointAxis::AngX, max_force)
                 } else {
@@ -1107,6 +1371,9 @@ impl NativePhysicsWorld {
             other => return Err(PyValueError::new_err(format!("no joint kind {other}"))),
         };
         let handle = self.world.insert_impulse_joint(first, second, joint.build());
+        if kind == 4 {
+            self.gears.push(Gear { joint: handle, first, second, ratio, angles, ahead: 0.0 });
+        }
         self.stale = true;
         let (id, generation) = handle.into_raw_parts();
         Ok(pack(id, generation))
@@ -1124,6 +1391,7 @@ impl NativePhysicsWorld {
     fn set_reporting(&mut self, reporting: bool) {
         self.reporting = reporting;
         if !reporting {
+            self.suppressed.clear();
             self.touching.clear();
             self.events.clear();
         }
@@ -1157,7 +1425,7 @@ impl NativePhysicsWorld {
     /// mover's skin. Returns `(x, y, remainder_x, remainder_y, blocker_x,
     /// blocker_y)`, blockers as owner slots, or None for a move too far or
     /// not finite, which the caller's own loop should see.
-    #[pyo3(signature = (x, y, half_x, half_y, delta_x, delta_y, remainder_x, remainder_y, ignore = None))]
+    #[pyo3(signature = (x, y, half_x, half_y, delta_x, delta_y, remainder_x, remainder_y, ignore = None, layer = None))]
     #[allow(clippy::too_many_arguments)]
     fn sweep(
         &mut self,
@@ -1170,14 +1438,17 @@ impl NativePhysicsWorld {
         remainder_x: f64,
         remainder_y: f64,
         ignore: Option<u64>,
+        layer: Option<Layer>,
     ) -> Option<Swept> {
-        self.sweep_box(x, y, half_x, half_y, delta_x, delta_y, remainder_x, remainder_y, ignore)
+        let layer = layer.unwrap_or(anyone(FULL_MASK));
+        self.sweep_box(x, y, half_x, half_y, delta_x, delta_y, remainder_x, remainder_y, layer, ignore)
     }
 
     /// `TopDownSystem`'s movement step for many bodies at once.
     ///
     /// Each row is `(centre_x, centre_y, offset_x, offset_y, half_x,
-    /// half_y, velocity_x, velocity_y, remainder_x, remainder_y, owner)`.
+    /// half_y, velocity_x, velocity_y, remainder_x, remainder_y, owner,
+    /// layer)`.
     /// The arithmetic is `step_body`'s, in its order: the probe is the half
     /// extent less `skin` but never under 0.01, the move is `velocity *
     /// delta_time`, and the position returned is the swept centre less the
@@ -1187,7 +1458,7 @@ impl NativePhysicsWorld {
     /// body the caller must step itself.
     fn step_bodies(&mut self, rows: Vec<StepRow>, delta_time: f64, skin: f64) -> Vec<Option<(f64, f64, f64, f64)>> {
         rows.into_iter()
-            .map(|(x, y, offset_x, offset_y, half_x, half_y, velocity_x, velocity_y, rem_x, rem_y, owner)| {
+            .map(|(x, y, offset_x, offset_y, half_x, half_y, velocity_x, velocity_y, rem_x, rem_y, owner, layer)| {
                 // Python's `max(h - SKIN, 0.01)`, which differs from
                 // `f64::max` on NaN.
                 let probe_x = half_x - skin;
@@ -1203,6 +1474,7 @@ impl NativePhysicsWorld {
                     velocity_y * delta_time,
                     rem_x,
                     rem_y,
+                    layer,
                     owner,
                 )
                 .map(|(new_x, new_y, new_rem_x, new_rem_y, _, _)| {
