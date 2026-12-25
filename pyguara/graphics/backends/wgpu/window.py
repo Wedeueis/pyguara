@@ -34,6 +34,7 @@ from pyguara.events.input import (
 from pyguara.events.lifecycle import QuitEvent
 from pyguara.events.window import WindowFocusEvent, WindowResizeEvent
 from pyguara.graphics.backends.wgpu.frame import GpuFrame
+from pyguara.input import keys
 from pyguara.log import get_logger
 
 if TYPE_CHECKING:
@@ -41,8 +42,7 @@ if TYPE_CHECKING:
 
 logger = get_logger(__name__)
 
-# SDL's `KMOD_SHIFT`, `KMOD_CTRL`, `KMOD_ALT`: the engine's modifier values.
-_MODIFIER_MASKS = (0x0003, 0x00C0, 0x0300)
+_MODIFIER_MASKS = (keys.MOD_SHIFT, keys.MOD_CTRL, keys.MOD_ALT, keys.MOD_GUI)
 
 
 def wants_offscreen() -> bool:
@@ -259,6 +259,11 @@ class WgpuWindow:
         """The size in pixels of the window's monitor, or None if unknown."""
         return None if self._window is None else self._window.monitor_size
 
+    @property
+    def scale_factor(self) -> float | None:
+        """Physical pixels to each the desktop lays out by, or None offscreen."""
+        return None if self._window is None else self._window.scale_factor
+
     def set_fullscreen(self, fullscreen: bool) -> None:
         """Cover the monitor, borderless, or go back to a window."""
         if self._window is not None:
@@ -332,7 +337,12 @@ class WgpuWindow:
         self.frame.gpu.clear(fill.r, fill.g, fill.b, 255)
 
     def present(self) -> None:
-        """Render the frame and show it, if there is a window to show it on."""
+        """Render the frame and show it, if there is a window to show it on.
+
+        Raises:
+            RuntimeError: If the GPU reported an error in drawing it, or was
+                lost: unplugged, or reset by its driver.
+        """
         if self.frame is None:
             return
         gpu: Any = self.frame.gpu
@@ -365,16 +375,20 @@ class WgpuWindow:
         GPU to finish its last frame, with or without a surface, so the
         process does not exit under a driver thread that is still rendering.
         """
-        if self.frame is not None:
-            self.frame.gpu.detach_window()
-        self.frame = None
-        if self._window is not None:
-            self._window.close()
-            self._window = None
-        if self._previous_sigterm is not None:
-            signal.signal(signal.SIGTERM, self._previous_sigterm)
-            self._previous_sigterm = None
+        frame, self.frame = self.frame, None
+        window, self._window = self._window, None
         self._is_open = False
+        try:
+            if frame is not None:
+                frame.gpu.detach_window()
+        finally:
+            try:
+                if window is not None:
+                    window.close()
+            finally:
+                if self._previous_sigterm is not None:
+                    signal.signal(signal.SIGTERM, self._previous_sigterm)
+                    self._previous_sigterm = None
 
     # -- IWindowChrome: what Studio's title bar drives ----------------------
 

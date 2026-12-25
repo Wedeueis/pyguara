@@ -54,6 +54,14 @@ L_CTRL = 1073742048
 R_CTRL = 1073742052
 L_ALT = 1073742050
 R_ALT = 1073742054
+L_GUI = 1073742051  # Command on macOS, the Windows key elsewhere
+R_GUI = 1073742055
+
+# What an event's `modifiers` holds: a flag for either key of each pair.
+MOD_SHIFT = 0x0003
+MOD_CTRL = 0x00C0
+MOD_ALT = 0x0300
+MOD_GUI = 0x0C00
 
 # --- Top Row Numbers (0-9) ---
 NUM_0 = 48

@@ -21,6 +21,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from pyguara.common.types import Color
+from pyguara.graphics.owned_cache import OwnedCache
 
 if TYPE_CHECKING:
     from pyguara.graphics.backends.wgpu.frame import GpuFrame
@@ -534,6 +535,7 @@ class WgpuFramebuffer:
         """
         if dtype not in ("f1", "f2"):
             raise ValueError(f"wgpu buffers are 'f1' or 'f2', not {dtype!r}")
+        self._frame = frame
         self._gpu = frame.gpu
         self._name = name
         self._width = width
@@ -585,10 +587,8 @@ class WgpuFramebuffer:
 
     def clear_rgba(self, rgba: tuple[float, ...]) -> None:
         """Clear to a colour in floats, which may exceed 1.0 in an HDR buffer."""
-        previous = self._gpu.current_target
-        self._gpu.set_target(self._id())
-        self._gpu.clear_target(*rgba)
-        self._gpu.set_target(previous)
+        red, green, blue, alpha = rgba
+        self._gpu.clear_target(red, green, blue, alpha, target=self._id())
 
     def resize(self, width: int, height: int) -> None:
         """Give it a new size. Its contents are lost."""
@@ -617,6 +617,13 @@ class WgpuFramebuffer:
             self._gpu.destroy_target(self.target)
             self.target = None
 
+    def __del__(self) -> None:
+        """Free a target nobody released, after the frame it may be part of."""
+        # Unset when making it raised.
+        target = getattr(self, "target", None)
+        if target is not None:
+            self._frame.free_later(self._gpu.destroy_target, target)
+
 
 class WgpuDevice(GraphicsDevice):
     """`GraphicsDevice` over the native wgpu frame, running the WGSL sources."""
@@ -629,7 +636,13 @@ class WgpuDevice(GraphicsDevice):
         """
         self._frame = frame
         self._gpu = frame.gpu
-        self._effects: dict[int, tuple[FullscreenShader | InstancedShader, int]] = {}
+        self._effects = self._no_effects()
+
+    def _no_effects(self) -> OwnedCache[int]:
+        frame = self._frame
+        return OwnedCache(
+            lambda effect: frame.free_later(frame.gpu.destroy_effect, effect)
+        )
 
     @property
     def frame(self) -> GpuFrame:
@@ -638,6 +651,8 @@ class WgpuDevice(GraphicsDevice):
 
     def resize_screen(self, width: int, height: int) -> None:
         """Give the main target -- the window -- the window's size."""
+        if width <= 0 or height <= 0:
+            return  # Minimised: it is drawn at its last size until restored.
         if (width, height) != (self._gpu.width, self._gpu.height):
             self._gpu.resize(width, height)
 
@@ -657,22 +672,23 @@ class WgpuDevice(GraphicsDevice):
         return buffer  # type: ignore[no-any-return]
 
     def _effect(self, shader: FullscreenShader | InstancedShader) -> int:
-        found = self._effects.get(id(shader))
-        if found is None:
+        def compile_it() -> int:
             if isinstance(shader, InstancedShader):
-                effect = self._gpu.create_effect(
+                return self._gpu.create_effect(
                     shader.wgsl_source(),
                     len(shader.images),
                     shader.uniform_bytes,
                     list(shader.floats),
                 )
-            else:
-                effect = self._gpu.create_effect(
-                    shader.wgsl_source(), len(shader.inputs), shader.uniform_bytes
-                )
-            found = (shader, effect)
-            self._effects[id(shader)] = found
-        return found[1]
+            return self._gpu.create_effect(
+                shader.wgsl_source(), len(shader.inputs), shader.uniform_bytes
+            )
+
+        return self._effects.get(shader, compile_it)
+
+    def release(self) -> None:
+        """Free the compiled effects. One used again is compiled again."""
+        self._effects.clear()
 
     def draw_instanced(
         self,

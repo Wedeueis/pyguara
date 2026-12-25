@@ -126,6 +126,12 @@ class Window:
         display = self._display("monitor_size")
         return None if display is None else display.monitor_size
 
+    @property
+    def scale_factor(self) -> float | None:
+        """Physical pixels to each the desktop lays out by, or None if unknown."""
+        display = self._display("scale_factor")
+        return None if display is None else display.scale_factor
+
     def set_fullscreen(self, fullscreen: bool) -> None:
         """Cover the monitor, borderless, or go back to a window.
 

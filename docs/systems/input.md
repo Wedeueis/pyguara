@@ -175,6 +175,10 @@ manager that emitted them).
 | `GamepadButtonEvent` | `controller_id`, `button`, `is_pressed` |
 | `GamepadAxisEvent` | `controller_id`, `axis`, `value`, `previous_value` |
 
+`modifiers` holds `keys.MOD_SHIFT`, `MOD_CTRL`, `MOD_ALT` and `MOD_GUI`, each
+standing for either key of its pair. `MOD_GUI` is Command on macOS and the
+Windows key elsewhere.
+
 ```python
 def on_action(self, event: OnActionEvent) -> None:
     if event.action_name == "jump" and event.value > 0.5:

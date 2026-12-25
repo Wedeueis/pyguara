@@ -163,7 +163,8 @@ class RenderGraph:
     ) -> None:
         """Handle viewport resize.
 
-        Resizes all framebuffers and notifies passes.
+        Resizes all framebuffers and notifies passes. A size of zero, which
+        a minimised window reports, is ignored.
 
         Three sizes, which are the same thing until the game is
         letterboxed and then are not:
@@ -180,6 +181,8 @@ class RenderGraph:
                 directly to the screen needs -- the editor's chrome fills
                 the window, not the letterbox. Defaults to the render size.
         """
+        if min(width, height, *(window or ())) <= 0:
+            return
         self._fbo_manager.resize_all(width, height)
         self._window_size = window if window is not None else (width, height)
         self._screen_rect = screen if screen is not None else (0, 0, width, height)
