@@ -12,6 +12,7 @@ from typing import Any
 from pyguara import assets
 from pyguara.log import get_logger
 from pyguara.persistence.migration import MigrationError, MigrationManager
+from pyguara.prefabs.inheritance import frozen
 from pyguara.prefabs.types import PrefabChild, PrefabData
 from pyguara.resources.types import Resource
 
@@ -94,7 +95,7 @@ class PrefabLoader:
 
         Raises:
             FileNotFoundError: If file doesn't exist.
-            ValueError: If file format is invalid.
+            ValueError: If the file is not a prefab. The message names it.
         """
         file_path = Path(path)
 
@@ -121,37 +122,36 @@ class PrefabLoader:
         else:
             raise ValueError(f"Unsupported prefab format: {suffix}")
 
-        # Parse into PrefabData
-        prefab_data = self._parse_prefab_data(raw_data, path)
-        return Prefab(prefab_data, path)
+        return Prefab(self._parse_prefab_data(raw_data, path), path)
 
-    def _load_json(self, path: Path) -> dict[str, Any]:
-        """Load JSON file."""
-        result: dict[str, Any] = json.loads(assets.read_text(path))
-        return result
+    def _load_json(self, path: Path) -> Any:
+        """Load JSON file.
 
-    def _load_yaml(self, path: Path) -> dict[str, Any]:
-        """Load YAML file."""
-        result: dict[str, Any] = yaml.safe_load(assets.read_text(path))
-        return result
+        Raises:
+            ValueError: If it is not JSON.
+        """
+        try:
+            return json.loads(assets.read_text(path))
+        except ValueError as error:  # not JSON, or not UTF-8
+            raise ValueError(f"Prefab '{path}' is not valid JSON: {error}") from error
 
-    def _load_auto(self, path: Path) -> dict[str, Any]:
-        """Auto-detect format and load."""
-        content = assets.read_text(path).strip()
+    def _load_yaml(self, path: Path) -> Any:
+        """Load YAML file.
 
-        # Try JSON first (starts with { or [)
-        if content.startswith(("{", "[")):
-            result: dict[str, Any] = json.loads(content)
-            return result
+        Raises:
+            ValueError: If it is not YAML.
+        """
+        try:
+            return yaml.safe_load(assets.read_text(path))
+        except (ValueError, yaml.YAMLError) as error:
+            raise ValueError(f"Prefab '{path}' is not valid YAML: {error}") from error
 
-        # Try YAML
-        if HAS_YAML:
-            result = yaml.safe_load(content)
-            return result
-
-        # Fallback to JSON
-        result = json.loads(content)
-        return result
+    def _load_auto(self, path: Path) -> Any:
+        """Load a file whose extension does not say its format."""
+        looks_like_json = assets.read_text(path).lstrip().startswith(("{", "["))
+        if looks_like_json or not HAS_YAML:
+            return self._load_json(path)
+        return self._load_yaml(path)
 
     def _parse_prefab_data(self, raw: Any, source_path: str) -> PrefabData:
         """Parse raw dictionary into PrefabData.
@@ -164,8 +164,8 @@ class PrefabLoader:
             Parsed PrefabData.
 
         Raises:
-            ValueError: If the top-level document is not a mapping, or a
-                required field is missing.
+            ValueError: If the document, its components or a child is not
+                of the shape it should be.
         """
         if not isinstance(raw, dict):
             raise ValueError(
@@ -182,13 +182,21 @@ class PrefabLoader:
 
         # Optional fields with defaults
         version = raw.get("version", 1)
-        components = raw.get("components", {})
-        extends = raw.get("extends")
-        tags = raw.get("tags", [])
+        components = _given(raw, "components", {})
+        if not isinstance(components, dict) or not all(
+            isinstance(data, dict) for data in components.values()
+        ):
+            raise ValueError(
+                f"Prefab '{source_path}': \"components\" must map each "
+                f"component's name to its fields"
+            )
+        extends = raw.get("extends") or None
+        tags = _given(raw, "tags", [])
+        if not isinstance(tags, list):
+            raise ValueError(f"Prefab '{source_path}': \"tags\" must be a list")
 
         # Parse children
-        children_raw = raw.get("children", [])
-        children = self._parse_children(children_raw)
+        children = self._parse_children(_given(raw, "children", []), source_path)
 
         return PrefabData(
             name=name,
@@ -227,39 +235,57 @@ class PrefabLoader:
         migrated["version"] = self.migrations.current_version
         return migrated
 
-    def _parse_children(self, children_raw: list[dict[str, Any]]) -> list[PrefabChild]:
+    def _parse_children(self, children_raw: Any, source_path: str) -> list[PrefabChild]:
         """Parse child prefab references.
 
         Args:
             children_raw: List of raw child data.
+            source_path: Source file path for error messages.
 
         Returns:
             List of PrefabChild objects.
+
+        Raises:
+            ValueError: If it is not a list of objects, each with a "prefab".
         """
+        if not isinstance(children_raw, list):
+            raise ValueError(f"Prefab '{source_path}': \"children\" must be a list")
         children = []
 
         for child_data in children_raw:
-            prefab_path = child_data.get("prefab")
+            prefab_path = (
+                child_data.get("prefab") if isinstance(child_data, dict) else None
+            )
             if not prefab_path:
-                logger.warning("Child prefab missing 'prefab' field, skipping")
-                continue
+                raise ValueError(
+                    f"Prefab '{source_path}': a child must name its \"prefab\", "
+                    f"got {child_data!r}"
+                )
 
             child = PrefabChild(
                 prefab=prefab_path,
                 offset=child_data.get("offset"),
                 name=child_data.get("name"),
-                overrides=child_data.get("overrides", {}),
+                overrides=_given(child_data, "overrides", {}),
             )
             children.append(child)
 
         return children
 
 
-class PrefabCache:
-    """Cache for loaded prefabs with inheritance resolution.
+def _given(data: dict[str, Any], key: str, default: Any) -> Any:
+    """Return what a file has under `key`; an empty YAML entry is the default."""
+    value = data.get(key)
+    return default if value is None else value
 
-    Provides a unified interface for loading and caching prefabs,
-    with support for inheritance resolution.
+
+class PrefabCache:
+    """Loaded prefabs by path, each read once and shared.
+
+    What it returns is shared by everything that asks, so its data refuses to
+    change; take a `copy.deepcopy()` to work on. `load` is what a
+    `PrefabFactory` or a `VariantLibrary` takes as its resolver, and what
+    they work out from it is kept until the file is invalidated.
     """
 
     def __init__(self, loader: PrefabLoader | None = None) -> None:
@@ -278,19 +304,21 @@ class PrefabCache:
             path: Path to the prefab file.
 
         Returns:
-            PrefabData, or None if loading failed.
-        """
-        # Check cache
-        if path in self._cache:
-            return self._cache[path]
+            PrefabData, or None if there is no such file.
 
+        Raises:
+            ValueError: If the file is not a prefab. The message names it.
+        """
+        cached = self._cache.get(path)
+        if cached is not None:
+            return cached
         try:
-            prefab_resource = self._loader.load(path)
-            self._cache[path] = prefab_resource.data
-            return prefab_resource.data
-        except Exception as e:
-            logger.error(f"Failed to load prefab '{path}': {e}")
+            data = self._loader.load(path).data
+        except FileNotFoundError as error:
+            logger.error("%s", error)
             return None
+        self._cache[path] = data = frozen(data)
+        return data
 
     def get(self, path: str) -> PrefabData | None:
         """Get a cached prefab without loading.

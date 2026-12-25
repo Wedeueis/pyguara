@@ -7,6 +7,7 @@ textures, audio clips, atlases, and other assets.
 from pyguara.resources.blob import BlobResource, TextResource
 from pyguara.resources.data import DataResource
 from pyguara.resources.exceptions import (
+    AmbiguousResourceError,
     InvalidMetadataError,
     ResourceError,
     ResourceLoadError,
@@ -27,6 +28,7 @@ from pyguara.resources.meta import (
 from pyguara.resources.types import AudioClip, Resource, Texture
 
 __all__ = [
+    "AmbiguousResourceError",
     "AssetMeta",
     "AudioClip",
     "AudioMeta",

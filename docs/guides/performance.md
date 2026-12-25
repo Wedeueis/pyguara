@@ -1212,6 +1212,11 @@ component it built, and that was 65% of a spawn. It now keeps each
 dataclass's hints and field names after the first time. A class's hints do
 not change once it is defined.
 
+Working out what a prefab extends once, instead of at every spawn, took it
+from 48 us to 39 us per spawn (194 ms to 157 ms for the 4,000), 2026-12-24.
+The result is shared, so a component now copies any container it is given,
+and only that.
+
 ### The cost of validating prefab data
 
 Making bad prefab data raise added checks to every spawn: the `Transform`

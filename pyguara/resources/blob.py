@@ -70,6 +70,7 @@ class TextResource(Resource):
         super().__init__(path)
         self.text = text
         self.encoding = encoding
+        self._size: int | None = None
 
     @property
     def native_handle(self) -> Any:
@@ -86,4 +87,6 @@ class TextResource(Resource):
         Returns:
             Bytes.
         """
-        return len(self.text.encode(self.encoding, errors="replace"))
+        if self._size is None:
+            self._size = len(self.text.encode(self.encoding, errors="replace"))
+        return self._size

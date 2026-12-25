@@ -18,17 +18,23 @@ from __future__ import annotations
 import copy
 import json
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from pyguara import assets
+from pyguara.prefabs.inheritance import (
+    PrefabResolver,
+    flatten,
+    frozen,
+    is_frozen,
+    merge,
+    read_only,
+)
 from pyguara.prefabs.types import PrefabData
 
 __all__ = ["PrefabVariant", "VariantLibrary", "load_variants"]
-
-PrefabResolver = Callable[[str], PrefabData | None]
 
 _KEYS = {"base", "overrides", "multiply", "tags"}
 
@@ -71,8 +77,17 @@ class PrefabVariant:
             )
         if not self.base:
             raise ValueError(f"variant {self.name!r} needs a base")
+        object.__setattr__(self, "overrides", read_only(self.overrides))
+        object.__setattr__(self, "multiply", read_only(self.multiply))
         _check_factors(self.name, self.multiply, [])
         _check_disjoint(self.name, self.multiply, self.overrides, [])
+
+
+class _Used(NamedTuple):
+    """What a variant was made from: names, and the files they led to."""
+
+    variants: list[tuple[str, PrefabVariant | None]]
+    files: list[tuple[str, PrefabData | None]]
 
 
 class VariantLibrary:
@@ -111,35 +126,70 @@ class VariantLibrary:
 
         A variant comes back as prefab data with its base's `extends` chain
         already applied, its multipliers and overrides on top, its base's
-        children, and the tags of both. A variant whose base does not
-        resolve comes back as None, as a missing prefab does.
+        children, and the tags of both. What a prefab extends may be a
+        variant too. A variant whose base does not resolve comes back as
+        None, as a missing prefab does.
 
         Raises:
             ValueError: When resolving a variant whose bases form a cycle,
                 or that multiplies a field its base lacks or holds as
                 something other than a number.
         """
-        return lambda name: self._resolve(name, base, [])
+        built: dict[str, tuple[PrefabVariant, _Used, PrefabData]] = {}
+
+        def resolve(name: str) -> PrefabData | None:
+            variant = self._variants.get(name)
+            if variant is None:
+                return base(name)
+            known = built.get(name)
+            if (
+                known is not None
+                and known[0] is variant
+                and all(self._variants.get(n) is v for n, v in known[1].variants)
+                and all(base(path) is data for path, data in known[1].files)
+            ):
+                return known[2]
+            used = _Used([], [])
+            data = self._resolve(name, base, [], used)
+            if data is None:
+                return None
+            data = frozen(data)
+            # Only what cannot change under the copy kept here is kept.
+            if all(file is not None and is_frozen(file) for _, file in used.files):
+                built[name] = (variant, used, data)
+            return data
+
+        return resolve
 
     def _resolve(
-        self, name: str, base: PrefabResolver, chain: list[str]
+        self, name: str, base: PrefabResolver, chain: list[str], used: _Used
     ) -> PrefabData | None:
+        """Work a name out, noting in `used` everything that decided it.
+
+        Raises:
+            ValueError: As the resolver `resolver` returns.
+        """
         variant = self._variants.get(name)
+        used.variants.append((name, variant))
         if variant is None:
-            return base(name)
+            data = base(name)
+            used.files.append((name, data))
+            return data
         if name in chain:
             raise ValueError(f"variant cycle: {' -> '.join([*chain, name])}")
-        parent = self._resolve(variant.base, base, [*chain, name])
+        below = [*chain, name]
+        parent = self._resolve(variant.base, base, below, used)
         if parent is None:
             return None
-        components = _resolve_components(parent, base)
+        parent = flatten(parent, lambda at: self._resolve(at, base, below, used))
+        components = copy.deepcopy(parent.components)
         _multiply(variant.name, components, variant.multiply, [])
-        components = _merge(components, variant.overrides)
+        components = merge(components, variant.overrides)
         return PrefabData(
             name=variant.name,
             version=parent.version,
             components=components,
-            children=copy.deepcopy(parent.children),
+            children=parent.children,
             tags=[*parent.tags, *(t for t in variant.tags if t not in parent.tags)],
         )
 
@@ -169,39 +219,6 @@ def load_variants(path: str | Path) -> VariantLibrary:
         return library
     except (json.JSONDecodeError, ValueError) as error:
         raise ValueError(f"{path}: {error}") from error
-
-
-def _resolve_components(
-    prefab: PrefabData, resolver: PrefabResolver
-) -> dict[str, dict[str, Any]]:
-    """Return a copy of a prefab's component data with `extends` applied.
-
-    Raises:
-        ValueError: If the `extends` chain has a cycle or names a prefab
-            that does not resolve.
-    """
-    chain: list[str] = []
-    layers = [prefab.components]
-    current = prefab
-    while current.extends:
-        if current.extends in chain:
-            raise ValueError(
-                f"Prefab inheritance cycle detected: "
-                f"{' -> '.join([*chain, current.extends])}"
-            )
-        chain.append(current.extends)
-        parent = resolver(current.extends)
-        if parent is None:
-            raise ValueError(
-                f"prefab {current.name!r} extends {current.extends!r}, "
-                f"which did not load"
-            )
-        layers.append(parent.components)
-        current = parent
-    merged: dict[str, Any] = {}
-    for layer in reversed(layers):
-        merged = _merge(merged, layer)
-    return merged
 
 
 def _variant_from_data(name: str, entry: Any) -> PrefabVariant:
@@ -286,13 +303,3 @@ def _multiply(
             data[key] = round(value * factor)
         else:
             data[key] = value * factor
-
-
-def _merge(base: Mapping[str, Any], override: Mapping[str, Any]) -> dict[str, Any]:
-    result = copy.deepcopy(dict(base))
-    for key, value in override.items():
-        if isinstance(result.get(key), dict) and isinstance(value, Mapping):
-            result[key] = _merge(result[key], value)
-        else:
-            result[key] = copy.deepcopy(value)
-    return result
