@@ -93,6 +93,9 @@ _MODIFIER_KEYS: dict[int, Any] = {
     keys.R_CTRL: imgui.Key.mod_ctrl,
     keys.L_ALT: imgui.Key.mod_alt,
     keys.R_ALT: imgui.Key.mod_alt,
+    # ImGui itself reads Command as Ctrl on macOS.
+    keys.L_GUI: imgui.Key.mod_super,
+    keys.R_GUI: imgui.Key.mod_super,
 }
 
 

@@ -14,18 +14,23 @@ Three subcommands:
 
 from __future__ import annotations
 
+import importlib
 import os
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
-from typing import IO
+from typing import IO, TYPE_CHECKING
 
 import click
 
 from pyguara.studio.agent.journal import Actor, Journal
-from pyguara.studio.session import ApprovalMode, StudioSession
+from pyguara.studio.session import ApprovalMode
+
+if TYPE_CHECKING:
+    from pyguara.di.container import DIContainer
+    from pyguara.studio.agent.harness import StudioHarness
 
 APPROVAL_CHOICES = tuple(mode.value for mode in ApprovalMode)
 """The `--mode` values, taken from the enum so they cannot drift."""
@@ -170,78 +175,97 @@ def instructions_command(
         click.echo(f"wrote {path.relative_to(project)}")
 
 
-def _open_session(
-    project: Path, scene: str | None, mode: str, journal_path: Path | None
-) -> StudioSession:
-    """Boot a headless engine and open a session over a world.
+def _open_harness(
+    project: Path,
+    scene: str | None,
+    mode: str,
+    journal_path: Path | None,
+    register: tuple[str, ...],
+) -> StudioHarness:
+    """Boot the engine with no window, and open a session on a scene of it.
 
-    Headless rather than windowed because both servers are driven by
-    another process: there is nobody to look at a window, and opening one
-    would fail on a machine with no display. The headless bootstrap still
-    wires the resource manager, which is what lets a loaded scene resolve
-    its textures -- without it every sprite would be skipped and the
-    session would describe a scene that renders nothing.
+    The process moves into the project first, as the game does when it runs:
+    its configuration, saves and asset paths are relative to that folder.
 
     Args:
-        project: The project directory, for the project map.
-        scene: A scene to load, by the key `SceneSerializer` saved it
-            under. None opens an empty world.
+        project: The project directory.
+        scene: A saved scene to open, by its persistence key. None opens an
+            empty one.
         mode: The approval mode name.
         journal_path: Where to append the journal, or None for memory only.
+        register: Modules to import, for the components they register.
 
     Returns:
-        The session.
+        The harness. Its `close()` shuts the engine down.
 
     Raises:
-        SystemExit: If the named scene could not be loaded. Starting with
-            an empty world after being asked for a specific scene would
-            look like an empty project.
+        SystemExit: If a module or the named scene could not be loaded.
+            Starting with an empty world after being asked for a specific
+            scene would look like an empty project.
     """
-    from pyguara.application.bootstrap import create_headless_application
-    from pyguara.ecs.manager import EntityManager
-    from pyguara.prefabs.registry import ComponentRegistry
-    from pyguara.scene.serializer import SceneSerializer
+    from pyguara.audio.audio_system import IAudioSystem
+    from pyguara.cli.build import _find_assets_folder
+    from pyguara.resources.manager import ResourceManager
+    from pyguara.studio.agent.harness import DEFAULT_OUT_DIR, open_headless
+    from pyguara.studio.agent.saved_scene import SavedScene
 
-    application = create_headless_application()
-    container = application.container
+    if journal_path is not None:
+        journal_path = journal_path.resolve()
+    project = project.resolve()
+    os.chdir(project)
+    if register:
+        sys.path.insert(0, str(project))
+    for module in register:
+        try:
+            importlib.import_module(module)
+        except ImportError as exc:
+            raise SystemExit(f"--register {module}: {exc}") from exc
 
-    world = EntityManager()
-    scene_name = scene
+    harness = open_headless(
+        lambda dispatcher: SavedScene(scene or "untitled", dispatcher),
+        project_root=project,
+        out_dir=project / DEFAULT_OUT_DIR,
+        container_factory=_container,
+        journal=Journal(journal_path),
+        approval_mode=ApprovalMode(mode),
+    )
+    container = harness.application.container
+    # A server has nobody listening to it.
+    container.get(IAudioSystem).set_master_volume(0.0)
+    assets = _find_assets_folder(project)
+    if assets is not None:
+        # Relative, as the paths in the project's own scene files are.
+        container.get(ResourceManager).index_directory(assets.name)
 
     if scene is not None:
-        from pyguara.events.dispatcher import EventDispatcher
-        from pyguara.scene.base import Scene
-
-        class _LoadedScene(Scene):
-            """A bare scene to load into.
-
-            `SceneSerializer.load_scene` touches only the entity manager,
-            so it needs none of what `resolve_dependencies()` provides.
-            """
-
-            def on_enter(self) -> None: ...
-
-            def on_exit(self) -> None: ...
-
-            def update(self, dt: float) -> None: ...
-
-        holder = _LoadedScene(scene, container.get(EventDispatcher))
-        serializer = container.get(SceneSerializer)
-        if not serializer.load_scene(holder, scene):
+        scene_io = harness.session.scene_io
+        if not scene_io.exists(scene) or not scene_io.load(scene):
+            harness.close()
             raise SystemExit(
                 f"Could not load the scene '{scene}'. It is a persistence "
                 f"key, not a file path -- the name it was saved under."
             )
-        world = holder.entity_manager
+    return harness
 
-    return StudioSession(
-        world,
-        scene_name=scene_name,
-        project_root=project.resolve(),
-        component_registry=container.get(ComponentRegistry),
-        journal=Journal(journal_path),
-        approval_mode=ApprovalMode(mode),
+
+def _container() -> DIContainer:
+    """Build the engine's container, without graphics where there is no GPU."""
+    from pyguara.application.bootstrap import (
+        NoGraphicsAdapterError,
+        create_container,
+        create_headless_container,
     )
+
+    try:
+        return create_container()
+    except NoGraphicsAdapterError as exc:
+        click.echo(
+            f"{exc}\nGoing on without graphics: 'capture_frame' has nothing to "
+            f"capture, and a component that holds a texture is left out of a "
+            f"scene that is opened.",
+            err=True,
+        )
+        return create_headless_container()
 
 
 def _session_options(function: click.decorators.FC) -> click.decorators.FC:
@@ -257,7 +281,7 @@ def _session_options(function: click.decorators.FC) -> click.decorators.FC:
         "--project",
         type=click.Path(exists=True, file_okay=False, path_type=Path),
         default=".",
-        help="The project directory, for `project_overview`.",
+        help="The project directory. The server runs in it, as the game does.",
     )(function)
     function = click.option(
         "--scene",
@@ -265,12 +289,22 @@ def _session_options(function: click.decorators.FC) -> click.decorators.FC:
         help="A saved scene to open, by its persistence key.",
     )(function)
     function = click.option(
+        "--register",
+        multiple=True,
+        metavar="MODULE",
+        help=(
+            "Import a module of the project that registers the game's own "
+            "components, e.g. game.components. May be repeated. Without it "
+            "they are unknown here, and left out of a scene that is opened."
+        ),
+    )(function)
+    function = click.option(
         "--mode",
         type=click.Choice(APPROVAL_CHOICES),
         default=ApprovalMode.AUTO.value,
         help=(
-            "auto applies edits; ask queues them for a person; plan "
-            "describes them and changes nothing."
+            "auto applies edits; ask queues them, with nobody here to "
+            "approve them; plan describes them and changes nothing."
         ),
     )(function)
     return click.option(
@@ -285,7 +319,11 @@ def _session_options(function: click.decorators.FC) -> click.decorators.FC:
 @studio.command("ops")
 @_session_options
 def ops_command(
-    project: Path, scene: str | None, mode: str, journal_path: Path | None
+    project: Path,
+    scene: str | None,
+    mode: str,
+    journal_path: Path | None,
+    register: tuple[str, ...],
 ) -> None:
     """Serve the operation surface as JSON lines on stdin and stdout.
 
@@ -302,24 +340,34 @@ def ops_command(
         scene: A saved scene to open, by its persistence key.
         mode: The approval mode.
         journal_path: Where to append the journal.
+        register: Modules to import, for the components they register.
     """
     with _protocol_stdout() as stream:
         from pyguara.studio.ops.stdio import serve
 
-        session = _open_session(project, scene, mode, journal_path)
+        harness = _open_harness(project, scene, mode, journal_path, register)
+        session = harness.session
         click.echo(
             f"pyguara studio ops ready ({len(session.snapshot())} entities, "
             f"mode={mode}). One JSON object per line; "
             f'{{"op": "list_operations"}} to begin.',
             err=True,
         )
-        raise SystemExit(serve(session, stdout=stream))
+        try:
+            status = serve(session, stdout=stream)
+        finally:
+            harness.close()
+        raise SystemExit(status)
 
 
 @studio.command("mcp")
 @_session_options
 def mcp_command(
-    project: Path, scene: str | None, mode: str, journal_path: Path | None
+    project: Path,
+    scene: str | None,
+    mode: str,
+    journal_path: Path | None,
+    register: tuple[str, ...],
 ) -> None:
     """Serve the operation surface over the Model Context Protocol.
 
@@ -332,6 +380,7 @@ def mcp_command(
         scene: A saved scene to open, by its persistence key.
         mode: The approval mode.
         journal_path: Where to append the journal.
+        register: Modules to import, for the components they register.
 
     Raises:
         SystemExit: If the MCP SDK is not installed.
@@ -349,17 +398,21 @@ def mcp_command(
 
         from pyguara.studio.mcp.server import serve_stdio
 
-        session = _open_session(project, scene, mode, journal_path)
+        harness = _open_harness(project, scene, mode, journal_path, register)
+        session = harness.session
         click.echo(
             f"pyguara studio mcp ready ({len(session.snapshot())} entities, "
             f"mode={mode}).",
             err=True,
         )
-        anyio.run(
-            lambda: serve_stdio(
-                session, actor=Actor.AGENT, stdout=anyio.wrap_file(stream)
+        try:
+            anyio.run(
+                lambda: serve_stdio(
+                    session, actor=Actor.AGENT, stdout=anyio.wrap_file(stream)
+                )
             )
-        )
+        finally:
+            harness.close()
 
 
 def main() -> int:

@@ -44,7 +44,7 @@ class Harness:
         self.world = world
         self.session = session
         self.camera = Camera2D(800, 600)
-        self.gizmo = TransformGizmo(session)
+        self.gizmo = TransformGizmo(lambda: session)
         self.selection = Selection()
         self.panel = ViewportPanel(
             camera_provider=lambda: self.camera,

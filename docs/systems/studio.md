@@ -147,13 +147,19 @@ attaches in edit mode: the scene is loaded and nothing simulates.**
 | | Edit | Play |
 | --- | --- | --- |
 | The game | stopped | running |
-| Edits | everything | refused, naming Stop |
+| Edits, undo, save, open | everything | refused, naming Stop |
 | The scene | is what you see | is a copy, restored on Stop |
 
 Press **Play** and Studio copies the whole world and lets the game run.
 Press **Stop** and that copy goes back, exactly as it was when Play was
 pressed. Pause and Step are about watching a running game, not editing
-one, and live inside Play.
+one, and live inside Play: pressing either from edit mode presses Play
+first, so there is always a copy to go back to.
+
+A game that changes scene while it plays takes the editor with it, still
+in play mode. Stop returns to the scene that was played and restores it.
+If that scene is no longer registered, nothing is restored and a message
+says so.
 
 Three engines, one agreement: Godot runs the game in its own process,
 Unreal in its own world, Unity in the same world and discards the changes
@@ -221,6 +227,11 @@ with no attachment writes straight onto the component -- right for a layer
 with no session behind it. In Studio that was a second way to change the
 world: a field typed into it reached no history, appeared in no journal,
 and applied even in `plan` mode, which is supposed to change nothing.
+
+The fields it shows are the ones `component_schema` describes: a
+`Transform`'s position, rotation and scale, an enum by its members' names,
+and no private state. Dragging one number is one undo entry, however many
+frames it takes.
 
 So `attach_studio` installs an `InspectorPanel` that *has* the attachment,
 and that one sends every accepted field through `set_field` -- the same
@@ -367,9 +378,22 @@ path, land in one history, and read the same way in the journal.
 | **Edit** | Undo, Redo, Duplicate, Delete Entity, Deselect |
 | **Entity** | Create Empty, Add Component, Enable/Disable |
 | **View** | The panels, and Reset Layout |
-| **Run** | Pause/Resume, Step, the time-scale presets |
+| **Run** | Play/Pause/Resume, Step, Stop, the time-scale presets |
 | **Agent** | The approval mode, Approvals, Journal, and the commands that let an agent in |
 | **Help** | The documentation link, and About |
+
+The shortcuts printed beside the entries are read by the menu bar:
+
+| Keys | |
+| --- | --- |
+| `Ctrl+S` | Save. The scene that was opened keeps its name |
+| `Ctrl+Z`, `Ctrl+Y` | Undo, redo |
+| `Ctrl+D`, `Del`, `Esc` | Duplicate, delete, deselect |
+| `F5`, `Shift+F5`, `F10` | Play or pause, stop, step |
+
+On macOS they are `Cmd`. While the game plays, only the last row is the
+editor's; the others reach the game. None fires while a text field has the
+keyboard.
 
 The names follow Godot and Unity where they agree -- Scene is Godot's
 File, Entity is this engine's word for Godot's Node and Unity's
@@ -513,7 +537,36 @@ a single undoable entry.
 
 Each declares a **risk class** — `read`, `edit`, `run` or `write_disk` —
 so a caller can express "read anything, ask before writing" without
-enumerating operations.
+enumerating operations. An operation with verbs declares one for each:
+`scene list` reads, `scene save` writes a file. The description a client
+sees lists them.
+
+A scene that holds a component this process does not know opens without
+it, and `open` returns what was left out. Saving over that file is then
+refused, since it would delete those components; saving under another name
+is not.
+
+### Which files an operation reaches
+
+- `capture_frame` takes a file name, never a path, and writes it into the
+  captures folder.
+- `resources` reads what the game's own setup indexed or loaded, and files
+  inside the project. A link that leads out of the project is refused.
+- `run_frames` runs at most 3600 frames a call, which is a minute of play.
+
+### The servers
+
+`pyguara studio ops` and `pyguara studio mcp` open an empty scene, or the
+save named by `--scene`, in a real application with no window. They work
+from the project folder, so saves, captures and `config.json` are the
+project's whatever folder the command was run in. The project's `assets`
+folder is indexed and the speakers stay silent.
+
+A game's own components are known once the module that registers them is
+imported: `--register my_game.components`, once for each module.
+
+A machine with no usable GPU still gets every operation but
+`capture_frame`, and a line on stderr that says so.
 
 Rarer work sits behind `history` and `approvals`, which take an
 `operation` argument, rather than becoming another dozen entries. A client
@@ -531,6 +584,22 @@ falls as the list grows.
 `plan` is not a prediction: the edit is applied, the diff captured, and
 the edit reverted, so the reported consequence is the real one. Destroying
 an entity names every id the ownership cascade would take with it.
+
+The modes bind an agent or a script, not the person at the editor. Outside
+`auto`:
+
+| | An agent or a script |
+| --- | --- |
+| Reading | allowed |
+| Editing | queued (`ask`) or described (`plan`) |
+| Running frames, writing a file, opening a save | refused: there is no diff to show first |
+| Undo, redo, rewind | refused: the edits may be the person's |
+| Approving | refused, in `auto` as well. Only a person approves |
+| Rejecting | allowed, which is how an agent withdraws an edit |
+
+The journal names who approved an edit and who had asked for it. A server
+started with `--mode ask` has no person in it, so there it collects
+proposals: the queue and the journal are the result.
 
 ```bash
 pyguara studio ops --mode ask --journal .studio/journal.jsonl

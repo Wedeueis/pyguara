@@ -263,6 +263,11 @@ OPERATIONS: tuple[Operation, ...] = (
             "an active profile overrides is written with the value under it."
         ),
         risk=RiskClass.WRITE_DISK,
+        verb_risks={
+            "get": RiskClass.READ,
+            "set": RiskClass.EDIT,
+            "save": RiskClass.WRITE_DISK,
+        },
         parameters=schema(
             {
                 "operation": {

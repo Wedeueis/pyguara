@@ -64,6 +64,7 @@ _DERIVED_FIELDS = frozenset(
         "world_rotation",
         "world_scale",
         "previous_position",
+        "previous_rotation",
     }
 )
 

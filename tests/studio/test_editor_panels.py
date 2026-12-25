@@ -540,6 +540,7 @@ class TestWhereAnAcceptedEditGoes:
                     "component": "Spec",
                     "field": "speed",
                     "value": 7.0,
+                    "coalesce": False,
                 },
             )
         ]

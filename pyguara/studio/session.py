@@ -243,6 +243,11 @@ class StudioSession:
         """Whether the scene is being edited or the game is playing."""
         return self._mode
 
+    @property
+    def playing(self) -> bool:
+        """Whether the game is playing, so that edits are refused."""
+        return self._mode is EditorMode.PLAY
+
     def set_mode(self, mode: EditorMode) -> None:
         """Switch between editing the scene and playing the game.
 
@@ -254,6 +259,46 @@ class StudioSession:
         self._mode = mode
         self._journal.record(Actor.SYSTEM, "mode", detail={"mode": mode.value})
         logger.info(f"Studio is now in {mode.value} mode.")
+
+    def require_editing(self, action: str) -> None:
+        """Refuse to go on while the game is playing.
+
+        A playing game rewrites what it drives on every tick, and Stop puts
+        the scene back as it was, so a change made now would be lost.
+
+        Args:
+            action: What was asked for, in a word, for the message.
+
+        Raises:
+            EditError: If the game is playing.
+        """
+        if self._mode is EditorMode.PLAY:
+            raise EditError(
+                f"The game is playing, and a playing game is not editable, so "
+                f"'{action}' was refused: the game overwrites what it drives, and "
+                f"Stop restores the scene. Press Stop, then edit the scene."
+            )
+
+    def _require_history_access(self, action: str, actor: Actor) -> None:
+        """Refuse a move through the history this actor may not make.
+
+        An undo cannot be queued, and it can take back a person's work.
+
+        Args:
+            action: The move, for the message.
+            actor: Who is asking.
+
+        Raises:
+            EditError: If the game is playing, or `actor` is not a person and
+                the approval mode is not `AUTO`.
+        """
+        self.require_editing(action)
+        if actor is Actor.HUMAN or self._approval_mode is ApprovalMode.AUTO:
+            return
+        raise EditError(
+            f"'{action}' cannot be held for review, so in "
+            f"'{self._approval_mode.value}' mode only a person may do it."
+        )
 
     @property
     def scene_io(self) -> Any:
@@ -405,15 +450,7 @@ class StudioSession:
         action = action or type(command).__name__
         actor = actor if actor is not None else self._actor
 
-        if self._mode is EditorMode.PLAY:
-            raise EditError(
-                "The game is playing, and a playing game is not editable: "
-                "it rewrites what it drives on every tick, so an edit made "
-                "now would be overwritten before it could be seen -- and "
-                "discarded anyway when Stop restores the scene. Press Stop "
-                "to go back to the scene as it was and edit that."
-            )
-
+        self.require_editing(action)
         if self._approval_mode is ApprovalMode.PLAN:
             return self._plan(command, actor=actor, action=action)
         if self._approval_mode is ApprovalMode.ASK:
@@ -427,6 +464,7 @@ class StudioSession:
         actor: Actor,
         action: str,
         coalesce: bool = False,
+        detail: dict[str, Any] | None = None,
     ) -> EditOutcome:
         """Apply `command` for real, journaling the result either way.
 
@@ -435,6 +473,7 @@ class StudioSession:
             actor: Who is asking.
             action: The operation name to journal under.
             coalesce: Merge into the previous command where possible.
+            detail: What to journal beside the command's description.
 
         Returns:
             The outcome.
@@ -450,7 +489,7 @@ class StudioSession:
             raise
 
         description = command.describe()
-        self._journal.record(actor, action, detail=description)
+        self._journal.record(actor, action, detail={**(detail or {}), **description})
         return EditOutcome(
             status="applied",
             label=command.label,
@@ -567,21 +606,31 @@ class StudioSession:
         """Edits waiting for a decision, oldest first."""
         return tuple(self._pending.values())
 
-    def approve(self, pending_id: str) -> EditOutcome:
+    def approve(self, pending_id: str, *, actor: Actor | None = None) -> EditOutcome:
         """Apply a queued edit.
 
         Args:
             pending_id: The handle from the `EditOutcome` that queued it.
+            actor: Who approves, which the journal records. Defaults to the
+                session's current actor.
 
         Returns:
             The outcome, now applied.
 
         Raises:
-            EditError: If there is no such pending edit, or it no longer
-                applies -- the world may have moved since it was queued,
-                and an edit that was reviewed against a different state
-                must fail rather than land on a surprise.
+            EditError: If `actor` is not a person, the game is playing, there
+                is no such pending edit, or it no longer applies -- the
+                world may have moved since it was queued, and an edit that
+                was reviewed against a different state must fail rather
+                than land on a surprise.
         """
+        actor = actor if actor is not None else self._actor
+        if actor is not Actor.HUMAN:
+            raise EditError(
+                "Only a person can approve an edit. It stays queued; whoever "
+                "asked for it may 'reject' it to take it back."
+            )
+        self.require_editing("approve")
         entry = self._pending.pop(pending_id, None)
         if entry is None:
             raise EditError(
@@ -589,7 +638,12 @@ class StudioSession:
                 f"rejected, or belong to an earlier session."
             )
 
-        outcome = self._commit(entry.command, actor=entry.actor, action="approve")
+        outcome = self._commit(
+            entry.command,
+            actor=actor,
+            action="approve",
+            detail={"pending_id": pending_id, "requested_by": entry.actor.value},
+        )
         return EditOutcome(
             status="applied",
             label=outcome.label,
@@ -598,13 +652,16 @@ class StudioSession:
             pending_id=pending_id,
         )
 
-    def reject(self, pending_id: str, reason: str = "") -> EditOutcome:
-        """Discard a queued edit.
+    def reject(
+        self, pending_id: str, reason: str = "", *, actor: Actor | None = None
+    ) -> EditOutcome:
+        """Discard a queued edit. Any actor may: it changes nothing.
 
         Args:
             pending_id: The handle from the `EditOutcome` that queued it.
             reason: Why, recorded in the journal so an agent reading it
                 back can learn what not to propose again.
+            actor: Who rejects it. Defaults to the session's current actor.
 
         Returns:
             The outcome, with `status` of "rejected".
@@ -617,7 +674,7 @@ class StudioSession:
             raise EditError(f"No pending edit '{pending_id}'.")
 
         self._journal.record(
-            Actor.HUMAN,
+            actor if actor is not None else self._actor,
             "reject",
             detail={
                 "pending_id": pending_id,
@@ -644,8 +701,13 @@ class StudioSession:
 
         Returns:
             The outcome, or None when the history is empty.
+
+        Raises:
+            EditError: If the game is playing, or the approval mode leaves
+                the history to a person and `actor` is not one.
         """
         actor = actor if actor is not None else self._actor
+        self._require_history_access("undo", actor)
         before = self.snapshot()
         command = self._stack.undo()
         if command is None:
@@ -667,8 +729,12 @@ class StudioSession:
 
         Returns:
             The outcome, or None when there is nothing to redo.
+
+        Raises:
+            EditError: As `undo()` raises it.
         """
         actor = actor if actor is not None else self._actor
+        self._require_history_access("redo", actor)
         before = self.snapshot()
         command = self._stack.redo()
         if command is None:
@@ -679,6 +745,34 @@ class StudioSession:
             status="applied",
             label=f"Redo {command.label}",
             description=command.describe(),
+            diff=diff_snapshots(before, self.snapshot()),
+        )
+
+    def undo_to(self, index: int, *, actor: Actor | None = None) -> EditOutcome:
+        """Undo until only the first `index` edits remain applied.
+
+        Args:
+            index: How many edits to leave applied. 0 reverts everything.
+            actor: Who is asking. Defaults to the session's current actor.
+
+        Returns:
+            The outcome, whose description has `index` and `reverted`, how
+            many edits were taken back.
+
+        Raises:
+            EditError: As `undo()` raises it.
+            ValueError: If `index` is not in the history.
+        """
+        actor = actor if actor is not None else self._actor
+        self._require_history_access("undo_to", actor)
+        before = self.snapshot()
+        reverted = self._stack.undo_to(index)
+        detail = {"index": index, "reverted": reverted}
+        self._journal.record(actor, "undo_to", detail=detail)
+        return EditOutcome(
+            status="applied",
+            label=f"Undo {reverted} edit(s)",
+            description=detail,
             diff=diff_snapshots(before, self.snapshot()),
         )
 

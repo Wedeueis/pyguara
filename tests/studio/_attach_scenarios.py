@@ -791,6 +791,72 @@ def editing_and_playing_are_separate() -> None:
         app.shutdown()
 
 
+def the_editor_follows_a_scene_switch() -> None:
+    """The mode, the approval mode, the panels and Stop all follow a switch."""
+    from pyguara.scene.base import Scene
+    from pyguara.scene.manager import SceneManager
+    from pyguara.studio.agent.journal import Actor
+    from pyguara.studio.commands.entity import SetEnabled
+    from pyguara.studio.session import ApprovalMode, EditorMode
+
+    class Room(Scene):
+        def on_enter(self) -> None:
+            entity = self.entity_manager.create_entity(f"{self.name}_thing")
+            entity.add_component(Transform(position=Vector2(1, 2)))
+
+    app = _application()
+    try:
+        attachment = attach_studio(app.container, project_root=_project_root())
+        assert attachment is not None
+        scenes = app.container.get(SceneManager)
+        scenes.register(Room("cave", app._event_dispatcher))
+        app.begin(Room("town", app._event_dispatcher))
+        for _ in range(4):
+            app.step()
+
+        panels = {panel.title: panel for panel in attachment.layer.panels}
+        play = panels["Play"]
+        town = attachment.session
+        assert town is not None and app.paused is True
+
+        # An edit that is not in the scene's own code, so only a copy has it.
+        thing = town.world.get_entity("town_thing").get_component(Transform)
+        thing.position = Vector2(777, 16)
+        town.set_approval_mode(ApprovalMode.ASK)
+
+        # Step from edit mode plays first, and pauses again after the frame.
+        play.request_step()
+        for _ in range(4):
+            app.step()
+        assert play.playing and app.paused is True
+        play.toggle_pause()
+
+        scenes.switch_to("cave")
+        for _ in range(4):
+            app.step()
+        cave = attachment.session
+        assert cave is not None and cave.scene_name == "cave"
+        assert cave.mode is EditorMode.PLAY, "the switched-to scene was editable"
+        assert cave.approval_mode is ApprovalMode.ASK, "the approval mode was lost"
+
+        play.stop()
+        for _ in range(4):
+            app.step()
+        back = attachment.session
+        assert back is not None and back.scene_name == "town"
+        assert back.mode is EditorMode.EDIT
+        thing = back.world.get_entity("town_thing").get_component(Transform)
+        assert thing.position == Vector2(777, 16), "Stop lost the authored scene"
+
+        queued = back.apply(SetEnabled("town_thing", False), actor=Actor.AGENT)
+        panels["Journal"]._approve(queued.pending_id)
+        assert back.world.is_entity_enabled("town_thing") is False
+        panels["History"]._undo_to(0)
+        assert back.world.is_entity_enabled("town_thing") is True
+    finally:
+        app.shutdown()
+
+
 SCENARIOS = {
     "attaches": attaches,
     "session_follows_the_scene": session_follows_the_scene,
@@ -808,6 +874,7 @@ SCENARIOS = {
     "the_editor_gets_the_whole_window": the_editor_gets_the_whole_window,
     "the_edit_lifecycle_works": the_edit_lifecycle_works,
     "editing_and_playing_are_separate": editing_and_playing_are_separate,
+    "the_editor_follows_a_scene_switch": the_editor_follows_a_scene_switch,
 }
 
 

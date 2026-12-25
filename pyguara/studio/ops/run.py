@@ -13,6 +13,10 @@ if TYPE_CHECKING:
     from pyguara.studio.session import StudioSession
 
 
+MAX_FRAMES = 3600
+"""The most frames one `run_frames` call advances: a minute of the game."""
+
+
 def _require_harness(session: StudioSession) -> Any:
     """Return the session's harness, or explain that there is none.
 
@@ -42,8 +46,13 @@ def _run_frames(session: StudioSession, arguments: dict[str, Any]) -> Any:
     """Advance the game loop, then report what moved."""
     harness = _require_harness(session)
     frames = arguments.get("frames", 1)
-    if not isinstance(frames, int) or frames < 0:
+    if not isinstance(frames, int) or isinstance(frames, bool) or frames < 0:
         raise OperationError(f"'frames' must be a count, got {frames!r}.")
+    if frames > MAX_FRAMES:
+        raise OperationError(
+            f"'frames' is at most {MAX_FRAMES}, a minute of the game; got "
+            f"{frames}. Call it again to go on."
+        )
 
     harness.mark()
     ran = harness.step(frames)
@@ -100,6 +109,8 @@ OPERATIONS: tuple[Operation, ...] = (
             {
                 "frames": {
                     "type": "integer",
+                    "minimum": 0,
+                    "maximum": MAX_FRAMES,
                     "description": "How many frames to run. Defaults to 1.",
                 }
             }
@@ -121,7 +132,8 @@ OPERATIONS: tuple[Operation, ...] = (
                 "name": {
                     "type": "string",
                     "description": (
-                        "File name without an extension. Defaults to the frame number."
+                        "A file name with no folder and no extension. "
+                        "Defaults to the frame number."
                     ),
                 }
             }

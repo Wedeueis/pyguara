@@ -47,8 +47,10 @@ without a second call. Every edit is undoable through `history`, and
 every action -- including the ones that failed -- is in `journal`.
 
 If the session's approval mode is `ask`, your edits are queued rather
-than applied and a person approves them; `approvals` shows the queue. If
-it is `plan`, edits are described and nothing changes.
+than applied and only a person can approve them; `approvals` shows the
+queue and lets you withdraw one. If it is `plan`, edits are described and
+nothing changes. In both, running frames, writing a file and rewinding
+the history are refused: they cannot be shown to anyone first.
 """
 
 

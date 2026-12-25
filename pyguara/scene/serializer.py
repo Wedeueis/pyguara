@@ -91,6 +91,15 @@ class SceneSerializer:
             self._registry = get_component_registry()
 
         self._texture_resolver = texture_resolver
+        self._left_out: list[str] = []
+
+    @property
+    def left_out(self) -> tuple[str, ...]:
+        """What the last load skipped, as `entity.Component` or `.field` of one.
+
+        Saving over the same file would lose it.
+        """
+        return tuple(self._left_out)
 
     def save_scene(self, scene: Scene, filename: str) -> bool:
         """Serialize the current state of a scene to storage.
@@ -125,6 +134,7 @@ class SceneSerializer:
         Returns:
             True when the file was found and applied.
         """
+        self._left_out = []
         data = self.persistence.load_data(filename)
         if not data:
             return False
@@ -205,7 +215,7 @@ class SceneSerializer:
                 )
             if eid is not None:
                 ids.add(eid)
-            label = f"Entity '{eid or index}'"
+            called = str(eid or index)
             entity = _LoadedEntity(eid, tags, stored.get("enabled", True), [], "", "")
             for name, fields in components.items():
                 # Ownership is a relation, not a component to attach by hand:
@@ -216,8 +226,10 @@ class SceneSerializer:
                 if name == "Transform":
                     entity.spatial_parent = fields.get("parent", "")
                     fields = {k: v for k, v in fields.items() if k != "parent"}
-                component = self._build_component(label, name, fields)
-                if component is not None:
+                component = self._build_component(called, name, fields)
+                if component is None:
+                    self._left_out.append(f"{called}.{name}")
+                else:
                     entity.components.append(component)
             loaded.append(entity)
         return loaded
@@ -274,18 +286,19 @@ class SceneSerializer:
                 )
 
     def _build_component(
-        self, label: str, name: str, stored: dict[str, Any]
+        self, called: str, name: str, stored: dict[str, Any]
     ) -> Component | None:
         """Build one component from its stored fields.
 
         Args:
-            label: What to call the entity in a warning.
+            called: What to call the entity: its id, or its place in the file.
             name: The component's registered name.
             stored: Its stored fields.
 
         Returns:
             The component, or None when it is skipped, which is logged.
         """
+        label = f"Entity '{called}'"
         cls = self._registry.get(name)
         if cls is None:
             logger.warning(
@@ -308,6 +321,7 @@ class SceneSerializer:
                     f"{label}: {name} has no field(s) {unknown} any more; what "
                     f"the file holds for them is left out."
                 )
+                self._left_out += [f"{called}.{name}.{key}" for key in unknown]
                 stored = {key: stored[key] for key in stored if key in known}
         try:
             fields = {k: self._resolve_resources(v) for k, v in stored.items()}

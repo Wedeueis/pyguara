@@ -31,7 +31,9 @@ def project(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def _ops(project: Path, *requests: dict) -> tuple[list[dict], str]:
+def _ops(
+    project: Path, *requests: dict, options: tuple[str, ...] = ()
+) -> tuple[list[dict], str]:
     """Run `pyguara studio ops` in a subprocess and split the streams.
 
     A subprocess, not `CliRunner`, because the thing under test is what
@@ -43,6 +45,7 @@ def _ops(project: Path, *requests: dict) -> tuple[list[dict], str]:
     Args:
         project: The project directory.
         requests: The request objects to send.
+        options: More of the command's own options.
 
     Returns:
         `(responses, stderr)`.
@@ -57,6 +60,7 @@ def _ops(project: Path, *requests: dict) -> tuple[list[dict], str]:
             "ops",
             "--project",
             str(project),
+            *options,
         ],
         input=payload,
         capture_output=True,
@@ -122,6 +126,128 @@ class TestOpsCommand:
         responses, _ = _ops(project, {"op": "nonsense"}, {"op": "scene_summary"})
         assert responses[0]["ok"] is False
         assert responses[1]["ok"] is True
+
+
+@pytest.mark.integration
+class TestEveryOperationWorks:
+    """The server has a scene, a project and the engine behind it."""
+
+    def test_a_scene_is_authored_run_captured_and_saved(self, project: Path) -> None:
+        (project / "assets").mkdir()
+        (project / "assets" / "crate.json").write_text(
+            json.dumps({"Transform": {"position": {"x": 5, "y": 6}}}),
+            encoding="utf-8",
+        )
+        responses, stderr = _ops(
+            project,
+            {"op": "resources", "args": {"operation": "spawn", "name": "crate"}},
+            {"op": "run_frames", "args": {"frames": 3}},
+            {"op": "config", "args": {"operation": "get", "section": "physics"}},
+            {"op": "scene", "args": {"operation": "save", "name": "yard"}},
+            {"op": "scene", "args": {"operation": "list"}},
+            {"op": "capture_frame", "args": {"name": "yard"}},
+            {"op": "capture_frame", "args": {"name": "../yard"}},
+        )
+        spawned, ran, config, saved, listed, captured, escaped = responses
+        for response in (spawned, ran, config, saved, listed):
+            assert response["ok"], response
+        assert ran["result"]["ran"] == 3
+        assert saved["result"] == {"saved": "yard", "entities": 1}
+        assert listed["result"]["scenes"] == ["yard"]
+        assert not escaped["ok"]
+        assert not list(project.parent.glob("*.png"))
+        if "Going on without graphics" not in stderr:
+            assert captured["ok"], captured
+            assert (project / ".agent-view" / "yard.png").is_file()
+
+        # Everything it wrote is in the project, not where it was run from.
+        opened, _ = _ops(project, {"op": "scene_summary"}, options=("--scene", "yard"))
+        assert opened[0]["result"]["entity_count"] == 1
+
+    def test_an_agent_cannot_approve_its_own_edit(self, project: Path) -> None:
+        create = {"op": "create_entity", "args": {"entity_id": "hero"}}
+        listing = {"op": "approvals", "args": {"operation": "list"}}
+        responses, _ = _ops(
+            project,
+            create,
+            listing,
+            {"op": "scene", "args": {"operation": "save", "name": "x"}},
+            {"op": "scene_summary"},
+            options=("--mode", "ask"),
+        )
+        assert responses[0]["result"]["status"] == "pending"
+        assert len(responses[1]["result"]["pending"]) == 1
+        assert not responses[2]["ok"]
+        assert responses[3]["result"]["entity_count"] == 0
+
+    def test_a_components_module_is_registered_and_its_loss_refused(
+        self, project: Path
+    ) -> None:
+        (project / "game_parts.py").write_text(
+            "from dataclasses import dataclass\n"
+            "from pyguara.ecs.component import BaseComponent\n"
+            "from pyguara.prefabs.registry import get_component_registry\n"
+            "@dataclass\n"
+            "class Loot(BaseComponent):\n"
+            "    gold: int = 0\n"
+            "get_component_registry().register(Loot)\n",
+            encoding="utf-8",
+        )
+        known, _ = _ops(
+            project,
+            {
+                "op": "create_entity",
+                "args": {"entity_id": "chest", "components": {"Loot": {"gold": 9}}},
+            },
+            {"op": "scene", "args": {"operation": "save", "name": "vault"}},
+            options=("--register", "game_parts"),
+        )
+        assert [response["ok"] for response in known] == [True, True], known
+
+        unknown, _ = _ops(
+            project,
+            {"op": "scene", "args": {"operation": "open", "name": "vault"}},
+            {"op": "scene", "args": {"operation": "save"}},
+            {"op": "scene", "args": {"operation": "save", "name": "vault"}},
+            {"op": "scene", "args": {"operation": "save", "name": "copy"}},
+            {"op": "scene", "args": {"operation": "save", "name": "vault"}},
+        )
+        opened, saved, named, copied, again = unknown
+        assert opened["result"]["left_out"] == ["chest.Loot"]
+        for refused in (saved, named, again):
+            assert "chest.Loot" in refused["error"]
+        assert copied["ok"]
+
+    def test_it_goes_on_without_a_gpu(self, project: Path, tmp_path: Path) -> None:
+        """On a build machine: everything but the pictures."""
+        script = tmp_path / "no_gpu.py"
+        script.write_text(
+            "import pyguara.application.bootstrap as bootstrap\n"
+            "def refuse(*args, **kwargs):\n"
+            "    raise bootstrap.NoGraphicsAdapterError('no GPU here')\n"
+            "bootstrap.create_container = refuse\n"
+            "from pyguara.cli.studio import studio\n"
+            f"studio(['ops', '--project', {str(project)!r}])\n",
+            encoding="utf-8",
+        )
+        requests = [
+            {"op": "run_frames", "args": {"frames": 2}},
+            {"op": "capture_frame"},
+        ]
+        completed = subprocess.run(
+            [sys.executable, str(script)],
+            input="\n".join(json.dumps(request) for request in requests),
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=False,
+        )
+        ran, captured = (
+            json.loads(line) for line in completed.stdout.splitlines() if line
+        )
+        assert ran["result"]["ran"] == 2, completed.stderr
+        assert "Nothing to capture" in captured["error"]
+        assert "no GPU here" in completed.stderr
 
 
 class TestInstructionsCommand:

@@ -6,6 +6,7 @@ edits it on disk, so `importlib.reload` runs as it does in a game.
 
 from __future__ import annotations
 
+import importlib
 import itertools
 import os
 import sys
@@ -203,6 +204,8 @@ def test_only_game_modules_of_nothing_but_systems_are_watched(
         "class Data:\n    pass\n\nclass Mover:\n    def update(self, dt):\n        pass\n",
         encoding="utf-8",
     )
+    # The folder has been imported from already, and its listing may be cached.
+    importlib.invalidate_caches()
     mixed = __import__(mixed_name)
     game.manager.register(mixed.Mover())
 

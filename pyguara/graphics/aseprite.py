@@ -13,14 +13,15 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
-from typing import Any
-
-from PIL import Image
+from typing import TYPE_CHECKING, Any
 
 from pyguara import assets
 from pyguara.graphics.components.animation import AnimationClip, PlaybackMode
 from pyguara.graphics.protocols import TextureFactory
 from pyguara.resources.types import Texture
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 _REVERSED = {"reverse", "pingpong_reverse"}
 _PING_PONG = {"pingpong", "pingpong_reverse"}
@@ -115,6 +116,9 @@ def load_aseprite(
         # machine that exported it.
         file_name = split_path(str(named), "/\\")[1]
         image_path = split_path(json_path)[0] + file_name
+
+    # Imported here, so that the engine starts without Pillow.
+    from PIL import Image
 
     with Image.open(assets.open(image_path)) as opened:
         image = opened.convert("RGBA")
@@ -214,6 +218,8 @@ def _frame_texture(
     full_width = int(source.get("w", width))
     full_height = int(source.get("h", height))
     if (full_width, full_height) != (width, height):
+        from PIL import Image
+
         canvas = Image.new("RGBA", (full_width, full_height), (0, 0, 0, 0))
         canvas.paste(cut, (int(placed.get("x", 0)), int(placed.get("y", 0))))
         cut = canvas

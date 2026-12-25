@@ -48,10 +48,13 @@ def manager(assets: Path) -> ResourceManager:
 
 
 @pytest.fixture
-def session(populated: EntityManager, core_registry, manager) -> StudioSession:
+def session(populated: EntityManager, core_registry, manager, assets) -> StudioSession:
     """A session that can reach the resource manager."""
     return StudioSession(
-        populated, component_registry=core_registry, resource_manager=manager
+        populated,
+        component_registry=core_registry,
+        resource_manager=manager,
+        project_root=assets,
     )
 
 
@@ -207,8 +210,8 @@ class TestSpawn:
         assert "Tag" in result.error
         assert session.world.get_entity("bad") is None
 
-    def test_a_file_that_is_not_data_is_refused(self, ops, session) -> None:
-        result = call(ops, session, operation="spawn", name="hero.png")
+    def test_a_file_that_is_not_data_is_refused(self, ops, session, assets) -> None:
+        result = call(ops, session, operation="spawn", name=str(assets / "hero.png"))
         assert not result.ok
         for suffix in DATA_EXTENSIONS:
             assert suffix in result.error

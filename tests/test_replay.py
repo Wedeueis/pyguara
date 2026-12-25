@@ -906,7 +906,11 @@ def test_a_replay_that_makes_no_sense_is_refused(
     assert load_replay(str(path)) is None
 
 
-@pytest.mark.parametrize("content", [b"", b"{", b"\xff\xfe", b"[" * 200_000])
+@pytest.mark.parametrize(
+    "content",
+    [b"", b"{", b"\xff\xfe", b"[" * 200_000],
+    ids=["empty", "cut short", "not text", "nested too deep"],
+)
 def test_a_replay_that_is_not_json_is_refused(tmp_path: Path, content: bytes) -> None:
     for name, data in (("a.replay", content), ("a.replay.gz", content)):
         (tmp_path / name).write_bytes(data)

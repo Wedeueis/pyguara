@@ -43,6 +43,11 @@ def _check_pyinstaller() -> bool:
 # icon resource in the binary at all -- the `.png` is for the `.desktop`
 # entry beside it.
 _ICON_SUFFIX_BY_PLATFORM = {"win32": ".ico", "darwin": ".icns"}
+_WORK_FOLDER = ".pyguara-build"
+"""What a build keeps in the output folder while it runs, and then deletes.
+
+Named so that nothing of the game's is ever inside it."""
+
 _ICON_KIND_BY_PLATFORM = {"win32": "windows", "darwin": "macos"}
 
 
@@ -122,10 +127,11 @@ def _build_pyinstaller_args(
     # Entry point
     args.append(str(entry_point))
 
-    # Output directory
+    # Output directory. The generated .spec goes with the scratch files: a
+    # game may keep a spec of its own beside the output.
     args.extend(["--distpath", str(output_dir)])
-    args.extend(["--workpath", str(output_dir / "build")])
-    args.extend(["--specpath", str(output_dir)])
+    args.extend(["--workpath", str(output_dir / _WORK_FOLDER)])
+    args.extend(["--specpath", str(output_dir / _WORK_FOLDER)])
 
     # Name
     if name:
@@ -142,7 +148,7 @@ def _build_pyinstaller_args(
         args.append("--windowed")
 
     # Icon
-    if icon and icon.exists():
+    if icon:
         args.extend(["--icon", str(icon)])
 
     # macOS bundle identifier. Not host-gated: PyInstaller ignores it when
@@ -212,15 +218,14 @@ def _build_pyinstaller_args(
     return args
 
 
-def _write_version_file(
+def _version_text(
     entry_point: Path,
-    workdir: Path,
     product: str,
     version: str | None,
     company: str | None,
     copyright_line: str | None,
-) -> Path | None:
-    """Write the Windows version resource, or return None with no version.
+) -> str | None:
+    """Return the Windows version resource, or None with no version.
 
     The version is `--game-version`, else the game's `pyproject.toml`.
 
@@ -242,15 +247,23 @@ def _write_version_file(
         )
         return None
     try:
-        text = version_resource.render(
+        return version_resource.render(
             version_resource.VersionInfo(product, version, company, copyright_line)
         )
     except ValueError as error:
         raise click.UsageError(f"--game-version: {error}") from error
-    workdir.mkdir(parents=True, exist_ok=True)
-    path = workdir / "version_info.txt"
-    path.write_text(text, encoding="utf-8")
-    return path
+
+
+def _absolute_data(spec: str) -> str:
+    """Return an `--add-data` spec whose source is absolute.
+
+    PyInstaller reads a relative source from the .spec file's folder; whoever
+    typed it meant the folder they typed it in.
+    """
+    source, separator, destination = spec.rpartition(_path_separator())
+    if not separator:
+        return spec
+    return f"{Path(source).absolute()}{separator}{destination}"
 
 
 def _path_separator() -> str:
@@ -369,7 +382,7 @@ def _path_separator() -> str:
     "--dry-run",
     is_flag=True,
     default=False,
-    help="Print the PyInstaller command without executing",
+    help="Print the PyInstaller command, and write nothing",
 )
 def build(
     entry_point: Path,
@@ -411,8 +424,17 @@ def build(
     # Resolve paths to absolute paths to prevent PyInstaller --specpath resolution issues
     entry_point = entry_point.resolve().absolute()
     output = output.resolve().absolute()
-    if icon:
-        icon = _icon_for_host(icon.resolve().absolute(), output / "build" / "icons")
+    exe_name = name or entry_point.stem
+    workdir = output / _WORK_FOLDER
+
+    if not dry_run and not _check_pyinstaller():
+        click.echo(
+            click.style("Error: ", fg="red", bold=True)
+            + "PyInstaller is not installed.\n"
+            "Install it with: " + click.style("pip install pyinstaller", fg="cyan"),
+            err=True,
+        )
+        raise SystemExit(1)
 
     # Auto-detect assets folder if none specified
     assets_list = list(assets_dirs)
@@ -427,29 +449,42 @@ def build(
     # Convert all asset paths to absolute paths
     assets_list = [a.resolve().absolute() for a in assets_list]
 
+    version_text = _version_text(
+        entry_point, exe_name, game_version, company, copyright_line
+    )
+
+    # From here on files are written, so a dry run only names them.
+    if not dry_run and workdir.exists():
+        shutil.rmtree(workdir)  # what a build that failed left behind
+
+    if icon:
+        icon = icon.resolve().absolute()
+        if not dry_run:
+            icon = _icon_for_host(icon, workdir / "icons")
+        elif icon.suffix.lower() != _icon_suffix_for(sys.platform):
+            icon = workdir / "icons" / f"icon{_icon_suffix_for(sys.platform)}"
+
     # A pack replaces the loose folders: baked here, bundled at the bundle's
-    # root, and mounted by `pyguara.assets` when the frozen game starts. It
-    # is baked on a dry run too, so it can be inspected.
-    data_specs = list(extra_data)
+    # root, and mounted by `pyguara.assets` when the frozen game starts.
+    data_specs = [_absolute_data(spec) for spec in extra_data]
     if pack and assets_list:
-        report = bake_pack(
-            assets_list, output / "build" / f"{name or entry_point.stem}.pak"
-        )
-        click.echo(
-            f"Packed {report.files} files, {report.source_bytes:,} bytes into "
-            f"{click.style(str(report.path), fg='cyan')} ({report.packed_bytes:,} bytes)"
-        )
-        data_specs.append(f"{report.path}{_path_separator()}.")
+        pack_path = workdir / f"{exe_name}.pak"
+        if not dry_run:
+            report = bake_pack(assets_list, pack_path)
+            click.echo(
+                f"Packed {report.files} files, {report.source_bytes:,} bytes into "
+                f"{click.style(str(report.path), fg='cyan')} "
+                f"({report.packed_bytes:,} bytes)"
+            )
+        data_specs.append(f"{pack_path}{_path_separator()}.")
         assets_list = []
 
-    version_file = _write_version_file(
-        entry_point,
-        output / "build",
-        name or entry_point.stem,
-        game_version,
-        company,
-        copyright_line,
-    )
+    version_file = None
+    if version_text is not None:
+        version_file = workdir / "version_info.txt"
+        if not dry_run:
+            workdir.mkdir(parents=True, exist_ok=True)
+            version_file.write_text(version_text, encoding="utf-8")
 
     # Build command arguments
     args = _build_pyinstaller_args(
@@ -473,16 +508,6 @@ def build(
         click.echo(click.style("Dry run - would execute:", fg="yellow", bold=True))
         click.echo(" ".join(args))
         return
-
-    # Check for PyInstaller (only if not dry-run)
-    if not _check_pyinstaller():
-        click.echo(
-            click.style("Error: ", fg="red", bold=True)
-            + "PyInstaller is not installed.\n"
-            "Install it with: " + click.style("pip install pyinstaller", fg="cyan"),
-            err=True,
-        )
-        raise SystemExit(1)
 
     # Print build configuration
     click.echo(click.style("PyGuara Build", fg="green", bold=True))
@@ -525,18 +550,11 @@ def build(
 
     # Show output location. onedir nests the executable inside a bundle
     # directory named after the app; onefile drops it directly in output/.
-    exe_name = name or entry_point.stem
     binary = f"{exe_name}.exe" if sys.platform == "win32" else exe_name
     exe_path = output / binary if onefile else output / exe_name / binary
     click.echo(f"Output: {click.style(str(exe_path), fg='cyan')}")
 
-    # Clean up build artifacts: the work directory and the generated .spec,
-    # both of which PyInstaller drops in output/ (see --workpath/--specpath).
-    build_dir = output / "build"
-    if build_dir.exists():
-        shutil.rmtree(build_dir)
-        logger.debug("Cleaned up build directory")
-    spec_file = output / f"{exe_name}.spec"
-    if spec_file.exists():
-        spec_file.unlink()
-        logger.debug("Cleaned up .spec file")
+    # Kept when the build fails, for PyInstaller's own log of why.
+    if workdir.exists():
+        shutil.rmtree(workdir)
+        logger.debug("Cleaned up the build's scratch files")

@@ -207,7 +207,10 @@ def _decode_as(value: Any, target_type: Any) -> Any:
             return value
         raise ValueError(f"Expected true or false, got {value!r}.")
 
-    if target_type is int and not isinstance(value, bool):
+    if target_type is int:
+        # A bool is an int to Python; `true` for a count is a mistake.
+        if isinstance(value, bool):
+            raise ValueError(f"Expected an integer, got {value!r}.")
         if isinstance(value, int):
             return value
         if isinstance(value, float) and value.is_integer():

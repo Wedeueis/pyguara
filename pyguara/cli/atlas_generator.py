@@ -18,20 +18,17 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import click
 
 from pyguara import __version__
+from pyguara.cli._pillow import pillow_image
 from pyguara.cli.packing import PACKERS
 from pyguara.resources.meta import SpritesheetMeta, TextureMeta
 
-try:
+if TYPE_CHECKING:
     from PIL import Image
-except ImportError:
-    print("Error: Pillow is required for atlas generation.")
-    print("Install it with: pip install Pillow")
-    sys.exit(1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,6 +121,7 @@ class AtlasGenerator:
         fit: str = "fixed",
         recursive: bool = True,
         packer: str = "skyline",
+        extrude: int = 1,
     ):
         """Initialize the atlas generator.
 
@@ -137,15 +135,21 @@ class AtlasGenerator:
             recursive: Walk subfolders, naming each sprite by its path.
             packer: A name in `PACKERS`: `skyline` packs mixed sizes
                 densest, `shelf` lays plain rows.
+            extrude: How many pixels of the padding around a sprite repeat
+                its edge, so that a scaled or turned sprite blends with its
+                own colour there and not with empty space. No more than
+                `padding` is used.
 
         Raises:
-            ValueError: If a size is not positive, padding is negative,
-                `fit` is not one of `FITS`, or `packer` is unknown.
+            ValueError: If a size is not positive, padding or `extrude` is
+                negative, `fit` is not one of `FITS`, or `packer` is unknown.
         """
         if atlas_size <= 0 or (atlas_height is not None and atlas_height <= 0):
             raise ValueError("an atlas page must be at least 1x1 pixel")
         if padding < 0:
             raise ValueError(f"padding cannot be negative, got {padding}")
+        if extrude < 0:
+            raise ValueError(f"extrude cannot be negative, got {extrude}")
         if fit not in FITS:
             raise ValueError(f"fit must be one of {', '.join(FITS)}, not {fit!r}")
         if packer not in PACKERS:
@@ -159,6 +163,7 @@ class AtlasGenerator:
         self.fit = fit
         self.recursive = recursive
         self.packer = packer
+        self.extrude = min(extrude, padding)
 
     def load_images(
         self,
@@ -205,6 +210,7 @@ class AtlasGenerator:
         if not input_path.is_dir():
             raise ValueError(f"Input path is not a directory: {input_path}")
 
+        pillow = pillow_image()
         excluded = exclude or set()
         loaded = SpriteSet()
         images = loaded.images
@@ -227,7 +233,7 @@ class AtlasGenerator:
                 # reads lazily, and an open file cannot be replaced or
                 # deleted on Windows. `convert` returns a loaded copy even
                 # when the mode already matches.
-                with Image.open(file_path) as opened:
+                with pillow.open(file_path) as opened:
                     img: Image.Image = opened.convert("RGBA")
             except Exception as e:
                 print(f"Warning: Failed to load {file_path}: {e}")
@@ -324,6 +330,8 @@ class AtlasGenerator:
                 f"Region names must be unique."
             )
 
+        if not images:
+            raise ValueError("there are no sprites to pack")
         details = details or {}
         sources = [
             (
@@ -383,9 +391,15 @@ class AtlasGenerator:
         page = max(sprite.page for sprite in packed_sprites)
 
         sizes = [self._page_size(packed_sprites, index) for index in range(page + 1)]
-        pages = [Image.new("RGBA", size, (0, 0, 0, 0)) for size in sizes]
+        new = pillow_image().new
+        pages = [new("RGBA", size, (0, 0, 0, 0)) for size in sizes]
         for sprite in packed_sprites:
-            pages[sprite.page].paste(sprite.image, (sprite.x, sprite.y), sprite.image)
+            # Copied, not blended with the empty page, which would darken
+            # and thin whatever is half transparent.
+            pages[sprite.page].paste(
+                _extruded(sprite.image, self.extrude),
+                (sprite.x - self.extrude, sprite.y - self.extrude),
+            )
 
         metadata = {
             "atlas_size": list(sizes[0]),
@@ -436,7 +450,9 @@ class AtlasGenerator:
         """
         digest = hashlib.sha256()
         digest.update(f"{__version__}|{sorted(vars(self).items())!r}".encode())
-        for path in _source_files(input_path, output_path, metadata_path):
+        for path in _source_files(
+            input_path, output_path, metadata_path, recursive=self.recursive
+        ):
             digest.update(path.relative_to(input_path).as_posix().encode() + b"\0")
             digest.update(hashlib.sha256(path.read_bytes()).digest())
         return digest.hexdigest()
@@ -679,7 +695,11 @@ def _detail_fields(details: SpriteDetails | None) -> dict[str, Any]:
 
 
 def _source_files(
-    input_path: Path, output_path: Path, metadata_path: Path | None
+    input_path: Path,
+    output_path: Path,
+    metadata_path: Path | None,
+    *,
+    recursive: bool = True,
 ) -> list[Path]:
     """Every file under `input_path` a build could read, outputs left out.
 
@@ -694,7 +714,7 @@ def _source_files(
         outputs.add(metadata_path.resolve())
     return sorted(
         path
-        for path in input_path.rglob("*")
+        for path in (input_path.rglob("*") if recursive else input_path.iterdir())
         if path.is_file()
         and not any(part.startswith(".") for part in path.relative_to(input_path).parts)
         and path.resolve() not in outputs
@@ -718,11 +738,17 @@ def _built_from(source_hash: str, output_path: Path, metadata_path: Path) -> boo
 
 
 def _snapshot(
-    input_path: Path, output_path: Path, metadata_path: Path | None
+    input_path: Path,
+    output_path: Path,
+    metadata_path: Path | None,
+    *,
+    recursive: bool = True,
 ) -> list[tuple[str, int, int]]:
     """Each input file's path, modification time and size: cheap to compare."""
     snapshot = []
-    for path in _source_files(input_path, output_path, metadata_path):
+    for path in _source_files(
+        input_path, output_path, metadata_path, recursive=recursive
+    ):
         try:
             stat = path.stat()
         except OSError:
@@ -750,6 +776,12 @@ def watch_atlas(
     Returns:
         How many builds ran, skipped ones not counted.
     """
+
+    def look() -> list[tuple[str, int, int]]:
+        return _snapshot(
+            input_path, output_path, metadata_path, recursive=generator.recursive
+        )
+
     builds = 0
 
     def build() -> None:
@@ -761,22 +793,41 @@ def watch_atlas(
             print(f"Error: {e}", file=sys.stderr)
 
     build()
-    seen = _snapshot(input_path, output_path, metadata_path)
+    seen = look()
     while not should_stop():
         sleep(interval)
-        current = _snapshot(input_path, output_path, metadata_path)
+        current = look()
         if current == seen:
             continue
         # Wait for the folder to hold still before building.
         while not should_stop():
             sleep(interval)
-            settled = _snapshot(input_path, output_path, metadata_path)
+            settled = look()
             if settled == current:
                 break
             current = settled
         build()
-        seen = _snapshot(input_path, output_path, metadata_path)
+        seen = look()
     return builds
+
+
+def _extruded(image: Image.Image, border: int) -> Image.Image:
+    """Return `image` with its edge pixels repeated `border` pixels outwards."""
+    if border == 0:
+        return image
+    width, height = image.size
+    result: Image.Image = pillow_image().new(
+        "RGBA", (width + 2 * border, height + 2 * border)
+    )
+    result.paste(image, (border, border))
+    # The columns first, so that the rows carry the corners with them.
+    for source, target in ((0, 0), (width - 1, border + width)):
+        edge = image.crop((source, 0, source + 1, height))
+        result.paste(edge.resize((border, height)), (target, border))
+    for source, target in ((border, 0), (border + height - 1, border + height)):
+        edge = result.crop((0, source, result.width, source + 1))
+        result.paste(edge.resize((result.width, border)), (0, target))
+    return result
 
 
 def _trimmed(image: Image.Image) -> tuple[Image.Image, tuple[int, int]]:
@@ -865,6 +916,13 @@ def _parse_size(
     help="Padding between sprites (default: 2)",
 )
 @click.option(
+    "--extrude",
+    type=click.IntRange(min=0),
+    default=1,
+    help="Pixels of the padding that repeat a sprite's edge, against seams "
+    "when it is scaled or turned; at most --padding (default: 1)",
+)
+@click.option(
     "--trim/--no-trim",
     default=False,
     help="Cut each sprite's transparent border off, recording the offset",
@@ -906,6 +964,7 @@ def atlas(
     metadata: Path | None,
     size: tuple[int, int],
     padding: int,
+    extrude: int,
     trim: bool,
     fit: str,
     recursive: bool,
@@ -939,6 +998,7 @@ def atlas(
             fit=fit,
             recursive=recursive,
             packer=packer,
+            extrude=extrude,
         )
         if (incremental or watch) and metadata is None:
             raise click.UsageError("--incremental and --watch need -m")

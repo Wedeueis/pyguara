@@ -330,6 +330,9 @@ class DuplicateEntity(EditCommand):
         """
         for snapshot in reversed(self._snapshots):
             world.remove_entity(snapshot.entity_id)
+        # A removed id is not free until the removal is flushed, and a redo
+        # creates the same ids again.
+        world.flush_pending_removals()
 
     def _plan_copies(self, world: EntityManager) -> list[EntitySnapshot]:
         """Build the snapshots that describe the copies.
