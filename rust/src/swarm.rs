@@ -330,7 +330,7 @@ impl NativeSwarm {
         let velocity_x = self.snap_vx[slot];
         let velocity_y = self.snap_vy[slot];
         let period = self.period_at(position_x, position_y);
-        if period > 1 && (slot as u64 + self.ticks) % period != 0 {
+        if period > 1 && !(slot as u64 + self.ticks).is_multiple_of(period) {
             // Not this agent's tick to steer. It still moves.
             return Step {
                 live: true,
@@ -542,14 +542,14 @@ impl NativeSwarm {
         velocities: Option<Vec<Pair>>,
     ) -> PyResult<Vec<u64>> {
         let kind = self.kind_index(kind)?;
-        if let Some(given) = &velocities {
-            if given.len() != positions.len() {
-                return Err(PyValueError::new_err(format!(
-                    "got {} positions but {} velocities",
-                    positions.len(),
-                    given.len()
-                )));
-            }
+        if let Some(given) = &velocities
+            && given.len() != positions.len()
+        {
+            return Err(PyValueError::new_err(format!(
+                "got {} positions but {} velocities",
+                positions.len(),
+                given.len()
+            )));
         }
         for (index, point) in positions.iter().enumerate() {
             check_position(point.0, point.1, self.cell_size)?;

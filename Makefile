@@ -83,8 +83,8 @@ test-rust:  ## Run the Rust crate's unit tests
 	LD_LIBRARY_PATH="$(PYLIB):$$LD_LIBRARY_PATH" \
 	cargo test --lib --no-default-features --features audio-output,gamepads
 
-lint-rust:  ## Check that every unsafe block in the Rust crate says why it is sound
-	cargo clippy --release --all-features -- -A clippy::all -D clippy::undocumented_unsafe_blocks
+lint-rust:  ## Run Clippy on the Rust crate, its tests included
+	cargo clippy --release --all-features --all-targets -- -D warnings
 
 format:  ## Format code
 	uv run ruff format .

@@ -9,22 +9,19 @@
 use std::net::{SocketAddr, UdpSocket};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use super::core::Core;
+use super::link::{self, lock};
+
+pub type UdpCore = link::Core<SocketAddr>;
 
 /// `renet` spends its byte budget per tick, so this also paces sends.
 pub const TICK: Duration = Duration::from_micros(8_333);
 /// Over any real MTU, so a datagram too large for the protocol arrives whole
 /// and is rejected, rather than being truncated into something plausible.
 const RECEIVE_BUFFER_BYTES: usize = 2048;
-
-/// A panic elsewhere must not stop the rest of the network working.
-pub fn lock(core: &Mutex<Core>) -> MutexGuard<'_, Core> {
-    core.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
 
 pub struct SocketThread {
     stop: Arc<AtomicBool>,
@@ -33,7 +30,7 @@ pub struct SocketThread {
 }
 
 impl SocketThread {
-    pub fn start(core: Arc<Mutex<Core>>, bind: SocketAddr) -> std::io::Result<Self> {
+    pub fn start(core: Arc<Mutex<UdpCore>>, bind: SocketAddr) -> std::io::Result<Self> {
         let socket = UdpSocket::bind(bind)?;
         #[cfg(unix)]
         socket.set_nonblocking(true)?;
@@ -56,7 +53,7 @@ impl SocketThread {
     }
 }
 
-fn run(core: &Mutex<Core>, socket: &UdpSocket, stop: &AtomicBool) {
+fn run(core: &Mutex<UdpCore>, socket: &UdpSocket, stop: &AtomicBool) {
     // The core guards each peer. This is the last line behind that: if the loop
     // itself dies, Python is told, because a thread that vanished silently is
     // exactly what the plan forbids.
@@ -98,7 +95,7 @@ fn receive(
     socket.recv_from(buffer)
 }
 
-fn pump(core: &Mutex<Core>, socket: &UdpSocket, stop: &AtomicBool) {
+fn pump(core: &Mutex<UdpCore>, socket: &UdpSocket, stop: &AtomicBool) {
     let mut buffer = [0u8; RECEIVE_BUFFER_BYTES];
     let mut last_tick = Instant::now();
     while !stop.load(Ordering::Acquire) {

@@ -286,11 +286,10 @@ impl NativeFlockingSolver {
         enabled: &[bool],
         integrate: bool,
     ) {
-        let count = enabled.len();
         let steering_dt = dt * groups as f64;
 
-        for slot in 0..count {
-            if !enabled[slot] {
+        for (slot, &enabled) in enabled.iter().enumerate() {
+            if !enabled {
                 continue;
             }
 
@@ -398,7 +397,7 @@ fn row_problem(row: &[f64], enabled: bool) -> Option<String> {
         return Some(format!("a mass of {}; it must be finite and positive", row[6]));
     }
     // Infinite is a force with no limit.
-    if !(row[5] >= 0.0) {
+    if row[5] < 0.0 || row[5].is_nan() {
         return Some(format!("a max_force of {}; it must be zero or more", row[5]));
     }
     for (column, name) in NOT_NEGATIVE {
@@ -460,7 +459,7 @@ impl NativeFlockingSolver {
         enabled: Vec<bool>,
         integrate: bool,
     ) -> PyResult<Vec<(Point, Point)>> {
-        if agents.len() % STRIDE != 0 {
+        if !agents.len().is_multiple_of(STRIDE) {
             return Err(PyValueError::new_err(format!(
                 "agents has {} floats, which is not a multiple of the {STRIDE}-float \
                  stride; see FlockingSystem._pack",
@@ -491,7 +490,7 @@ impl NativeFlockingSolver {
                 "groups must be at least 1; FlockingSystem clamps it",
             ));
         }
-        for (slot, row) in agents.chunks_exact(STRIDE).enumerate() {
+        for (slot, row) in agents.as_chunks::<STRIDE>().0.iter().enumerate() {
             if let Some(problem) = row_problem(row, enabled[slot]) {
                 return Err(PyValueError::new_err(format!("agent {slot} has {problem}")));
             }

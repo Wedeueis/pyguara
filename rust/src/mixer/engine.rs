@@ -170,7 +170,7 @@ impl Voice {
     fn mix_samples(&mut self, samples: &[f32], out: &mut [f32]) {
         let back = self.loop_start as usize;
         let mut seam = self.seam();
-        for frame in out.chunks_exact_mut(2) {
+        for frame in out.as_chunks_mut::<2>().0 {
             if self.cursor >= self.loop_end {
                 if !self.wrap() {
                     self.finished = true;
@@ -221,9 +221,9 @@ impl Track {
             // The ring holds a whole number of frames, so none is split.
             let (first, second) = chunk.as_slices();
             let decoded = first.chunks_exact(width).chain(second.chunks_exact(width));
-            for (frame, layers) in out.chunks_exact_mut(2).zip(decoded) {
+            for (frame, layers) in out.as_chunks_mut::<2>().0.iter_mut().zip(decoded) {
                 let gain = self.gain * self.fade.as_mut().map_or(1.0, Fade::next);
-                for (pair, level) in layers.chunks_exact(2).zip(&mut self.levels) {
+                for (pair, level) in layers.as_chunks::<2>().0.iter().zip(&mut self.levels) {
                     let gain = gain * level.next();
                     frame[0] += pair[0] * gain;
                     frame[1] += pair[1] * gain;
@@ -438,7 +438,8 @@ impl Engine {
             music.fill(0.0);
             missed = tracks.map(|track| track.mix_into(music)).sum();
             // The duck moves a frame at a time, so a dip is a ramp, not a step.
-            for (frame, heard) in out.chunks_exact_mut(2).zip(music.chunks_exact(2)) {
+            let heard = music.as_chunks::<2>().0;
+            for (frame, heard) in out.as_chunks_mut::<2>().0.iter_mut().zip(heard) {
                 if self.duck < target {
                     self.duck = (self.duck + attack).min(target);
                 } else if self.duck > target {
@@ -531,7 +532,7 @@ mod tests {
     fn left(engine: &mut Engine, frames: usize) -> Vec<f32> {
         let mut out = vec![0.0; frames * 2];
         engine.render(&mut out);
-        out.chunks_exact(2).map(|frame| frame[0]).collect()
+        out.as_chunks::<2>().0.iter().map(|frame| frame[0]).collect()
     }
 
     #[test]
@@ -552,7 +553,7 @@ mod tests {
         send(&mut link, Command::FadeMusic(700));
         // More than one block, so sounds start, duck, fade and end in here.
         let mut out = vec![0.0; BLOCK * 6];
-        let touched = crate::allocations(|| engine.render(&mut out));
+        let touched = crate::counting::allocations(|| engine.render(&mut out));
         assert_eq!(touched, 0);
         assert!(engine.voices.is_empty() && engine.tracks.is_empty());
         let ended = std::iter::from_fn(|| link.retired.pop().ok()).count();

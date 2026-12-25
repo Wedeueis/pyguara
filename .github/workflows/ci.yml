@@ -65,7 +65,9 @@ jobs:
       # every job that installs the project needs a toolchain now, and the
       # cache is what keeps that from costing a minute each time.
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+        # A release of its own: each new Clippy has new lints, which would
+        # fail a pull request that changed nothing.
+        uses: dtolnay/rust-toolchain@1.99.0
         with:
           components: clippy
 
@@ -88,7 +90,7 @@ jobs:
       - name: Linting (Ruff)
         run: make lint
 
-      - name: Unsafe blocks say why (Clippy)
+      - name: Linting (Clippy)
         run: make lint-rust
 
       - name: Unit tests of the crate

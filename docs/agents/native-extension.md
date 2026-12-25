@@ -294,9 +294,15 @@ See `docs/adr/0003-native-core-spike.md` for why this is an accelerator
 rather than a rewrite, and `0006-shipping-the-native-extension.md` for why
 it ships in the wheel and what that costs.
 
+**`make lint-rust` runs Clippy with its default lints**, on the tests too, and
+any warning fails it, in CI as well. CI names the release of Rust it uses for
+this, so a new Clippy's lints arrive when somebody raises that number. Answer
+a finding in the code; `#[allow]` one only where the lint is wrong about it,
+as `too_many_arguments` is about a method Python calls with keywords.
+
 **Unsafe code says why it is sound.** The crate denies
-`unsafe_op_in_unsafe_fn` and warns on `clippy::undocumented_unsafe_blocks`;
-`make lint-rust`, run in CI, makes the second an error. Each `unsafe` block
+`unsafe_op_in_unsafe_fn` and warns on `clippy::undocumented_unsafe_blocks`,
+which `make lint-rust` makes an error. Each `unsafe` block
 and `unsafe impl` carries a `// SAFETY:` comment naming the invariant it
 relies on. Most of the crate's `unsafe` is in two places:
 

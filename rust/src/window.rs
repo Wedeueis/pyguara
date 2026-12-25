@@ -225,10 +225,10 @@ pub fn keycode_table() -> Vec<(&'static str, i64)> {
 /// unshifted character otherwise, which is what SDL does: `A` on an AZERTY
 /// layout is `q`'s key, and reports `a`.
 fn keycode(physical: PhysicalKey, unmodified: &Key) -> Option<i64> {
-    if let PhysicalKey::Code(code) = physical {
-        if let Some(found) = physical_keycode(code) {
-            return Some(found);
-        }
+    if let PhysicalKey::Code(code) = physical
+        && let Some(found) = physical_keycode(code)
+    {
+        return Some(found);
     }
     match unmodified {
         Key::Character(text) => text
@@ -283,14 +283,14 @@ impl ApplicationHandler for App {
                     return;
                 }
                 let pressed = event.state == ElementState::Pressed;
-                if pressed {
-                    if let Some(text) = &event.text {
-                        // Control characters are keys, not text: Return,
-                        // Backspace and Tab arrive as their key codes.
-                        let printable: String = text.chars().filter(|c| !c.is_control()).collect();
-                        if !printable.is_empty() {
-                            inbox.events.push(Event::Text(printable));
-                        }
+                if pressed
+                    && let Some(text) = &event.text
+                {
+                    // Control characters are keys, not text: Return,
+                    // Backspace and Tab arrive as their key codes.
+                    let printable: String = text.chars().filter(|c| !c.is_control()).collect();
+                    if !printable.is_empty() {
+                        inbox.events.push(Event::Text(printable));
                     }
                 }
                 // SDL as pygame opened it reports no key repeat, so a held
@@ -526,12 +526,12 @@ impl NativeWindow {
             .with_resizable(resizable)
             .with_decorations(!borderless)
             .with_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)));
-        if let Some(named) = window_system {
-            if named != "x11" && named != "wayland" {
-                return Err(PyValueError::new_err(format!(
-                    "window_system must be 'x11' or 'wayland', not {named:?}"
-                )));
-            }
+        if let Some(named) = window_system
+            && named != "x11" && named != "wayland"
+        {
+            return Err(PyValueError::new_err(format!(
+                "window_system must be 'x11' or 'wayland', not {named:?}"
+            )));
         }
         with_platform(window_system, |platform| {
             // The loop outlives windows and keeps the system it was made on.
@@ -758,10 +758,10 @@ impl Drop for NativeWindow {
         // At the end of the thread the loop may be gone already, and a pump
         // that dropped this holds it: it has nothing left to forget then.
         let _ = PLATFORM.try_with(|cell| {
-            if let Ok(mut slot) = cell.try_borrow_mut() {
-                if let Some(platform) = slot.as_mut() {
-                    platform.app.inboxes.remove(&self.id);
-                }
+            if let Ok(mut slot) = cell.try_borrow_mut()
+                && let Some(platform) = slot.as_mut()
+            {
+                platform.app.inboxes.remove(&self.id);
             }
         });
     }

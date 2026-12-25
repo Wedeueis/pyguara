@@ -245,10 +245,10 @@ impl NativeFlowField {
             self.neighbors(visit.node.0, visit.node.1, &mut out);
             for &neighbor in &out {
                 let new_cost = visit.cost + self.step_cost(visit.node, neighbor);
-                if let Some(limit) = max_cost {
-                    if new_cost > limit {
-                        continue;
-                    }
+                if let Some(limit) = max_cost
+                    && new_cost > limit
+                {
+                    continue;
                 }
                 let i = self.index(neighbor.0, neighbor.1);
                 if self.reached[i] && new_cost >= self.cost[i] {
@@ -370,7 +370,7 @@ impl NativeFlowField {
         }
         // A route through a negative weight is cheaper every time round, and
         // nothing compares below NaN: the sweep would not end on either.
-        if let Some(cell) = weights.iter().position(|weight| !(*weight >= 0.0)) {
+        if let Some(cell) = weights.iter().position(|weight| *weight < 0.0 || weight.is_nan()) {
             return Err(PyValueError::new_err(format!(
                 "the weight of cell ({}, {}) is {}; a weight is zero or more",
                 cell % width as usize,
@@ -513,10 +513,7 @@ impl NativeFlowField {
     /// Infinity for a cell the sweep did not reach, matching
     /// `dict.get(cell, math.inf)`.
     fn cost_at(&self, x: i32, y: i32) -> f64 {
-        match self.known_cost((x, y)) {
-            Some(cost) => cost,
-            None => f64::INFINITY,
-        }
+        self.known_cost((x, y)).unwrap_or(f64::INFINITY)
     }
 
     /// Whether the last `recompute` reached `(x, y)` at all.
@@ -526,5 +523,67 @@ impl NativeFlowField {
     /// map at infinity.
     fn is_reached(&self, x: i32, y: i32) -> bool {
         self.known_cost((x, y)).is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn field(width: i32, height: i32, walls: &[(i32, i32)]) -> NativeFlowField {
+        let mut field = NativeFlowField::new();
+        let cells = (width * height) as usize;
+        (field.width, field.height) = (width, height);
+        field.blocked = vec![false; cells];
+        for &(x, y) in walls {
+            let index = field.index(x, y);
+            field.blocked[index] = true;
+        }
+        field.weights = vec![1.0; cells];
+        field.cost = vec![f64::INFINITY; cells];
+        field.reached = vec![false; cells];
+        field.next = vec![-1; cells];
+        field
+    }
+
+    #[test]
+    fn every_step_leads_downhill_to_the_goal() {
+        let mut field = field(9, 7, &[(4, 1), (4, 2), (4, 3), (4, 4), (4, 5), (4, 6)]);
+        field.sweep(&[(8, 6)], None);
+        let (mut at, mut steps) = ((0, 6), 0);
+        while let Some(next) = field.next_cell(at.0, at.1) {
+            assert!(field.cost_at(next.0, next.1) < field.cost_at(at.0, at.1));
+            assert!(field.walkable(next.0, next.1));
+            at = next;
+            steps += 1;
+        }
+        // Up, through the one gap at the top, and down again.
+        assert_eq!((at, steps), ((8, 6), 14));
+    }
+
+    #[test]
+    fn no_step_cuts_a_corner() {
+        let mut field = field(2, 2, &[(1, 0)]);
+        field.sweep(&[(1, 1)], None);
+        assert_eq!(field.next_cell(0, 0), Some((0, 1)));
+        assert_eq!(field.cost_at(0, 0), 2.0);
+    }
+
+    #[test]
+    fn what_is_walled_off_or_too_far_is_not_reached() {
+        let mut field = field(5, 1, &[(3, 0)]);
+        field.sweep(&[(0, 0)], Some(1.0));
+        let reached: Vec<bool> = (0..5).map(|x| field.is_reached(x, 0)).collect();
+        assert_eq!(reached, [true, true, false, false, false]);
+        assert_eq!(field.cost_at(4, 0), f64::INFINITY);
+    }
+
+    #[test]
+    fn a_goal_off_the_grid_is_led_to_its_edge() {
+        let mut field = field(3, 1, &[]);
+        field.sweep(&[(-1, 0), (i32::MAX, i32::MIN)], None);
+        assert_eq!([0, 1, 2].map(|x| field.cost_at(x, 0)), [1.0, 2.0, 3.0]);
+        assert_eq!(field.next_cell(2, 0), Some((1, 0)));
+        assert!(field.is_reached(-1, 0));
     }
 }

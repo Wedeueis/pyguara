@@ -16,7 +16,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -38,7 +38,7 @@ from pyguara.studio.model.snapshot import (
 logger = get_logger(__name__)
 
 
-class EditorMode(str, Enum):
+class EditorMode(StrEnum):
     """Whether the scene is being edited or the game is being played.
 
     The scene being edited and the game being run are not the same thing
@@ -55,7 +55,7 @@ class EditorMode(str, Enum):
     Stop puts the scene back as it was."""
 
 
-class ApprovalMode(str, Enum):
+class ApprovalMode(StrEnum):
     """How an edit requested by an actor is handled.
 
     A `str` enum so it crosses a JSON boundary without an encoder hook --

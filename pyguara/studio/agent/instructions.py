@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 import tomllib
 from dataclasses import dataclass
-from enum import Enum
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -49,7 +49,7 @@ CURSOR_RULE_PATH = ".cursor/rules/pyguara.mdc"
 """Cursor's rule file. The directory format; `.cursorrules` is legacy."""
 
 
-class ShimKind(str, Enum):
+class ShimKind(StrEnum):
     """Which tool a shim file is for."""
 
     CLAUDE = "claude"

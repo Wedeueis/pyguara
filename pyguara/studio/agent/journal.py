@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +24,7 @@ from pyguara.log import get_logger
 logger = get_logger(__name__)
 
 
-class Actor(str, Enum):
+class Actor(StrEnum):
     """Who asked for an entry.
 
     A `str` enum so it serializes as its own name with no encoder hook.

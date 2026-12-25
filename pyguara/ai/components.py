@@ -1,7 +1,7 @@
 """ECS components for AI."""
 
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import StrEnum
 from typing import TYPE_CHECKING, Optional
 
 from pyguara.ai.blackboard import Blackboard
@@ -13,7 +13,7 @@ if TYPE_CHECKING:
     from pyguara.ai.behavior_tree import BehaviorTree
 
 
-class SteeringBehaviorType(str, Enum):
+class SteeringBehaviorType(StrEnum):
     """Steering behavior a ``SteeringAgent`` runs each frame.
 
     Subclasses ``str`` so an agent constructed with a plain string

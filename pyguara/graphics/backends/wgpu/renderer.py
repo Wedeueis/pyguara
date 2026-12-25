@@ -52,7 +52,7 @@ def _settle(center: float, drawn: float) -> float:
 
     An odd-sized image centred on a whole pixel is such a one, and which
     texel its pixels show would be decided by rounding error. `settle` in
-    `rust/src/gpu.rs` is the same.
+    `rust/src/gpu/primitives.rs` is the same.
     """
     edge = center - abs(drawn) / 2
     if abs(edge - math.floor(edge) - 0.5) < 1e-3:

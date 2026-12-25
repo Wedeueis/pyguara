@@ -250,7 +250,6 @@ impl Face {
             HintingOptions::default(),
         )
         .map_err(|error| PyOSError::new_err(format!("the font cannot be hinted: {error}")))?;
-        drop(font);
         Ok(Self { data, index, hinting })
     }
 }
@@ -304,7 +303,6 @@ impl NativeFont {
         let descent = ascent - (metrics.ascent - metrics.descent).ceil() as i32;
         let line = (metrics.ascent - metrics.descent + metrics.leading).ceil() as i32;
         let scale = px / f32::from(metrics.units_per_em.max(1));
-        drop(font);
         Ok(Self {
             id: next_id(),
             faces: vec![face],

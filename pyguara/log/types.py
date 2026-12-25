@@ -1,7 +1,7 @@
 """Type definitions for the Logging System."""
 
 import logging
-from enum import Enum, IntEnum
+from enum import IntEnum, StrEnum
 
 
 class LogLevel(IntEnum):
@@ -14,7 +14,7 @@ class LogLevel(IntEnum):
     CRITICAL = logging.CRITICAL
 
 
-class LogCategory(str, Enum):
+class LogCategory(StrEnum):
     """Subsystem tag carried on every record, for filtering and routing.
 
     Orthogonal to `LogLevel`: a category says *where* a message came from,

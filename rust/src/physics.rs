@@ -389,10 +389,10 @@ impl NativePhysicsWorld {
             now.insert(key, Touch::still(owners, (sensor(key.0), sensor(key.1))));
         }
         for &suppressed in &self.suppressed {
-            if !now.contains_key(&suppressed) && self.overlap(suppressed.0, suppressed.1) {
-                if let Some(owners) = self.owners(suppressed) {
-                    now.insert(suppressed, Touch::still(owners, (false, false)));
-                }
+            if !now.contains_key(&suppressed) && self.overlap(suppressed.0, suppressed.1)
+                && let Some(owners) = self.owners(suppressed)
+            {
+                now.insert(suppressed, Touch::still(owners, (false, false)));
             }
         }
         now
@@ -794,11 +794,11 @@ impl NativePhysicsWorld {
             self.world.remove_collider(collider);
         }
         let body = Self::body_handle(handle);
-        if let Some(rigid) = self.world.bodies.get_mut(body) {
-            if rigid.is_dynamic() && mass > 0.0 {
-                rigid.set_additional_mass(mass, true);
-                self.pending_mass.insert(body, mass);
-            }
+        if let Some(rigid) = self.world.bodies.get_mut(body)
+            && rigid.is_dynamic() && mass > 0.0
+        {
+            rigid.set_additional_mass(mass, true);
+            self.pending_mass.insert(body, mass);
         }
         self.stale = true;
         Ok(())

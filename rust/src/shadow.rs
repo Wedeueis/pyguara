@@ -20,14 +20,16 @@ const LIGHT: usize = 3;
 /// for less, handing them out costs more than it saves.
 const SHARED_WORK: usize = 10_000;
 
+type Directions = Arc<[(f32, f32)]>;
+
 /// The cosine and sine of each column's middle, kept from the last call.
-fn directions(columns: usize) -> Arc<[(f32, f32)]> {
-    static KEPT: Mutex<Option<Arc<[(f32, f32)]>>> = Mutex::new(None);
+fn directions(columns: usize) -> Directions {
+    static KEPT: Mutex<Option<Directions>> = Mutex::new(None);
     let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
     match &*kept {
         Some(found) if found.len() == columns => found.clone(),
         _ => {
-            let made: Arc<[(f32, f32)]> = (0..columns)
+            let made: Directions = (0..columns)
                 .map(|column| {
                     let angle = (column as f32 + 0.5) * TAU / columns as f32;
                     (angle.cos(), angle.sin())
@@ -40,15 +42,17 @@ fn directions(columns: usize) -> Arc<[(f32, f32)]> {
 }
 
 fn floats(data: &[u8], columns: usize, what: &str) -> PyResult<Vec<f32>> {
-    if data.len() % (columns * 4) != 0 {
+    if !data.len().is_multiple_of(columns * 4) {
         return Err(PyValueError::new_err(format!(
             "{what} are rows of {columns} floats; {} bytes is not a whole number of them",
             data.len()
         )));
     }
     let values: Vec<f32> = data
-        .chunks_exact(4)
-        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&bytes| f32::from_le_bytes(bytes))
         .collect();
     if values.iter().any(|v| !v.is_finite()) {
         return Err(PyValueError::new_err(format!("{what} must be finite numbers")));
@@ -72,7 +76,9 @@ fn point(points: &[f32], index: usize) -> (f32, f32) {
 
 fn read_outlines(rows: &[f32], points: &[f32]) -> PyResult<Vec<Outline>> {
     let held = points.len() / POINT;
-    rows.chunks_exact(OUTLINE)
+    rows.as_chunks::<OUTLINE>()
+        .0
+        .iter()
         .map(|row| {
             let (first, count) = (row[0] as usize, row[1] as usize);
             if row[0] < 0.0 || count < 2 || first + count > held {
@@ -217,11 +223,11 @@ pub fn light_reach<'py>(
         let outlines = read_outlines(&floats(outlines, OUTLINE, "outlines")?, &points)?;
         let lights = floats(lights, LIGHT, "lights")?;
         let directions = directions(columns);
-        let row = |light: &[f32]| reach(light, &outlines, &points, &directions);
+        let row = |light: &[f32; LIGHT]| reach(light, &outlines, &points, &directions);
         let found: Vec<Option<Vec<u8>>> = if lights.len() / LIGHT * outlines.len() < SHARED_WORK {
-            lights.chunks_exact(LIGHT).map(row).collect()
+            lights.as_chunks().0.iter().map(row).collect()
         } else {
-            lights.par_chunks_exact(LIGHT).map(row).collect()
+            lights.as_chunks().0.par_iter().map(row).collect()
         };
         let pixels = found.iter().flatten().map(Vec::as_slice).collect::<Vec<_>>().concat();
         Ok((found, pixels))
