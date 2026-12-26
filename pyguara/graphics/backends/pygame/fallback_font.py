@@ -121,16 +121,17 @@ class FallbackFont:
         runs = self.runs(text)
         if len(runs) == 1 and runs[0][0] is self.primary:
             return self.primary.render(text, antialias, color, background)
-        width, height = self.size(text)
-        surface = pygame.Surface((max(width, 1), height), pygame.SRCALPHA)
+        widths = [font.size(run)[0] for font, run in runs]
+        size = (max(sum(widths), 1), self.primary.get_height())
+        surface = pygame.Surface(size, pygame.SRCALPHA)
         if background is not None:
             surface.fill(background)
         x = 0
         ascent = self.primary.get_ascent()
-        for font, run in runs:
+        for (font, run), width in zip(runs, widths, strict=True):
             drawn = font.render(run, antialias, color)
             surface.blit(drawn, (x, ascent - font.get_ascent()))
-            x += font.size(run)[0]
+            x += width
         return surface
 
     def get_height(self) -> int:

@@ -38,8 +38,8 @@ The rendering process within each pass follows these stages:
     wholly outside the camera's view; see [Culling](#culling).
 2.  **Queueing**: Items are stored in a `RenderQueue`.
 3.  **Sorting**: The queue is sorted by **layer, sort group, depth, material**
-    — in that order. See [Depth ordering](#depth-ordering).
-4.  **Batching**: The `Batcher` groups compatible draw calls (same material) into `RenderBatch` objects.
+    — in that order, then by texture. See [Depth ordering](#depth-ordering).
+4.  **Batching**: The `Batcher` groups compatible draw calls (same texture and material) into `RenderBatch` objects.
 5.  **Execution**: The backend (e.g., `WgpuRenderer`) executes the batches.
 
 ## Culling
@@ -73,7 +73,7 @@ the same sprites as a `RenderBatch`. See
 
 ## Depth ordering
 
-Four keys, most significant first:
+Most significant first:
 
 | Key | What it is for |
 | --- | --- |
@@ -81,6 +81,7 @@ Four keys, most significant first:
 | `sort_group` | A cluster that must sort as one unit within its layer |
 | depth | `z_index`, or world Y when `y_sort` is on |
 | material | Groups by shader **among things already at equal depth** |
+| texture, then blending | Groups by texture among things alike in all of the above, in the order each texture was first submitted |
 
 ### Y-sort
 
@@ -121,8 +122,11 @@ different materials drew in material order rather than depth order — y-sorting
 could not have worked at all in a scene with more than one material.
 
 Depth is a correctness constraint and batching is an optimisation, so depth
-wins. Material still breaks ties at equal depth, which is where the batching
-actually comes from: a tilemap row, a crowd of identical particles.
+wins. Material and texture break ties at equal depth, which is where the
+batching actually comes from: a tilemap row, a crowd of identical particles.
+
+So give two sprites that overlap different depths, or different sort groups,
+if one has to be in front: at equal depth, submitting it later is not enough.
 
 ## Material System
 
@@ -338,7 +342,7 @@ Shipped effects:
 
 | Effect | What it does |
 | --- | --- |
-| `BloomEffect` | Bleeds a halo out of anything past a brightness threshold: faint just past it, full from 1.5 times it. |
+| `BloomEffect` | Bleeds a halo out of anything past a brightness threshold: faint just past it, full from 1.5 times it. Worked out at half the screen's width and height. |
 | `HeatHazeEffect` | Refracts the frame with rising hot air, with dust drifting through it. `gust()` kicks up a cloud that settles on its own. |
 | `StormEffect` | Procedural rain, sheet lightning and forked bolts. |
 | `VignetteEffect` | Darkens the edges of the frame. |
@@ -549,7 +553,7 @@ fonts.set_fallback_fonts([
 - **Put the face for the player's language first.** Chinese and Japanese
   share Han characters but draw some of them differently, so `直` from the
   Chinese face looks wrong to a Japanese reader. Set the list again when
-  the language changes; both renderers redraw their cached text.
+  the language changes; both renderers draw their glyphs again.
 - **Line height stays Liberation Sans's**, so a label does not grow
   because it holds a CJK character. Noto Sans CJK fits inside it.
 - **Single-face `.ttf` or `.otf` files only**, not `.ttc` collections: the

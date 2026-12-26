@@ -76,13 +76,16 @@ pub fn premultiply_rgba<'py>(py: Python<'py>, pixels: &[u8]) -> PyResult<Bound<'
             pixels.len()
         )));
     }
-    let mut out = pixels.to_vec();
-    for pixel in out.chunks_exact_mut(4) {
-        let alpha = u32::from(pixel[3]);
-        for channel in &mut pixel[..3] {
-            *channel = (u32::from(*channel) * alpha / 255) as u8;
+    let out = py.detach(|| {
+        let mut out = pixels.to_vec();
+        for pixel in out.chunks_exact_mut(4) {
+            let alpha = u32::from(pixel[3]);
+            for channel in &mut pixel[..3] {
+                *channel = (u32::from(*channel) * alpha / 255) as u8;
+            }
         }
-    }
+        out
+    });
     Ok(PyBytes::new(py, &out))
 }
 

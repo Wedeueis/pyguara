@@ -71,8 +71,7 @@ def test_a_gpu_error_raises_and_the_next_frame_is_drawn(frame: GpuFrame) -> None
     # More uniforms than a GPU binds at once: only its own validation says so.
     size = 1 << 17
     effect = frame.gpu.create_effect(shader.wgsl_source(), 0, size)
-    with pytest.raises(RuntimeError, match="the GPU reported"):
-        frame.gpu.fullscreen(effect, 0, [], bytes(size), 0, None, None)
+    frame.gpu.fullscreen(effect, 0, [], bytes(size), 0, None, None)
     with pytest.raises(RuntimeError, match="the GPU reported"):
         frame.gpu.end_frame()
 

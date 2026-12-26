@@ -1037,30 +1037,6 @@ class TestTheFrameItself:
 
         assert frame.gpu.texture_count == before + 1
 
-    def test_an_evicted_string_still_draws_in_the_frame_that_evicted_it(
-        self, wgpu: Any, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # The first string is pushed, then pushed out of the cache by the
-        # second, before the frame is drawn. Freeing it at once would drop
-        # it from the frame it was already in.
-        from pyguara.graphics.backends.wgpu import frame as frame_module
-
-        monkeypatch.setattr(frame_module, "TEXT_CACHE_LIMIT", 1)
-        frame = wgpu.GpuFrame(120, 40)
-        frame.gpu.clear(0, 0, 0, 255)
-        renderer = wgpu.WgpuRenderer(frame)
-
-        renderer.draw_text("first", Vector2(2, 2), WHITE, 20)
-        renderer.draw_text("second", Vector2(60, 2), WHITE, 20)
-        held = frame.gpu.texture_count
-        frame.gpu.end_frame()
-        pixels = frame.gpu.read_pixels()
-        frame.after_frame()
-
-        left_half = sum(pixels[(y * 120 + x) * 4] for y in range(40) for x in range(55))
-        assert left_half > 0
-        assert frame.gpu.texture_count == held - 1
-
     def test_a_collected_image_frees_its_texture(self, wgpu: Any) -> None:
         import gc
 

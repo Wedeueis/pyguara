@@ -264,3 +264,100 @@ def test_no_light_comes_out_behind_a_wall_at_any_angle() -> None:
             out = np.isfinite(far[:, 1])
             assert out.any()
             assert (seen[out] <= far[out, 1] + 0.05).all(), (name, light)
+
+
+def _scattered(outlines: int, lights: int) -> tuple[bytes, bytes, np.ndarray]:
+    random = np.random.default_rng(3)
+    corners = np.array([(0, 0), (30, 0), (30, 30), (0, 30)], "<f4")
+    points = np.concatenate([corners + at for at in random.random((outlines, 2)) * 900])
+    rows = [(4 * index, 4, 1, 5) for index in range(outlines)]
+    places = np.column_stack((random.random((lights, 2)) * 900, np.full(lights, 150)))
+    return (
+        points.astype("<f4").tobytes(),
+        np.array(rows, "<f4").tobytes(),
+        places.astype("<f4"),
+    )
+
+
+def test_many_lights_at_once_reach_as_far_as_each_alone() -> None:
+    light_reach = require_extension("tests").light_reach
+    points, outlines, lights = _scattered(100, 40)
+
+    pixels, rows = light_reach(points, outlines, lights.tobytes(), 256)
+
+    alone = [light_reach(points, outlines, light.tobytes(), 256) for light in lights]
+    assert b"".join(found for found, _ in alone) == pixels
+    blocked = [row for _, (row,) in alone]
+    assert [min(row, 0) for row in rows] == blocked
+    assert [row for row in rows if row >= 0] == list(range(blocked.count(0)))
+
+
+@pytest.mark.parametrize("turned", [0.0, 0.7])
+def test_leaving_out_what_no_light_reaches_changes_no_shadow(turned: float) -> None:
+    from pyguara.ecs.manager import EntityManager
+    from pyguara.graphics.components.camera import Camera2D
+    from pyguara.graphics.lighting.light_system import LightingSystem
+    from pyguara.graphics.pipeline.viewport import Viewport
+
+    entities = EntityManager()
+    lighting = LightingSystem(entities)
+    random = np.random.default_rng(5)
+    for index, (x, y) in enumerate(random.random((200, 2)) * 2000):
+        entity = entities.create_entity()
+        entity.add_component(
+            Transform(
+                position=Vector2(x, y),
+                rotation=index * 0.3,
+                scale=Vector2(1 + index % 3, 1),
+            )
+        )
+        square = [Vector2(-9, -9), Vector2(9, -9), Vector2(9, 9), Vector2(-9, 9)]
+        entity.add_component(LightOccluder(points=square, reach=2))
+    lighting.update(0.0)
+    camera, viewport = Camera2D(640, 480), Viewport(0, 0, 640, 480)
+    camera.position, camera.zoom = Vector2(1000, 1000), 1.5
+    camera.rotation = turned
+    light = np.array([300, 200, 180], "<f4")
+
+    every = lighting.occluders_on_screen(camera, viewport)
+    near = lighting.occluders_on_screen(camera, viewport, 1.0, (120, 20, 480, 380))
+    nothing = lighting.occluders_on_screen(
+        camera, viewport, 1.0, (9000, 9000, 9001, 9001)
+    )
+
+    assert every is not None and near is not None and nothing is None
+    assert 0 < len(near.outlines) < len(every.outlines) / 4
+    light_reach = require_extension("tests").light_reach
+    reaches = [
+        light_reach(
+            found.points.tobytes(), found.outlines.tobytes(), light.tobytes(), 512
+        )
+        for found in (every, near)
+    ]
+    assert reaches[0][1] == [0]
+    assert reaches[0] == reaches[1]
+
+
+def test_a_light_off_the_screen_is_not_drawn() -> None:
+    from pyguara.graphics.lighting.components import LightType
+    from pyguara.graphics.lighting.light_system import LightData
+    from pyguara.graphics.pipeline.passes.light_pass import _shows
+    from pyguara.graphics.pipeline.viewport import Viewport
+
+    screen = Viewport(0, 0, 100, 100)
+
+    def light(x: float, y: float, kind: LightType = LightType.POINT) -> LightData:
+        return LightData(
+            position=Vector2(x, y),
+            radius=20,
+            color=(1, 1, 1),
+            intensity=1,
+            falloff=1,
+            light_type=float(kind.value),
+        )
+
+    assert _shows(light(50, 50), screen)
+    assert _shows(light(-19, 50), screen)
+    assert not _shows(light(-20, 50), screen)
+    assert not _shows(light(115, 115), screen), "only its box is on the screen"
+    assert _shows(light(-900, 0, LightType.DIRECTIONAL), screen)

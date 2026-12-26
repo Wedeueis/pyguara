@@ -9,7 +9,8 @@
 //! a scissor rectangle.
 //!
 //! **Order is the caller's.** Runs are drawn in the order primitives were
-//! pushed, and a run breaks only when the texture or the scissor changes.
+//! pushed, and a run breaks only when the texture, the scissor, the blending
+//! or the material changes. A shape samples no texture, so it breaks none.
 //! This is a painter's-order 2D renderer, like the two it replaces; there
 //! is no depth buffer to make order not matter.
 //!
@@ -40,10 +41,20 @@ use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
 use crate::table::NativeTableRows;
+use crate::text::NativeFont;
 
-/// The one texture every untextured primitive samples: a white pixel.
+mod arena;
+mod atlas;
+
+use arena::{Arena, Binding, Growing, Resource, Span};
+use atlas::{Atlas, Place};
+
+/// A white pixel: the texture of a run that samples none.
 const WHITE: u32 = 0;
 
+/// One colour, whatever the run's texture is: what `push` makes of a quad
+/// over the white pixel.
+const KIND_SOLID: f32 = -1.0;
 const KIND_QUAD: f32 = 0.0;
 const KIND_CIRCLE: f32 = 1.0;
 const KIND_ROUNDED: f32 = 2.0;
@@ -56,9 +67,6 @@ const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The target the frame is presented from, and drawn to by default.
 const MAIN: u32 = 0;
 
-/// Stride of one draw step's globals in the uniform buffer: the minimum
-/// dynamic-offset alignment every adapter accepts.
-const GLOBALS_STRIDE: u64 = 256;
 
 /// How a fullscreen pass combines with what its target already holds.
 const BLEND_REPLACE: u8 = 0;
@@ -130,9 +138,9 @@ const QUAD_IMAGE: &str = r"
 const QUAD_FRAGMENT: &str = r"
 @fragment
 fn fragment(in: Varying) -> @location(0) vec4<f32> {
-    // Sampled before any branch: a texture sample may not sit inside
-    // control flow that varies per fragment.
-    let texel = textureSample(image, image_sampler, in.uv);
+    if (in.params.x < -0.5) {
+        return in.color;
+    }
     if (in.params.x > 2.5) {
         // The same box with its edge spread over a pixel. The quad is a
         // pixel larger on each side, for the outer half of that edge.
@@ -164,7 +172,9 @@ fn fragment(in: Varying) -> @location(0) vec4<f32> {
         }
         return in.color;
     }
-    return in.color * texel;
+    // At a named level, for which level to read cannot be worked out inside a
+    // branch; the images have one.
+    return in.color * textureSampleLevel(image, image_sampler, in.uv, 0.0);
 }
 ";
 
@@ -427,9 +437,12 @@ enum Blend {
 
 /// A run of instances sharing a texture and a scissor rectangle.
 struct Run {
+    /// What its textured instances sample, `WHITE` while it has none.
     texture: u32,
+    /// Whether shapes, which sample nothing, are among textured instances.
+    mixed: bool,
     scissor: Option<[u32; 4]>,
-    /// Index into the frame's material bindings, or None for the default
+    /// Index into the frame's material uses, or None for the default
     /// fragment.
     material: Option<usize>,
     blend: Blend,
@@ -462,9 +475,10 @@ enum Step {
     Mesh {
         target: u32,
         pipeline: wgpu::RenderPipeline,
-        display: wgpu::BindGroup,
-        vertices: wgpu::Buffer,
-        indices: wgpu::Buffer,
+        /// Where the display rectangle is in the frame's uniforms.
+        display: u32,
+        vertices: Span,
+        indices: Span,
         draws: Vec<(wgpu::BindGroup, [u32; 4], u32, u32)>,
         clear: Option<wgpu::Color>,
     },
@@ -473,10 +487,12 @@ enum Step {
     Shader {
         target: u32,
         pipeline: wgpu::RenderPipeline,
-        group: wgpu::BindGroup,
+        binding: Binding,
+        /// Where its uniforms are, if it has any.
+        uniforms: Option<u32>,
         viewport: Option<[i64; 4]>,
         clear: Option<wgpu::Color>,
-        instances: Option<(wgpu::Buffer, u32)>,
+        instances: Option<(Span, u32)>,
     },
 }
 
@@ -502,18 +518,56 @@ struct Material {
     pipelines: QuadPipelines,
 }
 
+/// A material as some sprites are drawn with it.
+struct MaterialUse {
+    material: u32,
+    binding: Binding,
+    /// Where its uniforms are, if it has any.
+    uniforms: Option<u32>,
+}
+
 /// The quad pipeline by target format and blend.
 type QuadPipelines = HashMap<(wgpu::TextureFormat, Blend), wgpu::RenderPipeline>;
 
 struct Image {
-    // Held so the view and bind group stay valid; never read back.
-    _texture: wgpu::Texture,
+    texture: wgpu::Texture,
     /// For a material that samples this image as its second texture.
     view: wgpu::TextureView,
     smooth: bool,
     bind_group: wgpu::BindGroup,
     width: u32,
     height: u32,
+}
+
+/// Refuse pixels that are not a whole RGBA image of this size.
+fn check_pixels(width: u32, height: u32, pixels: &[u8]) -> PyResult<()> {
+    let expected = width as usize * height as usize * 4;
+    if pixels.len() != expected {
+        return Err(PyValueError::new_err(format!(
+            "a {width}x{height} RGBA image is {expected} bytes, got {}",
+            pixels.len()
+        )));
+    }
+    Ok(())
+}
+
+/// Write RGBA pixels into part of an image.
+fn write_pixels(queue: &wgpu::Queue, image: &Image, at: (u32, u32), size: (u32, u32), pixels: &[u8]) {
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &image.texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d { x: at.0, y: at.1, z: 0 },
+            aspect: wgpu::TextureAspect::All,
+        },
+        pixels,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(size.0 * 4),
+            rows_per_image: Some(size.1),
+        },
+        wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+    );
 }
 
 fn runtime_error(context: &str, error: impl std::fmt::Display) -> PyErr {
@@ -638,11 +692,12 @@ pub struct NativeGpu {
     /// Linear and wrapping, as ModernGL samples a framebuffer's texture:
     /// what a fullscreen pass reads its inputs through.
     input_sampler: wgpu::Sampler,
+    /// The size of what a step draws into, in its vertex stage.
     globals_layout: wgpu::BindGroupLayout,
-    globals: wgpu::Buffer,
-    globals_group: wgpu::BindGroup,
-    /// How many draw steps `globals` has room for.
-    globals_capacity: usize,
+    /// The frame's uniforms and geometry.
+    arena: Arena,
+    /// Where drawn glyphs are.
+    atlas: Atlas,
     /// Every target, the main one under `MAIN`.
     targets: HashMap<u32, Target>,
     next_target: u32,
@@ -652,21 +707,18 @@ pub struct NativeGpu {
     next_effect: u32,
     materials: HashMap<u32, Material>,
     next_material: u32,
-    /// The mesh pipeline's uniform layout, and its pipelines per format,
-    /// built the first time a mesh is drawn.
-    mesh_layout: Option<(wgpu::BindGroupLayout, HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>)>,
-    /// This frame's material uses: which material, and its bind group of
-    /// uniforms and texture. A run names one by index.
-    material_bindings: Vec<(u32, wgpu::BindGroup)>,
+    /// The mesh pipeline per target format, built the first time one is drawn.
+    mesh_pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
+    /// This frame's material uses. A run names one by index.
+    material_uses: Vec<MaterialUse>,
     /// Whether circles, lines and rounded corners have smooth edges.
     smooth: bool,
-    /// The binding pushes are made with, if any.
+    /// The material use pushes are made with, if any.
     current_material: Option<usize>,
     /// How pushes combine with the target.
     blend: Blend,
     instances: Vec<Instance>,
-    instance_buffer: wgpu::Buffer,
-    instance_capacity: usize,
+    instance_buffer: Growing,
     steps: Vec<Step>,
     scissor: Option<[u32; 4]>,
     /// What the main target is cleared to at the start of a frame.
@@ -788,28 +840,6 @@ fn make_quad_pipeline(
     })
 }
 
-fn make_globals(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, steps: usize) -> (wgpu::Buffer, wgpu::BindGroup) {
-    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("pyguara globals"),
-        size: GLOBALS_STRIDE * steps as u64,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("pyguara globals"),
-        layout,
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                buffer: &buffer,
-                offset: 0,
-                size: wgpu::BufferSize::new(16),
-            }),
-        }],
-    });
-    (buffer, group)
-}
-
 fn blend_state(blend: u8) -> Option<wgpu::BlendState> {
     match blend {
         BLEND_ADD => Some(wgpu::BlendState {
@@ -836,15 +866,6 @@ fn color(red: f64, green: f64, blue: f64, alpha: f64) -> wgpu::Color {
         b: blue,
         a: alpha,
     }
-}
-
-fn make_instance_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("pyguara instances"),
-        size: (capacity * std::mem::size_of::<Instance>()) as u64,
-        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    })
 }
 
 impl NativeGpu {
@@ -909,7 +930,7 @@ impl NativeGpu {
                 visibility: wgpu::ShaderStages::VERTEX,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
-                    // One slot per draw step: targets differ in size.
+                    // Its place in the frame's uniforms: targets differ in size.
                     has_dynamic_offset: true,
                     min_binding_size: None,
                 },
@@ -968,11 +989,15 @@ impl NativeGpu {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let globals_capacity = 16;
-        let (globals, globals_group) = make_globals(&device, &globals_layout, globals_capacity);
+        let arena = Arena::new(&device);
         let main = make_target(&device, width, height, TARGET_FORMAT);
         let instance_capacity = 4096;
-        let instance_buffer = make_instance_buffer(&device, instance_capacity);
+        let instance_buffer = Growing::new(
+            &device,
+            "pyguara instances",
+            wgpu::BufferUsages::VERTEX,
+            instance_capacity * std::mem::size_of::<Instance>(),
+        );
 
         let mut gpu = Self {
             device,
@@ -985,9 +1010,8 @@ impl NativeGpu {
             smooth_sampler,
             input_sampler,
             globals_layout,
-            globals,
-            globals_group,
-            globals_capacity,
+            arena,
+            atlas: Atlas::default(),
             targets: HashMap::from([(MAIN, main)]),
             next_target: 1,
             current: MAIN,
@@ -995,14 +1019,13 @@ impl NativeGpu {
             next_effect: 1,
             materials: HashMap::new(),
             next_material: 1,
-            mesh_layout: None,
-            material_bindings: Vec::new(),
+            mesh_pipelines: HashMap::new(),
+            material_uses: Vec::new(),
             smooth: false,
             current_material: None,
             blend: Blend::Over,
             instances: Vec::with_capacity(instance_capacity),
             instance_buffer,
-            instance_capacity,
             steps: Vec::new(),
             scissor: None,
             main_clear: wgpu::Color::BLACK,
@@ -1140,13 +1163,14 @@ impl NativeGpu {
 
     fn upload_image(&self, width: u32, height: u32, pixels: &[u8], smooth: bool) -> PyResult<Image> {
         Self::check_size(width, height)?;
-        let expected = width as usize * height as usize * 4;
-        if pixels.len() != expected {
-            return Err(PyValueError::new_err(format!(
-                "a {width}x{height} RGBA image is {expected} bytes, got {}",
-                pixels.len()
-            )));
-        }
+        check_pixels(width, height, pixels)?;
+        let image = self.make_image(width, height, smooth);
+        write_pixels(&self.queue, &image, (0, 0), (width, height), pixels);
+        Ok(image)
+    }
+
+    /// An image of this size, clear.
+    fn make_image(&self, width: u32, height: u32, smooth: bool) -> Image {
         let size = wgpu::Extent3d {
             width,
             height,
@@ -1162,21 +1186,6 @@ impl NativeGpu {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            pixels,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(width * 4),
-                rows_per_image: Some(height),
-            },
-            size,
-        );
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("pyguara image"),
@@ -1196,14 +1205,7 @@ impl NativeGpu {
                 },
             ],
         });
-        Ok(Image {
-            _texture: texture,
-            view,
-            smooth,
-            bind_group,
-            width,
-            height,
-        })
+        Image { texture, view, smooth, bind_group, width, height }
     }
 
     /// Validate and queue a shader step; what `fullscreen` and `instanced`
@@ -1218,7 +1220,7 @@ impl NativeGpu {
         blend: u8,
         viewport: Option<(i64, i64, i64, i64)>,
         clear: Option<(f64, f64, f64, f64)>,
-        instances: Option<(wgpu::Buffer, u32)>,
+        instances: Option<(&[u8], u32)>,
         images: &[u32],
     ) -> PyResult<()> {
         let largest = i64::from(self.device.limits().max_texture_dimension_2d);
@@ -1265,40 +1267,14 @@ impl NativeGpu {
             }
         }
         let pipeline = self.effect_pipeline(effect, format, blend)?;
-        let buffer = (wanted_bytes > 0).then(|| {
-            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("pyguara effect uniforms"),
-                size: wanted_bytes.next_multiple_of(16) as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let mut padded = uniforms.to_vec();
-            padded.resize(wanted_bytes.next_multiple_of(16), 0);
-            self.queue.write_buffer(&buffer, 0, &padded);
-            buffer
-        });
-        let mut entries = Vec::new();
-        if let Some(buffer) = &buffer {
-            entries.push(wgpu::BindGroupEntry {
-                binding: 0,
-                resource: buffer.as_entire_binding(),
-            });
+        let mut entries = vec![(1, Resource::Sampler(self.input_sampler.clone()))];
+        if wanted_bytes > 0 {
+            entries.push((0, Resource::Uniforms(Arena::padded(wanted_bytes))));
         }
-        entries.push(wgpu::BindGroupEntry {
-            binding: 1,
-            resource: wgpu::BindingResource::Sampler(&self.input_sampler),
-        });
-        for (index, view) in views.iter().enumerate() {
-            entries.push(wgpu::BindGroupEntry {
-                binding: 2 + index as u32,
-                resource: wgpu::BindingResource::TextureView(view),
-            });
-        }
-        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("pyguara effect"),
-            layout: &self.effects[&effect].group_layout,
-            entries: &entries,
-        });
+        entries.extend((2..).zip(views.into_iter().map(Resource::Texture)));
+        let binding = Binding { layout: self.effects[&effect].group_layout.clone(), entries };
+        let uniforms = (wanted_bytes > 0).then(|| self.arena.push_uniforms(uniforms));
+        let instances = instances.map(|(data, count)| (self.arena.push_vertices(data), count));
         let clear = clear.map(|(red, green, blue, alpha)| color(red, green, blue, alpha));
         if target == MAIN {
             if let Some(fill) = clear {
@@ -1308,7 +1284,8 @@ impl NativeGpu {
         self.steps.push(Step::Shader {
             target,
             pipeline,
-            group,
+            binding,
+            uniforms,
             viewport: viewport.map(|(x, y, width, height)| [x, y, width, height]),
             clear,
             instances,
@@ -1316,30 +1293,10 @@ impl NativeGpu {
         self.faults.check()
     }
 
-    /// The mesh pipeline for a target format, and the display layout.
-    fn mesh_pipeline(&mut self, format: wgpu::TextureFormat) -> (wgpu::RenderPipeline, wgpu::BindGroupLayout) {
-        if self.mesh_layout.is_none() {
-            let layout = self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("pyguara mesh display"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                }],
-            });
-            self.mesh_layout = Some((layout, HashMap::new()));
-        }
-        let built = self.mesh_layout.as_ref().and_then(|(_, pipelines)| pipelines.get(&format).cloned());
-        let Some((group_layout, _)) = self.mesh_layout.as_ref() else {
-            unreachable!("the layout was just made");
-        };
-        if let Some(pipeline) = built {
-            return (pipeline, group_layout.clone());
+    /// The mesh pipeline for a target format.
+    fn mesh_pipeline(&mut self, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+        if let Some(pipeline) = self.mesh_pipelines.get(&format) {
+            return pipeline.clone();
         }
         let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("pyguara mesh"),
@@ -1347,7 +1304,7 @@ impl NativeGpu {
         });
         let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("pyguara mesh"),
-            bind_group_layouts: &[Some(group_layout), Some(&self.image_layout)],
+            bind_group_layouts: &[Some(&self.globals_layout), Some(&self.image_layout)],
             ..Default::default()
         });
         let attributes = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Unorm8x4];
@@ -1380,18 +1337,19 @@ impl NativeGpu {
             multiview_mask: None,
             cache: None,
         });
-        let group_layout = group_layout.clone();
-        if let Some((_, pipelines)) = self.mesh_layout.as_mut() {
-            pipelines.insert(format, pipeline.clone());
-        }
-        (pipeline, group_layout)
+        self.mesh_pipelines.insert(format, pipeline.clone());
+        pipeline
     }
 
     /// Forget the frame being built, and everything set for drawing it.
     fn start_frame(&mut self) {
         self.instances.clear();
         self.steps.clear();
-        self.material_bindings.clear();
+        self.material_uses.clear();
+        self.arena.clear();
+        for page in self.atlas.overflow() {
+            self.images.remove(&page);
+        }
         self.current_material = None;
         self.blend = Blend::Over;
         self.current = MAIN;
@@ -1420,7 +1378,15 @@ impl NativeGpu {
         }
     }
 
-    fn push(&mut self, texture: u32, instance: Instance) {
+    /// Add an instance to the run being drawn, or start one.
+    ///
+    /// A shape samples nothing, so it goes in a run of any texture, and a run
+    /// of shapes takes the texture of the first instance that has one. A
+    /// material may read the texture of anything, so with one it has to match.
+    fn push(&mut self, texture: u32, mut instance: Instance) {
+        if texture == WHITE && instance.params[0] == KIND_QUAD {
+            instance.params[0] = KIND_SOLID;
+        }
         let index = self.instances.len() as u32;
         let scissor = self.scissor;
         let material = self.current_material;
@@ -1430,15 +1396,21 @@ impl NativeGpu {
         let runs = self.draw_runs();
         match runs.last_mut() {
             Some(last)
-                if last.texture == texture
-                    && last.scissor == scissor
+                if last.scissor == scissor
                     && last.material == material
-                    && last.blend == blend =>
+                    && last.blend == blend
+                    && (last.texture == texture
+                        || (material.is_none() && (texture == WHITE || last.texture == WHITE))) =>
             {
+                last.mixed |= last.texture != texture;
+                if last.texture == WHITE {
+                    last.texture = texture;
+                }
                 last.count += 1
             }
             _ => runs.push(Run {
                 texture,
+                mixed: false,
                 scissor,
                 material,
                 blend,
@@ -1627,6 +1599,33 @@ impl NativeGpu {
         });
         found.pipelines.insert((format, blend), pipeline.clone());
         Ok(pipeline)
+    }
+
+    /// Put a glyph on a page of the atlas, a new one if none has room.
+    fn upload_glyph(&mut self, font: &mut NativeFont, character: char) -> PyResult<Place> {
+        let id = font.id();
+        let (width, height, coverage) = font.coverage(character);
+        let place = match self.atlas.take(id, character, width, height) {
+            Some(place) => place,
+            None => {
+                let size = Atlas::page_for(width, height);
+                Self::check_size(size, size)?;
+                let page = self.next_image;
+                let image = self.make_image(size, size, false);
+                self.next_image += 1;
+                self.images.insert(page, image);
+                self.atlas.add_page(page, size);
+                self.atlas
+                    .take(id, character, width, height)
+                    .ok_or_else(|| PyRuntimeError::new_err("a glyph does not fit the page made for it"))?
+            }
+        };
+        let mut pixels = vec![255u8; coverage.len() * 4];
+        for (pixel, &alpha) in pixels.chunks_exact_mut(4).zip(coverage) {
+            pixel[3] = alpha;
+        }
+        write_pixels(&self.queue, &self.images[&place.texture], (place.x, place.y), (width, height), &pixels);
+        Ok(place)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1842,7 +1841,9 @@ impl NativeGpu {
     /// Replace the target with one of a new size. Drops the frame in progress.
     fn resize(&mut self, width: u32, height: u32) -> PyResult<()> {
         Self::check_size(width, height)?;
-        self.targets.insert(MAIN, make_target(&self.device, width, height, TARGET_FORMAT));
+        if let Some(old) = self.targets.insert(MAIN, make_target(&self.device, width, height, TARGET_FORMAT)) {
+            self.arena.forget(&old.view);
+        }
         if self.presenter.is_some() {
             let group = self.frame_group();
             if let Some(presenter) = &mut self.presenter {
@@ -1867,18 +1868,45 @@ impl NativeGpu {
         }
     }
 
-    /// Upload an RGBA image and return its id.
+    /// Make a texture of an RGBA image, or a clear one, and return its id.
     ///
     /// `smooth` samples it bilinearly when it is drawn scaled or turned;
     /// otherwise texel for texel, as pygame scales.
-    #[pyo3(signature = (width, height, pixels, smooth = false))]
-    fn create_texture(&mut self, width: u32, height: u32, pixels: &[u8], smooth: bool) -> PyResult<u32> {
-        let image = self.upload_image(width, height, pixels, smooth)?;
+    #[pyo3(signature = (width, height, pixels = None, smooth = false))]
+    fn create_texture(&mut self, width: u32, height: u32, pixels: Option<&[u8]>, smooth: bool) -> PyResult<u32> {
+        let image = match pixels {
+            Some(pixels) => self.upload_image(width, height, pixels, smooth)?,
+            None => {
+                Self::check_size(width, height)?;
+                self.make_image(width, height, smooth)
+            }
+        };
         let id = self.next_image;
         self.next_image += 1;
         self.images.insert(id, image);
         self.faults.check()?;
         Ok(id)
+    }
+
+    /// Write RGBA pixels, top row first, into part of a texture.
+    ///
+    /// What is queued to read it this frame reads what it holds at the end.
+    fn write_texture(&mut self, id: u32, x: u32, y: u32, width: u32, height: u32, pixels: &[u8]) -> PyResult<()> {
+        let Some(image) = self.images.get(&id).filter(|_| id != WHITE && !self.atlas.owns(id)) else {
+            return Err(PyKeyError::new_err(format!("no texture {id}")));
+        };
+        check_pixels(width, height, pixels)?;
+        let inside = |at: u32, size: u32, whole: u32| at.checked_add(size).is_some_and(|end| end <= whole);
+        if !(inside(x, width, image.width) && inside(y, height, image.height)) {
+            return Err(PyValueError::new_err(format!(
+                "{width}x{height} at ({x}, {y}) is not inside a {}x{} texture",
+                image.width, image.height
+            )));
+        }
+        if width > 0 && height > 0 {
+            write_pixels(&self.queue, image, (x, y), (width, height), pixels);
+        }
+        self.faults.check()
     }
 
     /// Replace a texture's pixels, keeping its id and filter.
@@ -1896,35 +1924,13 @@ impl NativeGpu {
         if (image.width, image.height) != (width, height) {
             let smooth = image.smooth;
             let replaced = self.upload_image(width, height, pixels, smooth)?;
-            self.images.insert(id, replaced);
+            if let Some(old) = self.images.insert(id, replaced) {
+                self.arena.forget(&old.view);
+            }
             return self.faults.check();
         }
-        if pixels.len() != width as usize * height as usize * 4 {
-            return Err(PyValueError::new_err(format!(
-                "a {width}x{height} RGBA image is {} bytes, got {}",
-                width as usize * height as usize * 4,
-                pixels.len()
-            )));
-        }
-        self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &image._texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            pixels,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(width * 4),
-                rows_per_image: Some(height),
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
+        check_pixels(width, height, pixels)?;
+        write_pixels(&self.queue, image, (0, 0), (width, height), pixels);
         self.faults.check()
     }
 
@@ -1962,7 +1968,7 @@ impl NativeGpu {
             return Ok(());
         }
         let index_count = (indices.len() / 4) as u32;
-        let (pipeline, display_layout) = self.mesh_pipeline(format);
+        let pipeline = self.mesh_pipeline(format);
         let mut draws = Vec::with_capacity(commands.len());
         for (kind, id, x, y, width, height, first, count) in commands {
             if count == 0 || first.saturating_add(count) > index_count {
@@ -1977,20 +1983,14 @@ impl NativeGpu {
                     None => continue,
                 },
                 _ => match self.targets.get(&id) {
-                    Some(source) if id != target => self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("pyguara mesh target"),
-                        layout: &self.image_layout,
-                        entries: &[
-                            wgpu::BindGroupEntry {
-                                binding: 0,
-                                resource: wgpu::BindingResource::TextureView(&source.view),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 1,
-                                resource: wgpu::BindingResource::Sampler(&self.smooth_sampler),
-                            },
-                        ],
-                    }),
+                    Some(source) if id != target => {
+                        let entries = vec![
+                            (0, Resource::Texture(source.view.clone())),
+                            (1, Resource::Sampler(self.smooth_sampler.clone())),
+                        ];
+                        let binding = Binding { layout: self.image_layout.clone(), entries };
+                        self.arena.group(&self.device, &binding)
+                    }
                     _ => continue,
                 },
             };
@@ -1999,36 +1999,13 @@ impl NativeGpu {
         if draws.is_empty() {
             return Ok(());
         }
-        let make = |contents: &[u8], usage: wgpu::BufferUsages| {
-            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("pyguara mesh"),
-                size: contents.len() as u64,
-                usage: usage | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            self.queue.write_buffer(&buffer, 0, contents);
-            buffer
-        };
-        let vertex_buffer = make(vertices, wgpu::BufferUsages::VERTEX);
-        let index_buffer = make(indices, wgpu::BufferUsages::INDEX);
-        let uniform = make(
-            bytemuck::cast_slice(&[display.0, display.1, display.2, display.3]),
-            wgpu::BufferUsages::UNIFORM,
-        );
-        let display_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("pyguara mesh display"),
-            layout: &display_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform.as_entire_binding(),
-            }],
-        });
+        let display = [display.0, display.1, display.2, display.3];
         self.steps.push(Step::Mesh {
             target,
             pipeline,
-            display: display_group,
-            vertices: vertex_buffer,
-            indices: index_buffer,
+            display: self.arena.push_uniforms(bytemuck::cast_slice(&display)),
+            vertices: self.arena.push_vertices(vertices),
+            indices: self.arena.push_indices(indices),
             draws,
             clear: None,
         });
@@ -2040,8 +2017,23 @@ impl NativeGpu {
     /// Primitives already pushed with it this frame are dropped with it:
     /// a run naming a missing texture is skipped at draw time.
     fn destroy_texture(&mut self, id: u32) {
-        if id != WHITE {
-            self.images.remove(&id);
+        if id == WHITE || self.atlas.owns(id) {
+            return;
+        }
+        if let Some(image) = self.images.remove(&id) {
+            self.arena.forget(&image.view);
+        }
+        // The shapes in its runs are still drawn.
+        for step in &mut self.steps {
+            let Step::Draw { runs, .. } = step else { continue };
+            for run in runs.iter_mut().filter(|run| run.mixed && run.texture == id) {
+                run.texture = WHITE;
+                for instance in &mut self.instances[run.start as usize..(run.start + run.count) as usize] {
+                    if instance.params[0] == KIND_QUAD {
+                        instance.half = [0.0, 0.0];
+                    }
+                }
+            }
         }
     }
 
@@ -2166,7 +2158,9 @@ impl NativeGpu {
         let Some(format) = self.targets.get(&id).map(|target| target.format) else {
             return Err(PyKeyError::new_err(format!("no target {id}")));
         };
-        self.targets.insert(id, make_target(&self.device, width, height, format));
+        if let Some(old) = self.targets.insert(id, make_target(&self.device, width, height, format)) {
+            self.arena.forget(&old.view);
+        }
         self.faults.check()
     }
 
@@ -2175,7 +2169,9 @@ impl NativeGpu {
     /// A step already queued into it, or reading it, is skipped.
     fn destroy_target(&mut self, id: u32) {
         if id != MAIN {
-            self.targets.remove(&id);
+            if let Some(old) = self.targets.remove(&id) {
+                self.arena.forget(&old.view);
+            }
         }
         if self.current == id {
             self.current = MAIN;
@@ -2205,6 +2201,12 @@ impl NativeGpu {
     #[getter]
     fn current_size(&self) -> (u32, u32) {
         self.target_size(self.current)
+    }
+
+    /// How many bind groups are kept from one frame to the next.
+    #[getter]
+    fn bind_group_count(&self) -> usize {
+        self.arena.kept_groups()
     }
 
     /// How many targets exist, the main one included.
@@ -2241,7 +2243,7 @@ impl NativeGpu {
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
+                    has_dynamic_offset: true,
                     min_binding_size: None,
                 },
                 count: None,
@@ -2314,48 +2316,26 @@ impl NativeGpu {
             (true, None) => return Err(PyValueError::new_err("the material samples a texture; none given")),
             (false, _) => None,
         };
-        let buffer = (found.uniform_bytes > 0).then(|| {
-            let size = found.uniform_bytes.next_multiple_of(16);
-            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("pyguara material uniforms"),
-                size: size as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let mut padded = uniforms.to_vec();
-            padded.resize(size, 0);
-            self.queue.write_buffer(&buffer, 0, &padded);
-            buffer
-        });
         let mut entries = Vec::new();
-        if let Some(buffer) = &buffer {
-            entries.push(wgpu::BindGroupEntry {
-                binding: 0,
-                resource: buffer.as_entire_binding(),
-            });
+        if found.uniform_bytes > 0 {
+            entries.push((0, Resource::Uniforms(Arena::padded(found.uniform_bytes))));
         }
         if let Some(image) = image {
-            entries.push(wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(&image.view),
-            });
-            entries.push(wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::Sampler(if image.smooth {
-                    &self.smooth_sampler
-                } else {
-                    &self.sampler
-                }),
-            });
+            let sampler = if image.smooth { &self.smooth_sampler } else { &self.sampler };
+            entries.push((1, Resource::Texture(image.view.clone())));
+            entries.push((2, Resource::Sampler(sampler.clone())));
         }
-        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("pyguara material"),
-            layout: &found.group_layout,
-            entries: &entries,
+        let binding = Binding { layout: found.group_layout.clone(), entries };
+        // Set again just as it was, the sprites go on in the same run.
+        let same = self.material_uses.last().is_some_and(|last| {
+            last.binding == binding && last.uniforms.is_none_or(|at| self.arena.holds_uniforms(at, uniforms))
         });
-        self.material_bindings.push((material, group));
-        self.current_material = Some(self.material_bindings.len() - 1);
-        self.faults.check()
+        if !same {
+            let uniforms = (found.uniform_bytes > 0).then(|| self.arena.push_uniforms(uniforms));
+            self.material_uses.push(MaterialUse { material, binding, uniforms });
+        }
+        self.current_material = Some(self.material_uses.len() - 1);
+        Ok(())
     }
 
     /// Draw what is pushed from now on with the default fragment again.
@@ -2437,7 +2417,7 @@ impl NativeGpu {
                 visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::VERTEX,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
+                    has_dynamic_offset: true,
                     min_binding_size: None,
                 },
                 count: None,
@@ -2560,14 +2540,7 @@ impl NativeGpu {
                 Err(PyKeyError::new_err(format!("no target {target}")))
             };
         }
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("pyguara effect instances"),
-            size: data.len() as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        self.queue.write_buffer(&buffer, 0, data);
-        self.shader_step(effect, target, &[], uniforms, blend, None, None, Some((buffer, count)), &images)
+        self.shader_step(effect, target, &[], uniforms, blend, None, None, Some((data, count)), &images)
     }
 
     /// A filled rectangle with its top-left corner at `(x, y)`.
@@ -2960,6 +2933,47 @@ impl NativeGpu {
         Ok(())
     }
 
+    /// A string, its top-left corner at `(x, y)`.
+    ///
+    /// The pixels `font.render(text)` makes, tinted. A glyph is rasterised
+    /// and uploaded the first time its font draws it.
+    #[allow(clippy::too_many_arguments)]
+    fn text(
+        &mut self,
+        mut font: PyRefMut<'_, NativeFont>,
+        text: &str,
+        x: i32,
+        y: i32,
+        red: u8,
+        green: u8,
+        blue: u8,
+        alpha: u8,
+    ) -> PyResult<()> {
+        let color = [unit(red), unit(green), unit(blue), unit(alpha)];
+        for (character, glyph) in font.placed(text) {
+            let place = match self.atlas.find(font.id(), character) {
+                Some(place) => place,
+                None => self.upload_glyph(&mut font, character)?,
+            };
+            let texel = 1.0 / place.size as f32;
+            let half = [glyph.width as f32 * 0.5, glyph.height as f32 * 0.5];
+            let (left, top) = (place.x as f32, (place.y + glyph.skipped) as f32);
+            self.push(
+                place.texture,
+                Instance {
+                    center: [(x + glyph.x) as f32 + half[0], (y + glyph.y) as f32 + half[1]],
+                    half,
+                    turn: [1.0, 0.0],
+                    uv_low: [left * texel, top * texel],
+                    uv_high: [(left + glyph.width as f32) * texel, (top + glyph.height as f32) * texel],
+                    color,
+                    params: [KIND_QUAD, 0.0, 0.0, 0.0],
+                },
+            );
+        }
+        self.faults.check()
+    }
+
     /// One run of a table's rows, drawn from `texture`.
     ///
     /// The instances `sprites` makes from the same run's `columns()`,
@@ -3013,50 +3027,38 @@ impl NativeGpu {
     ///     RuntimeError: If the GPU reported an error, or was lost. The next
     ///         frame starts empty all the same.
     fn end_frame(&mut self) -> PyResult<()> {
-        if self.instances.len() > self.instance_capacity {
-            self.instance_capacity = self.instances.len().next_power_of_two();
-            self.instance_buffer = make_instance_buffer(&self.device, self.instance_capacity);
-        }
-        if !self.instances.is_empty() {
-            self.queue
-                .write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(&self.instances));
-        }
-        // One slot of globals per draw step: the size of what it draws into.
-        let draws = self.steps.iter().filter(|step| matches!(step, Step::Draw { .. })).count();
-        if draws > self.globals_capacity {
-            self.globals_capacity = draws.next_power_of_two();
-            let (buffer, group) = make_globals(&self.device, &self.globals_layout, self.globals_capacity);
-            self.globals = buffer;
-            self.globals_group = group;
-        }
-        let mut slots = vec![0u8; GLOBALS_STRIDE as usize * draws.max(1)];
-        let mut slot = 0;
+        self.instance_buffer
+            .write(&self.device, &self.queue, bytemuck::cast_slice(&self.instances));
+        // Where each draw step's globals are: the size of what it draws into.
+        let mut sizes = Vec::new();
         for step in &self.steps {
             if let Step::Draw { target, .. } = step {
                 let (width, height) = self.target_size(*target);
                 let size: [f32; 4] = [width as f32, height as f32, 0.0, 0.0];
-                let at = slot * GLOBALS_STRIDE as usize;
-                slots[at..at + 16].copy_from_slice(bytemuck::cast_slice(&size));
-                slot += 1;
+                sizes.push(self.arena.push_uniforms(bytemuck::cast_slice(&size)));
             }
         }
-        self.queue.write_buffer(&self.globals, 0, &slots);
+        let mut sizes = sizes.into_iter();
+        self.arena.upload(&self.device, &self.queue);
+        let globals = Binding { layout: self.globals_layout.clone(), entries: vec![(0, Resource::Uniforms(16))] };
+        let globals = self.arena.group(&self.device, &globals);
+        let materials: Vec<wgpu::BindGroup> =
+            self.material_uses.iter().map(|used| self.arena.group(&self.device, &used.binding)).collect();
 
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("pyguara frame") });
         let mut main_cleared = false;
-        let mut slot = 0u32;
         for step in &self.steps {
             let (target_id, own_clear) = match step {
                 Step::Draw { target, clear, .. }
                 | Step::Shader { target, clear, .. }
                 | Step::Mesh { target, clear, .. } => (*target, *clear),
             };
-            let globals_offset = slot * GLOBALS_STRIDE as u32;
-            if matches!(step, Step::Draw { .. }) {
-                slot += 1;
-            }
+            let size_at = match step {
+                Step::Draw { .. } => sizes.next().unwrap_or_default(),
+                _ => 0,
+            };
             let Some(target) = self.targets.get(&target_id) else {
                 continue;
             };
@@ -3086,7 +3088,7 @@ impl NativeGpu {
                     if runs.is_empty() {
                         continue;
                     }
-                    pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
+                    pass.set_vertex_buffer(0, self.instance_buffer.buffer().slice(..));
                     // The pipeline changes only where a run's material or
                     // blending does.
                     let mut drawing: Option<(Option<usize>, Blend)> = None;
@@ -3098,15 +3100,15 @@ impl NativeGpu {
                             match run.material {
                                 None => pass.set_pipeline(&self.pipelines[&(target.format, run.blend)]),
                                 Some(binding) => {
-                                    let (material, group) = &self.material_bindings[binding];
-                                    let Some(found) = self.materials.get(material) else {
+                                    let used = &self.material_uses[binding];
+                                    let Some(found) = self.materials.get(&used.material) else {
                                         continue;
                                     };
                                     pass.set_pipeline(&found.pipelines[&(target.format, run.blend)]);
-                                    pass.set_bind_group(2, group, &[]);
+                                    pass.set_bind_group(2, &materials[binding], used.uniforms.as_slice());
                                 }
                             }
-                            pass.set_bind_group(0, &self.globals_group, &[globals_offset]);
+                            pass.set_bind_group(0, &globals, &[size_at]);
                             drawing = Some((run.material, run.blend));
                         }
                         let whole = [0, 0, target.width, target.height];
@@ -3127,9 +3129,9 @@ impl NativeGpu {
                     ..
                 } => {
                     pass.set_pipeline(pipeline);
-                    pass.set_bind_group(0, display, &[]);
-                    pass.set_vertex_buffer(0, vertices.slice(..));
-                    pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.set_bind_group(0, &globals, &[*display]);
+                    pass.set_vertex_buffer(0, vertices.of(&self.arena.vertices));
+                    pass.set_index_buffer(indices.of(&self.arena.indices), wgpu::IndexFormat::Uint32);
                     for (group, scissor, first, count) in draws {
                         let Some([x, y, width, height]) = still_on(*scissor, target) else {
                             continue;
@@ -3141,7 +3143,8 @@ impl NativeGpu {
                 }
                 Step::Shader {
                     pipeline,
-                    group,
+                    binding,
+                    uniforms,
                     viewport,
                     instances,
                     ..
@@ -3157,10 +3160,11 @@ impl NativeGpu {
                         pass.set_scissor_rect(left, top, wide, high);
                     }
                     pass.set_pipeline(pipeline);
-                    pass.set_bind_group(0, group, &[]);
+                    let group = self.arena.group(&self.device, binding);
+                    pass.set_bind_group(0, &group, uniforms.as_slice());
                     match instances {
-                        Some((buffer, count)) => {
-                            pass.set_vertex_buffer(0, buffer.slice(..));
+                        Some((rows, count)) => {
+                            pass.set_vertex_buffer(0, rows.of(&self.arena.vertices));
                             pass.draw(0..6, 0..*count);
                         }
                         None => pass.draw(0..3, 0..1),
