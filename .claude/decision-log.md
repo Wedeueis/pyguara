@@ -2055,3 +2055,118 @@ edit this file; see `docs/agents/branching.md`.
 - **Alternatives:** stopping there, as at a false condition, or advancing the manager's count of steps.
 - **Chose:** the wait ends when it is told of the very long time `finish` gives. A step always comes, unlike a condition, and advancing the count would have woken other sequences.
 - **Tags:** particles, scripting, resources
+
+## A demo's original design stays, below what was built (#634)
+- **Context:** five `DESIGN.md` files described games that were built differently, so a reader could not tell plan from fact.
+- **Alternatives:** rewrite each file as a description of the game; delete the design; keep it under a heading of its own.
+- **Chose:** an "As built" section first, then the untouched text under "The original design". The page is true from its first line and nothing the design says is lost.
+- **Tags:** docs, examples
+
+## Measurements of the retired ModernGL backend leave the performance page (#634)
+- **Context:** four sections measured code that no longer exists, in a page whose use is to answer "can the engine do N of this".
+- **Alternatives:** keep them with a note each; move them to a page of their own; drop them and name the tag that has them.
+- **Chose:** drop them and name `v0.9.0-alpha`. A figure for code that is gone can only be misread.
+- **Tags:** docs, performance
+
+## The tutorials' code is what `zero_to_hero.md` quotes, and a test holds it (#634)
+- **Context:** the page and the example files had drifted apart, and nothing noticed.
+- **Alternatives:** keep the page's own snippets; include files with a mkdocs plugin; quote the files and compare in a test.
+- **Chose:** quote and compare. The page stays readable on GitHub and needs no plugin.
+- **Tags:** docs, testing
+
+## `TextLoader` keeps claiming the GLSL extensions beside `.wgsl` (#635)
+- **Context:** the engine reads only WGSL, and the loader claimed only GLSL's extensions.
+- **Alternatives:** replace them with `.wgsl`; claim both.
+- **Chose:** both. A game may load a `.frag` as text for its own use, and dropping it would break that for no gain.
+- **Tags:** resources, api
+
+## A snapshot carries a count of spawns and despawns (#638)
+- **Context:** a client could apply a snapshot from before or after the entities it knows, and so read the wrong records (#636).
+- **Alternatives:** a generation number on each entity.
+- **Chose:** the count. Two bytes a message instead of one or more for every record, and it also covers an entity whose ownership changed.
+- **Tags:** net
+
+## An entity is left out of snapshots until they reach its spawn's tick (#638)
+- **Alternatives:** stamping snapshots with the later tick.
+- **Chose:** leaving it out. The client's clock follows the snapshots, and a tick that has not been simulated would make it run ahead.
+- **Tags:** net
+
+## Glyph pages are freed one by one, and all together only when far too many are in use (#639)
+- **Context:** past 8 pages of glyphs the atlas freed every page each frame, and drew all the text again (#637).
+- **Chose:** freeing all of them only when more than twice as many are in use as are kept: many nearly empty pages, each held by one glyph. The limit then grows with what a frame needs, so a frame that really uses that many settles.
+- **Tags:** graphics, text
+
+## A nested section is checked by the outer one (#639)
+- **Alternatives:** requiring a `with` or a `check()` call.
+- **Chose:** the outer section checks it, and asking for the same section twice returns the same object, so reading it a field at a time still works.
+- **Tags:** config, persistence
+
+## A level set on music that has ended is ignored (#639)
+- **Alternatives:** the `IndexError` it was.
+- **Chose:** ignoring it. A game that follows the action with its layers cannot know the frame a track ends on.
+- **Tags:** audio
+
+## A turned region's `rect` is the area on the page (#640)
+- **Context:** rotated atlas packing (#583).
+- **Alternatives:** `rect` in the image's own orientation.
+- **Chose:** the page's, with `size` for the image. `rect` is what a renderer cuts out; the other way round every user of it would have to know about turning.
+- **Tags:** graphics, atlas
+
+## The turn is undone where the command is built (#640)
+- **Alternatives:** in each renderer.
+- **Chose:** the render system and the table code. Both renderers already draw any turn and scale, and batching is unchanged.
+- **Tags:** graphics, atlas
+
+## Only the skyline packer rotates (#640)
+- **Chose:** refusing `--packer shelf --rotate`. Shelves are there for plain rows.
+- **Tags:** cli, atlas
+
+## The asset check compares with what a run read (#641)
+- **Context:** the build gaps of #583.
+- **Alternatives:** scanning the source for paths.
+- **Chose:** a list that grows with each recorded run. Paths are mostly built at run time, so a scan would miss some and invent others.
+- **Tags:** cli, build
+
+## `pyguara run` gives its options through the environment, which wins over `configure` (#641)
+- **Alternatives:** arguments the game has to read; writing the settings to its file.
+- **Chose:** the environment: no code in the game, and nothing saved. It had to win over the `configure` hook, as it did over the file.
+- **Tags:** cli, config
+
+## A folder inside the project keeps its place in the bundle (#641)
+- **Alternatives:** its own name at the root of the bundle, as before.
+- **Chose:** its place, so a path built from `Path(__file__)` is the same in both. Breaking for a game that already looks for `levels` when frozen; it can pass `--add-data`.
+- **Tags:** cli, build
+
+## `build_info()` is None from source (#641)
+- **Alternatives:** a record with made-up values.
+- **Chose:** None, so that a game cannot show a version nobody built.
+- **Tags:** cli, build
+
+## The application closes the splash (#641)
+- **Alternatives:** each game closes it.
+- **Chose:** the application, after the first frame, and the crash reporter before its dialog, which the splash would cover.
+- **Tags:** application, build
+
+## The seam capture starts later, and the check ignores nothing (#642)
+- **Context:** one silent buffer 53 frames into the tone, twice on Windows CI (#548). Start-up as the cause is inferred, not reproduced.
+- **Alternatives:** have `read_capture` skip a silent buffer near the start.
+- **Chose:** play the tone only once the device has written four buffers. Skipping would hide a real gap there.
+- **Tags:** audio, testing
+
+## A narrowed query checks its filters again only once something has changed (#643)
+- **Context:** `without` and `any_of` were resolved when a query began and not held after that.
+- **Alternatives:** checking every entity as it is reached.
+- **Chose:** a count of component changes, compared per entity. Checking always made a filtered query about a quarter slower for a case most loops never meet.
+- **Tags:** ecs, performance
+
+## A spent one-shot is marked on its own record (#643)
+- **Context:** a dispatch inside a pass could spend a one-shot that the outer pass still had on its list.
+- **Alternatives:** skipping one that is missing from the listeners.
+- **Chose:** the mark. One that a handler unsubscribed during the pass still runs in it, as any other handler does.
+- **Tags:** events
+
+## Only the first entity to be disabled counts as a change to a query under way (#644)
+- **Context:** an entity disabled inside a loop was skipped only if another was disabled when the loop began.
+- **Alternatives:** counting each one; filtering every query against the disabled set.
+- **Chose:** the first. A query that begins with something disabled already looks at the set as it goes, so a pool that releases inside a loop pays nothing new. Filtering always would slow every query of a game that disables nothing.
+- **Tags:** ecs, performance
