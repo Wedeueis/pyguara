@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from pyguara.application.application import Application
     from pyguara.application.bootstrap import Configure, RegisterSections, Setup
     from pyguara.audio.components import AudioSource
+    from pyguara.bundle import build_info
     from pyguara.common.components import Transform
     from pyguara.common.types import Color, Rect, Vector2
     from pyguara.config.manager import ConfigManager
@@ -98,6 +99,7 @@ __all__ = [
     "Vector2",
     "keys",
     "__version__",
+    "build_info",
     "run",
 ]
 
@@ -148,6 +150,7 @@ _EXPORTS = {
     "TriggerVolume": "pyguara.physics.trigger_volume",
     "UIRenderer": "pyguara.graphics.protocols",
     "Vector2": "pyguara.common.types",
+    "build_info": "pyguara.bundle",
     "keys": "pyguara.input",
 }
 """Where each name is defined. Loaded when first used, so `import pyguara`

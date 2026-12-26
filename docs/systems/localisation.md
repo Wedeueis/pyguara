@@ -96,7 +96,8 @@ The `i18n` config section:
 `directory` is read through `pyguara.assets`, so `locales/` can ship in a
 pack. A relative path is relative to the working directory, which a
 player's shortcut decides, so a built game should set it from where its own
-files are, as it does for any other asset.
+files are, as it does for any other asset. `pyguara build` bundles a `locales`
+folder beside the script or the package by itself.
 
 The locale asked for is narrowed to the closest one there is a file for:
 an exact match, then (for Chinese) the same script, then the same language

@@ -6,6 +6,8 @@ standalone executables.
 Usage:
     pyguara --help
     pyguara new --help
+    pyguara run --help
+    pyguara doctor --help
     pyguara build --help
     pyguara dist --help
     pyguara atlas --help
@@ -21,8 +23,10 @@ import click
 from pyguara.cli.atlas_generator import atlas as atlas_command
 from pyguara.cli.build import build as build_command
 from pyguara.cli.dist import dist as dist_command
+from pyguara.cli.doctor import doctor as doctor_command
 from pyguara.cli.i18n import i18n as i18n_command
 from pyguara.cli.new import new as new_command
+from pyguara.cli.run import run_command
 from pyguara.cli.sounds import sounds as sounds_command
 from pyguara.cli.studio import studio as studio_command
 
@@ -37,6 +41,8 @@ def main() -> None:
 
 
 main.add_command(new_command)
+main.add_command(run_command)
+main.add_command(doctor_command)
 main.add_command(build_command)
 main.add_command(dist_command)
 main.add_command(atlas_command)

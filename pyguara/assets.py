@@ -22,11 +22,12 @@ import builtins
 import io
 import os
 import struct
-import sys
 import threading
 import zipfile
 from pathlib import Path
 from typing import BinaryIO
+
+from pyguara.bundle import bundle_folder
 
 __all__ = [
     "exists",
@@ -39,8 +40,10 @@ __all__ = [
     "open",
     "read_bytes",
     "read_text",
+    "record_reads",
     "region",
     "stamp",
+    "stop_recording",
     "unmount_all",
 ]
 
@@ -180,8 +183,8 @@ def _mount_bundled() -> None:
     with _packs_lock:
         if _bundled_checked.is_set():
             return
-        if getattr(sys, "frozen", False):
-            bundle = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
+        bundle = bundle_folder()
+        if bundle is not None:
             found = [_Pack(path, bundle) for path in sorted(bundle.glob("*.pak"))]
             # Under any the game mounted itself, which it means to win.
             _packs = (*found, *_packs)
@@ -240,6 +243,38 @@ def unmount_all() -> None:
         pack.close()
 
 
+_reads: dict[str, bool] | None = None
+
+
+def record_reads() -> None:
+    """Start remembering which files are read, forgetting any so far.
+
+    For `pyguara run --record-assets`, which lists what a game needs.
+    """
+    global _reads
+    _reads = {}
+
+
+def stop_recording() -> dict[str, bool]:
+    """Stop remembering reads, and return them.
+
+    Returns:
+        Each file read since `record_reads()`, as an absolute path, and
+        whether any read named it relative to the working directory. Empty if
+        nothing was recording.
+    """
+    global _reads
+    reads, _reads = _reads, None
+    return reads or {}
+
+
+def _note_read(path: PathLike) -> None:
+    reads = _reads
+    if reads is not None:
+        name = _normal(path)
+        reads[name] = reads.get(name, False) or not os.path.isabs(os.fspath(path))
+
+
 def read_bytes(path: PathLike) -> bytes:
     """Return a file's contents, from a pack if one has it, else from disk.
 
@@ -251,15 +286,18 @@ def read_bytes(path: PathLike) -> bytes:
         pack, key = found
         data = pack.read(key)
         if data is not None:
+            _note_read(path)
             return data
         # Unmounted between the two: look again.
     try:
         with builtins.open(os.fspath(path), "rb") as handle:
-            return handle.read()
+            data = handle.read()
     except IsADirectoryError:
         raise
     except FileNotFoundError:
         raise FileNotFoundError(f"no such asset: {os.fspath(path)}") from None
+    _note_read(path)
+    return data
 
 
 def region(path: PathLike) -> tuple[str, int, int] | None:
@@ -275,10 +313,12 @@ def region(path: PathLike) -> tuple[str, int, int] | None:
     found = _find(path)
     if found is not None:
         pack, key = found
+        _note_read(path)
         return pack.region(key)
     name = os.fspath(path)
     if not os.path.isfile(name):
         raise FileNotFoundError(f"no such asset: {name}")
+    _note_read(path)
     return name, 0, os.path.getsize(name)
 
 

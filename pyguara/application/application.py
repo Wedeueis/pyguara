@@ -20,6 +20,7 @@ from pyguara.application.replay_session import ReplaySession
 from pyguara.application.screen import in_game_pixels, render_target
 from pyguara.application.timestep import FixedTimestep
 from pyguara.audio.audio_system import IAudioSystem, apply_audio_settings
+from pyguara.bundle import bundle_folder, close_splash
 from pyguara.common.types import Rect
 from pyguara.config.events import OnConfigurationChanged
 from pyguara.config.manager import ConfigManager
@@ -240,7 +241,7 @@ class Application:
         Raises:
             RuntimeError: In a frozen build, which has no source to reload.
         """
-        if getattr(sys, "frozen", False):
+        if bundle_folder() is not None:
             raise RuntimeError(
                 "Code hot-reload is a development tool: a built game has no "
                 "source to reload."
@@ -352,8 +353,10 @@ class Application:
             # Inside the `try`: a scene whose `on_enter` raises has already
             # opened a window, an audio device and a log to release.
             self.begin(starting_scene)
-            while self.step():
-                pass
+            if self.step():
+                close_splash()
+                while self.step():
+                    pass
         except KeyboardInterrupt:
             # Handle Ctrl+C gracefully
             self.logger.info("KeyboardInterrupt received. Stopping.")
@@ -401,8 +404,12 @@ class Application:
         # every frame, and re-reading them mid-loop would let a config edit
         # change the timestep underneath the accumulator.
         self._target_fps = self._config_manager.config.display.fps_target
-        if self._config_manager.config.debug.enable_profiler:
+        debug = self._config_manager.config.debug
+        if debug.enable_profiler:
             self.enable_frame_profiler()
+        if debug.hot_reload and bundle_folder() is None:
+            self.enable_asset_hot_reload()
+            self.enable_code_hot_reload()
         self._timestep.dt = physics_config.fixed_dt
         self._max_frame_time = physics_config.max_frame_time
         self._timestep.max_steps = physics_config.max_steps_per_frame

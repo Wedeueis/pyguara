@@ -35,7 +35,7 @@ web, mobile or console target.
 | **UI** | Mouse, keyboard and gamepad navigation, sharp at any window size. A layout engine, a widget set, a declarative builder, themes, rich text |
 | **Kits** | Building blocks to copy and change: action combat, top-down and platformer movement, projectiles, loot, progression, procedural generation |
 | **Multiplayer** | Opt-in. An encrypted transport on a Rust thread, replication, client prediction, and hosting through Steam's relay |
-| **Tooling** | PyGuara Studio, an editor over a running game, with the same operations exposed to coding agents. `pyguara build` for a standalone executable with packed assets, `pyguara dist` for Steam and itch layouts, crash reports, an Aseprite importer |
+| **Tooling** | PyGuara Studio, an editor over a running game, with the same operations exposed to coding agents. `pyguara run` with hot reload, `pyguara build` for a standalone executable with packed assets, `pyguara dist` for Steam and itch layouts, crash reports, an Aseprite importer |
 
 **Measured, not claimed.** Every performance number, including the cases
 where native code is slower, is in

@@ -16,7 +16,8 @@ app.run(MyScene())
 ```
 
 Off by default, and refused in a frozen build. `SandboxApplication` does
-not turn it on.
+not turn it on. The setting `debug.hot_reload` turns on both kinds, and
+`pyguara run --reload` sets it for one launch.
 
 - **What is watched.** The source file of every game module that defines
   a registered system, in every scene, kept in step as systems are

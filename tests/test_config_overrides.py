@@ -192,3 +192,27 @@ def test_no_frame_cap_is_a_choice(tmp_path: Path) -> None:
     assert manager.update_setting("display", "fps_target", 0)
     assert manager.validate() == []
     assert not manager.update_setting("display", "fps_target", -1)
+
+
+def test_the_environment_wins_over_what_a_game_configures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "c.json"
+    path.write_text(json.dumps({"display": {"screen_width": 700}}))
+    monkeypatch.setenv("PYGUARA_DISPLAY_SCREEN_WIDTH", "960")
+    monkeypatch.setenv("PYGUARA_DISPLAY_FULLSCREEN", "true")
+    manager = ConfigManager(file_path=path)
+    manager.load()
+
+    def configure(config: GameConfig) -> None:
+        config.display.screen_width = 1280
+        config.display.screen_height = 720
+
+    manager.adjust(configure)
+
+    display = manager.config.display
+    assert (display.screen_width, display.screen_height) == (960, 720)
+    assert display.fullscreen
+    manager.save()
+    saved = _saved(path)["display"]
+    assert (saved["screen_width"], saved["fullscreen"]) == (1280, False)

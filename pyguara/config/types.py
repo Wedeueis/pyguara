@@ -252,6 +252,9 @@ class DebugConfig:
     # Tooling
     enable_profiler: bool = False
     enable_inspector: bool = False
+    # Loads an asset, or the code of a system, again when its file changes
+    # while the game runs. A built game ignores it.
+    hot_reload: bool = False
 
     # Visual Debugging
     show_colliders: bool = False
