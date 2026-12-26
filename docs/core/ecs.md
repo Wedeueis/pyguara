@@ -244,9 +244,9 @@ for enemy in manager.get_entities_with(Burning):
     enemy.remove_component(Burning)
 ```
 
-An entity that starts to match meanwhile is left for the next query. One that is
-destroyed before its turn, or no longer matches when it comes, is skipped: it lost
-a component the query asked for, or gained one that `without` leaves out.
+An entity that starts to match meanwhile is left for the next query. One is
+skipped if, before its turn, it is destroyed or disabled, loses a component the
+query asked for, or gains one that `without` leaves out.
 
 Removal is terminal. A removed entity cannot be mutated or re-registered:
 

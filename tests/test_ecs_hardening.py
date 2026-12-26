@@ -95,6 +95,33 @@ def test_what_lost_the_component_before_its_turn_is_skipped(world, query) -> Non
     assert seen == ["a", "b", "d"]
 
 
+@pytest.mark.parametrize("already", [False, True], ids=["none yet", "one already"])
+def test_what_was_disabled_before_its_turn_is_skipped(world, query, already) -> None:
+    """Whether or not another was disabled when the query began."""
+    if already:
+        world.create_entity("parked").add_component(Burning())
+        world.set_entity_enabled("parked", False)
+    seen = []
+    for entity in query(world):
+        seen.append(entity.id)
+        if entity.id == "a":
+            world.set_entity_enabled("b", False)
+            world.set_entity_enabled("c", False)
+            world.set_entity_enabled("c", True)
+
+    assert seen == ["a", "c", "d"]
+
+
+@pytest.mark.parametrize("terms", [{"without": (Frozen,)}, {"any_of": (Wet,)}])
+def test_a_narrowed_query_skips_the_disabled_too(world, terms) -> None:
+    seen = []
+    for entity in world.get_entities_with(Burning, **terms):
+        seen.append(entity.id)
+        world.set_entity_enabled("c", False)
+
+    assert seen == ["a", "b", "d"]
+
+
 def test_an_id_given_to_another_entity_does_not_match_for_the_old_one(
     world, query
 ) -> None:

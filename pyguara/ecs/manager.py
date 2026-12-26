@@ -73,7 +73,8 @@ class EntityManager:
         # `_index_to_change()`.
         self._readers: dict[int, int] = {}
         # Count the components taken off entities, and those put on or taken
-        # off, so that a query under way notices. A reused id counts in both.
+        # off, so that a query under way notices. A reused id counts in both,
+        # and so does the first entity to be disabled.
         self._detached = 0
         self._changes = 0
         self._query_cache: QueryCache = QueryCache(self)
@@ -570,6 +571,11 @@ class EntityManager:
         if enabled:
             self._disabled.discard(entity_id)
         else:
+            # A query that began with something disabled looks at the set as it
+            # goes. One that began with nothing disabled has to be told.
+            if not self._disabled:
+                self._detached += 1
+                self._changes += 1
             self._disabled.add(entity_id)
 
     def is_entity_enabled(self, entity_id: str) -> bool:
@@ -740,8 +746,8 @@ class EntityManager:
         every entity.
 
         The world may change while the query is iterated. An entity that starts
-        to match is left for the next query, and one that is destroyed, or no
-        longer matches, before its turn is skipped.
+        to match is left for the next query, and one that is destroyed or
+        disabled, or no longer matches, before its turn is skipped.
 
         Args:
             *component_types: Classes the entity must all carry.
@@ -785,14 +791,21 @@ class EntityManager:
                     entity = self._entities.get(entity_id)
                     if entity is not None and (
                         changes == self._changes
-                        or _matches(entity, component_types, without, any_of)
+                        or (
+                            entity_id not in self._disabled
+                            and _matches(entity, component_types, without, any_of)
+                        )
                     ):
                         yield entity
                 return
             for entity_id in entity_ids:
                 entity = self._entities.get(entity_id)
                 if entity is not None and (
-                    detached == self._detached or _carries(entity, component_types)
+                    detached == self._detached
+                    or (
+                        entity_id not in self._disabled
+                        and _carries(entity, component_types)
+                    )
                 ):
                     yield entity
         finally:
@@ -852,7 +865,11 @@ class EntityManager:
         for entity_id in cached_ids:
             entity = self._entities.get(entity_id)
             if entity is not None and (
-                detached == self._detached or _carries(entity, component_types)
+                detached == self._detached
+                or (
+                    entity_id not in self._disabled
+                    and _carries(entity, component_types)
+                )
             ):
                 yield entity
 
@@ -930,7 +947,11 @@ class EntityManager:
             for entity_id in entity_ids:
                 entity = self._entities.get(entity_id)
                 if entity is None or (
-                    detached != self._detached and not _carries(entity, component_types)
+                    detached != self._detached
+                    and (
+                        entity_id in self._disabled
+                        or not _carries(entity, component_types)
+                    )
                 ):
                     continue
                 held = entity._components
@@ -981,7 +1002,11 @@ class EntityManager:
             for entity_id in entity_ids:
                 entity = self._entities.get(entity_id)
                 if entity is None or (
-                    detached != self._detached and not _carries(entity, component_types)
+                    detached != self._detached
+                    and (
+                        entity_id in self._disabled
+                        or not _carries(entity, component_types)
+                    )
                 ):
                     continue
                 held = entity._components
