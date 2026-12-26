@@ -25,6 +25,7 @@ from pyguara.resources.meta import (
     TextureMeta,
     get_meta_loader,
 )
+from pyguara.resources.section import DataError, DataSection
 from pyguara.resources.types import AudioClip, Resource, Texture
 
 __all__ = [
@@ -34,7 +35,9 @@ __all__ = [
     "AudioMeta",
     "BlobLoader",
     "BlobResource",
+    "DataError",
     "DataResource",
+    "DataSection",
     "Font",
     "FontLoader",
     "IMetaAwareLoader",

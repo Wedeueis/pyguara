@@ -37,7 +37,7 @@ A coroutine controls its own timing by yielding a `WaitInstruction`:
 | `WaitForFixedUpdate()` | a fixed step has run after this moment, for lining up with physics |
 | `WaitUntil(predicate)` | `predicate()` first returns truthy |
 | `WaitWhile(predicate)` | `predicate()` first returns falsy |
-| `None` (a bare `yield`) | next frame |
+| `None` (a bare `yield`) | next frame. The `yield` returns the seconds that frame brings |
 | another `Coroutine`, or a generator | that sub-sequence has finished |
 
 Each has a factory of the same name in lower case, such as
@@ -63,6 +63,17 @@ def wave_sequence(spawner, enemies):
     yield wait_until(lambda: len(enemies) == 0)
 
     print("wave cleared")
+```
+
+Because a bare `yield` returns the seconds that have passed, a sequence can
+move something as it goes:
+
+```python
+def slide(box, seconds):
+    start, passed = box.x, 0.0
+    while passed < seconds:
+        passed += yield
+        box.x = start + 200 * min(1.0, passed / seconds)
 ```
 
 ### Nested sequences
@@ -112,6 +123,22 @@ The order is always the same: the sequence it was waiting for is cleaned up,
 then its own `finally` blocks run, then the `on_complete()` subscribers are
 told. An exception in any of these is logged, and the rest still happens, so
 `stop_all()` stops them all.
+
+### Skipping to the end
+
+`Coroutine.finish()` does everything a sequence has left to do, now. It is
+what a "skip" button needs, where `stop()` would drop the rest: the boss still
+appears and the door still opens.
+
+```python
+if skip_pressed:
+    self._cutscene.finish()
+```
+
+Waits for time or frames are over at once, and a bare `yield` returns a very
+long time. A wait for a condition is passed only if the condition holds;
+otherwise the sequence stays there, still running, and `finish()` returns
+`False`.
 
 Coroutines may call `start_coroutine()`, `stop_coroutine()` and `stop_all()`
 from inside their own body during `update()` — including stopping

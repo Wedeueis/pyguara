@@ -281,6 +281,41 @@ Neither claims an extension a real loader owns, either: a blob loader claiming
 `.png` would quietly win the registration race and hand a texture request a
 pile of bytes.
 
+## Strict data files
+
+`JsonLoader` hands back whatever a file holds, and `DataResource.to_object`
+ignores what it does not know. A game with many data files wants the opposite: a
+mistake that stops it at startup and says where it is. `DataSection` reads one
+object field by field, from a folder or a pack:
+
+```python
+from pyguara.resources import DataSection
+
+with DataSection.open("data/sword.json") as section:
+    sword = Sword(
+        power=section.whole("power", 1),
+        kind=section.text("kind", {"blade", "blunt"}),
+        tint=section.color("tint"),
+    )
+```
+
+Anything wrong raises `DataError`, naming the file, the field and, for a
+misspelling, the likely word:
+
+```text
+data/sword.json: kind is 'blad', but can only be: blade, blunt; did you mean 'blade'?
+data/sword.json: powr isn't a known field; did you mean 'power'?
+```
+
+- **Every field is required**, and leaving the `with` rejects one nothing read.
+  Ask `has(key)` or `optional_section(key)` for a field that may be left out.
+- `section`, `sections` and `named_sections` read nested objects. Use each in a
+  `with` of its own, or its unread fields go unnoticed.
+- `fields(allowed)` checks field names that the content chooses, such as the
+  elements in `{"fire": 2, "ice": 1}`.
+- The sections inside a subclass are of that subclass, so a game can add readers
+  for its own kinds of value.
+
 ## Fonts
 
 A `.ttf` or `.otf` loads as a `Font`, through `FontLoader`, which bootstrap

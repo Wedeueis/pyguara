@@ -46,7 +46,7 @@ class Emit:
     position: tuple[float, float] = (5.0, 5.0)
     speed: float = 100.0
     spread: float = 360.0
-    life: float = 1.0
+    life: float | tuple[float, float] = 1.0
     acceleration: tuple[float, float] = (0.0, 0.0)
     damping: float = 1.0
     angular_velocity: float = 0.0
@@ -54,6 +54,11 @@ class Emit:
     scale_velocity: tuple[float, float] = (0.0, 0.0)
     color_start: Rgba | None = None
     color_end: Rgba | None = None
+    direction: float | None = None
+    aligned: bool = False
+    delay: float | tuple[float, float] = 0.0
+    fade_in: float = 0.0
+    fade_out: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -126,6 +131,25 @@ SCENARIOS: tuple[Scenario, ...] = (
             ),
         ),
     ),
+    Scenario(
+        "aimed-late-and-fading",
+        16,
+        17,
+        (
+            Emit(
+                8,
+                20,
+                spread=30.0,
+                life=(0.5, 1.5),
+                damping=0.98,
+                direction=-90.0,
+                aligned=True,
+                delay=(0.0, 0.4),
+                fade_in=0.2,
+                fade_out=0.5,
+            ),
+        ),
+    ),
     Scenario("last-tick-alive", 16, 2, (Emit(10, 5, life=0.1, speed=10.0),)),
     Scenario("expired", 16, 2, (Emit(10, 7, life=0.1, speed=10.0),)),
 )
@@ -170,6 +194,17 @@ class _Camera:
         return Vector2(*SCREEN_OFFSET)
 
 
+def _options(emit: Emit) -> dict[str, Any]:
+    """Return the options an emission uses that the reference pool lacks."""
+    names = ("direction", "aligned", "delay", "fade_in", "fade_out")
+    unused = Emit(0, 0)
+    return {
+        name: getattr(emit, name)
+        for name in names
+        if getattr(emit, name) != getattr(unused, name)
+    }
+
+
 def play(scenario: Scenario, pool: Any) -> None:
     """Play a scenario's emissions and ticks into `pool`.
 
@@ -193,6 +228,7 @@ def play(scenario: Scenario, pool: Any) -> None:
             scale_velocity=Vector2(*emit.scale_velocity),
             color_start=emit.color_start,
             color_end=emit.color_end,
+            **_options(emit),
         )
         for _ in range(emit.ticks):
             pool.update(DT)

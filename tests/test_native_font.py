@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import pygame
 import pytest
 
 from pyguara import native
@@ -75,3 +76,22 @@ def test_the_bundled_files_are_the_ones_shipped_beside_their_licence() -> None:
         for italic in (False, True):
             assert default_font_path(bold, italic).is_file()
     assert (default_font_path().parent / "OFL.txt").is_file()
+
+
+@pytest.mark.parametrize("bold", [False, True])
+def test_a_letter_that_reaches_below_the_line_keeps_its_foot(bold: bool) -> None:
+    """At 17 pixels a hinted `g` reaches a row below the font's height."""
+    path = default_font_path(bold=bold)
+    pygame.font.init()
+    deeper = 0
+    for size in range(8, 49):
+        ours = extension.NativeFont.from_bytes(path.read_bytes(), size)
+        theirs = pygame.font.Font(str(path), size)
+        assert ours.size("gjpqy")[1] == theirs.size("gjpqy")[1], size
+        pixels, width, height = ours.render("gjpqy")
+        assert height == ours.size("gjpqy")[1], size
+        if height > ours.height:
+            assert any(pixels[-width * 4 :][3::4]), f"the foot is cut off at {size}"
+        assert ours.size("ace")[1] == ours.height, size
+        deeper += ours.size("gjpqy")[1] > ours.height
+    assert deeper

@@ -391,11 +391,14 @@ class HeadlessUIRenderer:
 class HeadlessTexture(Texture):
     """A texture that stores only its dimensions, no pixel data."""
 
-    def __init__(self, path: str, width: int, height: int) -> None:
+    def __init__(
+        self, path: str, width: int, height: int, smooth: bool = False
+    ) -> None:
         """Initialize the dummy texture."""
         super().__init__(path)
         self._width = width
         self._height = height
+        self.smooth = smooth
 
     @property
     def native_handle(self) -> Any:
@@ -417,7 +420,12 @@ class HeadlessTextureFactory:
     """Factory that creates `HeadlessTexture` instances, discarding pixel data."""
 
     def create_from_bytes(
-        self, path: str, data: bytes, width: int, height: int
+        self,
+        path: str,
+        data: bytes,
+        width: int,
+        height: int,
+        smooth: bool = False,
     ) -> Texture:
         """Create a `HeadlessTexture` from raw RGBA pixel data.
 
@@ -428,8 +436,10 @@ class HeadlessTextureFactory:
             data: Raw RGBA pixel data (unused).
             width: Width of the image in pixels.
             height: Height of the image in pixels.
+            smooth: Sample it bilinearly when scaled or turned, as
+                `filter: linear` in an image's meta does.
 
         Returns:
             A `HeadlessTexture` with no backing pixel data.
         """
-        return HeadlessTexture(path, width, height)
+        return HeadlessTexture(path, width, height, smooth)

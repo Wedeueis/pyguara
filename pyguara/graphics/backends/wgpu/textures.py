@@ -118,7 +118,12 @@ class ImageTextureFactory:
     """`TextureFactory` for the wgpu backend: bytes in, `ImageTexture` out."""
 
     def create_from_bytes(
-        self, path: str, data: bytes, width: int, height: int
+        self,
+        path: str,
+        data: bytes,
+        width: int,
+        height: int,
+        smooth: bool = False,
     ) -> Texture:
         """Wrap RGBA pixel data, top row first.
 
@@ -127,8 +132,10 @@ class ImageTextureFactory:
             data: RGBA bytes, top row first.
             width: Width in pixels.
             height: Height in pixels.
+            smooth: Sample it bilinearly when scaled or turned, as
+                `filter: linear` in an image's meta does.
 
         Returns:
             An `ImageTexture` holding a copy of `data`.
         """
-        return ImageTexture(path, bytes(data), width, height)
+        return ImageTexture(path, bytes(data), width, height, smooth=smooth)

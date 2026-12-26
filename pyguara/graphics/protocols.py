@@ -846,7 +846,12 @@ class TextureFactory(Protocol):
     """
 
     def create_from_bytes(
-        self, path: str, data: bytes, width: int, height: int
+        self,
+        path: str,
+        data: bytes,
+        width: int,
+        height: int,
+        smooth: bool = False,
     ) -> Texture:
         """Create a texture from raw RGBA pixel data.
 
@@ -858,6 +863,8 @@ class TextureFactory(Protocol):
             data: Raw RGBA pixel data, 4 bytes per pixel, top row first.
             width: Width of the image in pixels.
             height: Height of the image in pixels.
+            smooth: Sample it bilinearly when scaled or turned, as
+                `filter: linear` in an image's meta does.
 
         Returns:
             A Texture instance appropriate for the current rendering backend.

@@ -68,13 +68,16 @@ impl<T: Element + Copy> Values<'_, T> {
     }
 }
 
+/// A part of a texture, in pixels: left, top, width, height.
+pub(crate) type Region = (f64, f64, f64, f64);
+
 /// One image a row can show.
 #[derive(Clone, Copy)]
 struct Frame {
     /// Which of the caller's textures it is on.
     texture: u32,
     /// Its place on that texture, or None for all of it.
-    region: Option<(f64, f64, f64, f64)>,
+    region: Option<Region>,
     width: f64,
     height: f64,
     /// From the row's position to the image's centre, before scale and turn.
@@ -95,6 +98,14 @@ pub(crate) struct Placed {
     pub(crate) color: Rgba,
     frame: u32,
     depth: f64,
+}
+
+impl Placed {
+    /// The same row, showing one of the regions `by_texture` is given.
+    #[inline]
+    pub(crate) fn showing(self, region: u32) -> Self {
+        Self { frame: region, ..self }
+    }
 }
 
 /// Where a camera puts the world on the screen: its zoom, the offset and the
@@ -164,13 +175,23 @@ pub struct NativeTableRows {
 }
 
 impl NativeTableRows {
-    /// Rows that show whole textures, grouped by them already.
-    pub(crate) fn by_texture(groups: Vec<(u32, Vec<Placed>)>, screen: Screen) -> Self {
+    /// Rows grouped by texture already, each `showing` one of `regions`.
+    pub(crate) fn by_texture(
+        groups: Vec<(u32, Vec<Placed>)>,
+        regions: &[Option<Region>],
+        screen: Screen,
+    ) -> Self {
         let mut rows = Self { placed: Vec::new(), runs: Vec::new(), frames: Vec::new(), zoom: screen.zoom };
         for (texture, mut placed) in groups {
-            let (frame, start) = (rows.frames.len() as u32, rows.placed.len());
-            rows.frames.push(Frame { texture, region: None, width: 0.0, height: 0.0, offset: (0.0, 0.0) });
-            placed.iter_mut().for_each(|row| row.frame = frame);
+            let (first, start) = (rows.frames.len() as u32, rows.placed.len());
+            rows.frames.extend(regions.iter().map(|&region| Frame {
+                texture,
+                region,
+                width: 0.0,
+                height: 0.0,
+                offset: (0.0, 0.0),
+            }));
+            placed.iter_mut().for_each(|row| row.frame += first);
             rows.placed.append(&mut placed);
             rows.runs.push(Run { texture, start, end: rows.placed.len() });
         }

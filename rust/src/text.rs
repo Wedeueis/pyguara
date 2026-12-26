@@ -405,14 +405,14 @@ impl NativeFont {
     /// Where each glyph of a string that has pixels goes.
     pub(crate) fn placed(&mut self, text: &str) -> Vec<(char, Placed)> {
         let (places, left, _) = self.layout(text);
-        let (ascent, height) = (self.ascent, self.ascent - self.descent);
+        let ascent = self.ascent;
         places
             .into_iter()
             .filter_map(|(character, x)| {
                 let glyph = self.glyph(character);
                 // `ymin` is the bitmap's bottom edge above the baseline.
                 let top = ascent - (glyph.ymin + glyph.height as i32);
-                let bottom = (top + glyph.height as i32).min(height);
+                let bottom = top + glyph.height as i32;
                 if glyph.width == 0 || bottom <= top.max(0) {
                     return None;
                 }
@@ -493,6 +493,14 @@ impl NativeFont {
         }
         right = right.max(pen.floor() as i32);
         (placed, left, right)
+    }
+
+    /// How many rows a string needs: the font's height, or more when a glyph
+    /// reaches below it, as a hinted `g` does at some sizes. SDL_ttf makes
+    /// its surfaces taller for the same reason.
+    fn extent(&mut self, text: &str) -> i32 {
+        let deepest = text.chars().map(|character| self.ascent - self.glyph(character).ymin).max();
+        self.height().max(deepest.unwrap_or(0))
     }
 }
 
@@ -586,7 +594,7 @@ impl NativeFont {
     /// The size `render` would make, without rasterising anything new.
     fn size(&mut self, text: &str) -> (i32, i32) {
         let (_, left, right) = self.layout(text);
-        (right - left, self.height())
+        (right - left, self.extent(text))
     }
 
     /// Rasterise a string, white, its coverage in the alpha channel.

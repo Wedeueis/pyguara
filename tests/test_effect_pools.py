@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from pyguara.common.random import RandomStream
-from pyguara.common.types import Color, Vector2
+from pyguara.common.types import Color, Rect, Vector2
 from pyguara.graphics.backends.wgpu import WgpuRenderer
 from pyguara.graphics.backends.wgpu.textures import ImageTexture
 from pyguara.graphics.components.camera import Camera2D
@@ -123,6 +123,7 @@ def test_particles_are_the_same_instances_taken_whole_or_as_lists(
         pool.emit(
             texture, Vector2(10, 20), count=30, scale=Vector2(scale, 1), life=2,
             scale_velocity=Vector2(-0.9, 0), color_start=RED, color_end=GREEN,
+            fade_out=0.8, source_rect=[Rect(0, 0, 2, 4), Rect(1, 1, 3, 2)],
         )  # fmt: skip
     pool.update(0.5)
     camera = Camera2D(64, 64)

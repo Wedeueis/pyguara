@@ -591,6 +591,10 @@ class UIManager:
     def focus_towards(self, dx: int, dy: int) -> UIElement | None:
         """Move focus to the nearest focusable element in a direction.
 
+        An element is straight ahead if any of it is, however wide it is and
+        wherever its middle lies. Of those equally near, the one whose middle
+        is most in line wins.
+
         Past the last one it wraps to the far side. With nothing focused, or
         where there is nothing that way, up and down step along the ring.
 
@@ -610,9 +614,17 @@ class UIManager:
             rect = element.rect
             return rect.x + rect.width / 2, rect.y + rect.height / 2
 
+        def gap(element: UIElement) -> float:
+            mine, other = focused.rect, element.rect
+            if dx:
+                below = other.y - (mine.y + mine.height)
+                return max(0, below, mine.y - (other.y + other.height))
+            right = other.x - (mine.x + mine.width)
+            return max(0, right, mine.x - (other.x + other.width))
+
         x, y = centre(focused)
-        ahead: list[tuple[float, int, UIElement]] = []
-        behind: list[tuple[float, int, UIElement]] = []
+        ahead: list[tuple[float, float, int, UIElement]] = []
+        behind: list[tuple[float, float, int, UIElement]] = []
         for order, element in enumerate(ring):
             if element is focused:
                 continue
@@ -620,14 +632,14 @@ class UIManager:
             along = (ex - x) * dx + (ey - y) * dy
             across = abs((ex - x) * dy) + abs((ey - y) * dx)
             if along > 0:
-                ahead.append((along + 2 * across, order, element))
+                ahead.append((along + 2 * gap(element), across, order, element))
             elif along < 0:
-                behind.append((2 * across + along, order, element))
-        found = min(ahead or behind, default=None, key=lambda entry: entry[:2])
+                behind.append((2 * gap(element) + along, across, order, element))
+        found = min(ahead or behind, default=None, key=lambda entry: entry[:3])
         if found is None:
             return self._step_focus(1 if dx + dy > 0 else -1)
-        self.set_focus(found[2], visible=True)
-        return found[2]
+        self.set_focus(found[3], visible=True)
+        return found[3]
 
     def _on_key_event(self, event: OnRawKeyEvent) -> None:
         """Offer a key to the focused element, then to focus traversal."""

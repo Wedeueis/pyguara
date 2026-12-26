@@ -216,6 +216,33 @@ class TestKeyboardDefaults:
 
         assert manager.focused_element is first
 
+    def test_down_reaches_what_is_below_the_end_of_a_wide_row(self) -> None:
+        """An options screen: the slider sits at the right of its row, and the
+        button under it is in the middle."""
+        row = Button("language", Vector2(0, 0), Vector2(640, 60))
+        slider = Button("volume", Vector2(400, 80), Vector2(220, 20))
+        back = Button("back", Vector2(220, 300), Vector2(200, 40))
+        manager = manager_with(row, slider, back)
+        manager.set_focus(row)
+
+        seen = []
+        for key in (keys.DOWN, keys.DOWN, keys.UP, keys.UP):
+            press(manager, key)
+            seen.append(manager.focused_element)
+
+        assert seen == [slider, back, slider, row]
+
+    def test_down_from_a_wide_button_takes_the_most_central(self) -> None:
+        wide = Button("wide", Vector2(0, 0), Vector2(400, 40))
+        left = Button("left", Vector2(0, 60), Vector2(100, 40))
+        middle = Button("middle", Vector2(150, 60), Vector2(100, 40))
+        manager = manager_with(wide, left, middle)
+        manager.set_focus(wide)
+
+        press(manager, keys.DOWN)
+
+        assert manager.focused_element is middle
+
     def test_the_focused_element_sees_the_key_first(self) -> None:
         spy = Spy()
         manager = manager_with(spy)

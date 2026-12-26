@@ -13,7 +13,6 @@ import math
 from collections import OrderedDict
 from collections.abc import Callable, Iterable
 from functools import partial
-from typing import Any
 from weakref import WeakKeyDictionary
 
 import numpy as np
@@ -424,10 +423,8 @@ class TilemapRenderer:
                 picture.tobytes(),
                 picture.shape[1],
                 picture.shape[0],
+                smooth=art.smooth,
             )
-            if art.smooth:
-                made: Any = texture
-                made.smooth = True
         return _Chunk(revision, texture, over, animated)
 
 

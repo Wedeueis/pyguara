@@ -693,8 +693,8 @@ Two things about that row's `T_cross` are worth carrying to the next candidate:
 - **Scalars cross almost free; containers do not.** A three-argument
   `NativeSpatialHash.insert` is 0.092 µs a call and an eleven-argument probe
   push is 0.114 µs, so argument count barely registers. A seventeen-argument
-  `NativeParticlePool.emit` is 0.405 µs — and that is not the arguments either,
-  it is the three Python lists among them, each extracted into a `Vec<f32>`.
+  `NativeParticlePool.emit` was 0.405 µs — and that is not the arguments either,
+  it was the three Python lists among them, each extracted into a `Vec<f32>`.
 
 **What the flow-field row looked like before it was built, and why the
 difference matters.** Priced in advance its `T_cross` was the wall-mask

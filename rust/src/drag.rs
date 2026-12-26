@@ -7,6 +7,12 @@
 /// Steps the share is given for, in a second.
 const RATE: f64 = 60.0;
 
+/// The share kept over a sixtieth of a second by what loses `lost` of its
+/// speed over a second.
+pub(crate) fn share_of_a_step(lost: f32) -> f32 {
+    (1.0 - f64::from(lost)).powf(1.0 / RATE) as f32
+}
+
 /// What one step does to a velocity and a position. It stands for
 /// `velocity = velocity * share + acceleration / 60` and then
 /// `position += velocity / 60`, repeated for as long as the step lasts.
