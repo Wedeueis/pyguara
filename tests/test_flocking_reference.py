@@ -564,6 +564,15 @@ class TestRealFlocksAgreeWithinSummationNoise:
 
         _assert_close(after_python, _state(agents, transforms))
 
+    def test_a_disabled_agent_may_see_further_than_the_grid_is_made_for(self) -> None:
+        manager, agents, _ = _world(_scattered(4, spread=30.0))
+        agents[0].enabled = False
+        agents[0].neighbor_radius = 1e9
+        FlockingSystem(manager, cell_size=CELL).update(DT)
+        agents[0].enabled = True
+        with pytest.raises(ValueError):
+            FlockingSystem(manager, cell_size=CELL).update(DT)
+
     def test_an_empty_flock(self) -> None:
         """Both halves, because they are not the same question.
 

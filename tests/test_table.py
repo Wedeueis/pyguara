@@ -222,6 +222,11 @@ def test_a_save_from_another_version_is_read(embers: Table[Ember]) -> None:
         lambda saved: saved.update(columns=None),
         lambda saved: saved["columns"].update(life=[1.0]),
         lambda saved: saved["columns"].update(life=["a", "b", "c", "d"]),
+        lambda saved: saved["columns"].update(life=["1", "2", "3", "4"]),
+        lambda saved: saved["columns"].update(hits=[1.5, 2, 3, 4]),
+        lambda saved: saved["columns"].update(wet=[0, 1, 2, 3]),
+        lambda saved: saved["columns"].update(tint=[[-1, 0, 0, 0]] * 4),
+        lambda saved: saved.update(ids=[1.5, 2, 3, 4]),
         lambda saved: saved["columns"].update(tint=[[999, 0, 0, 0]] * 4),
     ],
 )

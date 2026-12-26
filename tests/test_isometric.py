@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import math
 import random
 
 import pytest
@@ -102,3 +103,20 @@ def test_flat_ground_hides_nothing() -> None:
 def test_impossible_sizes_are_refused(sizes: tuple[float, float, float]) -> None:
     with pytest.raises(ValueError):
         IsometricGrid(*sizes)
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf])
+@pytest.mark.parametrize("which", range(3))
+def test_a_size_that_is_no_number_is_refused(bad: float, which: int) -> None:
+    sizes = [64.0, 32.0, 12.0]
+    sizes[which] = bad
+    with pytest.raises(ValueError):
+        IsometricGrid(*sizes)
+
+
+@pytest.mark.parametrize("side", [-32, 32])
+@pytest.mark.parametrize("up", [0, 10, 24])
+def test_the_very_edge_of_a_column_is_part_of_it(side: int, up: int) -> None:
+    heights = {(3, 3): 2}
+    foot = GRID.to_world(3, 3)
+    assert GRID.pick(foot + Vector2(side, -up), heights.get, 6) == (3, 3)

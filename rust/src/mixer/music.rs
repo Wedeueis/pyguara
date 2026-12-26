@@ -170,6 +170,8 @@ impl Source {
 }
 
 /// Whether a track is still wanted, and its thread, to wake it.
+///
+/// Dropping it ends the thread soon, and does not wait for that.
 pub struct Handle {
     cancelled: Arc<AtomicBool>,
     thread: thread::Thread,
@@ -195,16 +197,17 @@ pub type Outcome = Result<Consumer<f32>, String>;
 /// Start decoding a track on a thread of its own.
 ///
 /// `ready` is called once: with the track's ring when enough of it is decoded to
-/// start on, or with why there is none.
+/// start on, or with why there is none. The thread is given back too, for whoever
+/// must know that it has let go of its sources.
 pub fn stream(
     sources: Vec<Source>,
     rate: u32,
     looping: bool,
     ready: impl FnOnce(Outcome) + Send + 'static,
-) -> Result<Handle, String> {
+) -> Result<(Handle, thread::JoinHandle<()>), String> {
     let cancelled = Arc::new(AtomicBool::new(false));
     let flag = cancelled.clone();
-    let thread = thread::Builder::new()
+    let decoding = thread::Builder::new()
         .name("pyguara-music".to_owned())
         .spawn(move || {
             let width = 2 * sources.len();
@@ -217,10 +220,9 @@ pub fn stream(
                 .unwrap_or_else(|_| Err("could not be decoded: its decoder failed".to_owned()));
             feed.end(ended);
         })
-        .map_err(|error| format!("has no thread to decode on: {error}"))?
-        .thread()
-        .clone();
-    Ok(Handle { cancelled, thread })
+        .map_err(|error| format!("has no thread to decode on: {error}"))?;
+    let thread = decoding.thread().clone();
+    Ok((Handle { cancelled, thread }, decoding))
 }
 
 /// The thread's end of a track.
@@ -344,7 +346,7 @@ mod tests {
         let handle = stream(sources, 8000, looping, move |outcome| {
             let _ = tell.send(outcome);
         });
-        (handle.expect("there is a thread"), told.recv().expect("it says how it went"))
+        (handle.expect("there is a thread").0, told.recv().expect("it says how it went"))
     }
 
     #[test]

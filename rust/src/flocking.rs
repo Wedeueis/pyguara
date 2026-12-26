@@ -531,7 +531,9 @@ impl NativeFlockingSolver {
         let widest = self
             .params
             .iter()
-            .map(|agent| agent.neighbor_radius)
+            .zip(&enabled)
+            .filter(|(_, enabled)| **enabled)
+            .map(|(agent, _)| agent.neighbor_radius)
             .fold(0.0f64, f64::max);
         check_query_span(widest, cell_size)?;
 

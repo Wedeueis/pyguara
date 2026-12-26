@@ -187,7 +187,7 @@ impl NativeGpu {
         if id == WHITE {
             return Err(PyValueError::new_err("the white pixel cannot be replaced"));
         }
-        let Some(image) = self.images.get(&id) else {
+        let Some(image) = self.images.get(&id).filter(|_| !self.atlas.owns(id)) else {
             return Err(PyKeyError::new_err(format!("no texture {id}")));
         };
         if (image.width, image.height) != (width, height) {

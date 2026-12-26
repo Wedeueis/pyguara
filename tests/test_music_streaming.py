@@ -198,6 +198,11 @@ def test_no_track_goes_on_decoding_once_it_is_not_wanted(tmp_path: Path) -> None
     system.is_music_playing()
     assert settles_at(1), "the old one has faded out"
 
+    for _ in range(20):
+        system.play_music(str(path), fade_ms=10, crossfade=True)
+    system.mixer.close()
+    assert _decoding_threads() <= before, "closing waits for all of them"
+
     system.stop_music(fade_ms=0)
     assert settles_at(0)
     system.play_music(str(path))

@@ -7,6 +7,7 @@ import math
 import os
 import struct
 import sys
+import threading
 import time
 import wave
 from collections.abc import Iterator
@@ -229,3 +230,39 @@ def test_a_game_that_hammers_a_playing_mixer_loses_nothing() -> None:
     mixer.stop_music()
     assert mixer.voice_count == 0 and not mixer.music_playing
     mixer.close()
+
+
+def test_music_asked_for_is_in_the_next_frames_rendered(mixer: Any) -> None:
+    """However long it takes to decode: nothing else is late offline."""
+    _play_music(mixer, _wav(RATE * 20))
+    assert (_left(mixer, 256) > 0).all()
+
+
+def test_a_track_that_has_ended_has_no_layers(mixer: Any) -> None:
+    _play_music(mixer, *[_wav(100)] * 2, looping=False)
+    assert mixer.music_layer_count == 2
+    _left(mixer, 4096)
+    assert not mixer.music_playing and mixer.music_layer_count == 0
+    # A game that follows the action with the music does not have to ask.
+    mixer.set_music_layer_level(1, 0.5)
+
+
+def test_rendering_lets_other_threads_run(mixer: Any) -> None:
+    turns: list[float] = []
+    stop = threading.Event()
+
+    def note_the_time() -> None:
+        while not stop.is_set():
+            turns.append(time.perf_counter())
+            time.sleep(0.001)
+
+    _play_music(mixer, _wav(RATE * 2))
+    other = threading.Thread(target=note_the_time, daemon=True)
+    other.start()
+    began = time.perf_counter()
+    mixer.render(RATE * 120)
+    ended = time.perf_counter()
+    stop.set()
+    other.join()
+    inside = [turn for turn in turns if began < turn < ended]
+    assert len(inside) > 5

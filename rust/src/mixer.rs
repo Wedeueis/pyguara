@@ -35,7 +35,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use pyo3::exceptions::{PyIndexError, PyRuntimeError, PyValueError};
@@ -107,6 +107,8 @@ struct Control {
     used: usize,
     /// The tracks playing, each with the thread decoding it.
     tracks: HashMap<u64, Handle>,
+    /// Every decoding thread that may not have ended yet.
+    threads: Vec<JoinHandle<()>>,
     /// The engine's tracks, likewise.
     tracks_used: usize,
     last_id: u64,
@@ -125,6 +127,7 @@ impl Control {
             playing: HashSet::new(),
             used: 0,
             tracks: HashMap::new(),
+            threads: Vec::new(),
             tracks_used: 0,
             last_id: 0,
             pending: None,
@@ -152,6 +155,9 @@ impl Control {
                 Retired::Track(track) => {
                     self.tracks.remove(&track.id);
                     self.tracks_used -= 1;
+                    if self.current.id == track.id {
+                        self.current = Track::default();
+                    }
                 }
             }
         }
@@ -323,7 +329,7 @@ impl NativeMixer {
 
 impl Drop for NativeMixer {
     fn drop(&mut self) {
-        self.close();
+        join(self.shut());
     }
 }
 
@@ -612,7 +618,9 @@ impl NativeMixer {
             let id = control.new_id();
             // Not before this lets go of the lock, so what it is told is there.
             let ready = move |outcome| began(&shared, id, outcome, fade, crossfade);
-            let handle = music::stream(sources, rate, looping, ready).map_err(PyRuntimeError::new_err)?;
+            let (handle, thread) = music::stream(sources, rate, looping, ready).map_err(PyRuntimeError::new_err)?;
+            control.threads.retain(|thread| !thread.is_finished());
+            control.threads.push(thread);
             control.pending = Some(Pending { track: Track { id, levels }, handle });
             Ok(())
         })
@@ -620,7 +628,8 @@ impl NativeMixer {
 
     /// Move one layer of the current track to a level over `fade_ms`.
     ///
-    /// A track still decoding starts at it.
+    /// A track still decoding starts at it. Ignored if there is no music, as
+    /// when a track played once has just ended.
     ///
     /// Raises:
     ///     IndexError: If the current track has no such layer.
@@ -632,6 +641,9 @@ impl NativeMixer {
         self.with(|control| {
             let track = control.track();
             let count = track.levels.len();
+            if count == 0 {
+                return Ok(());
+            }
             let Some(slot) = track.levels.get_mut(layer) else {
                 return Err(PyIndexError::new_err(format!(
                     "the music has {count} layer(s); there is no layer {layer}"
@@ -751,33 +763,25 @@ impl NativeMixer {
             return Err(PyRuntimeError::new_err("only an offline mixer can be rendered"));
         };
         let bytes = frames.checked_mul(8).ok_or_else(|| PyValueError::new_err("too many frames"))?;
+        let control = &self.control;
         PyBytes::new_with(py, bytes, |bytes| {
-            let mut mix = vec![0.0f32; engine::BLOCK * 2];
-            for block in bytes.chunks_mut(mix.len() * 4) {
-                let mix = &mut mix[..block.len() / 4];
-                loop {
-                    // Requests the ring had no room for go in as it empties.
-                    let mut control = lock(&self.control);
-                    control.catch_up();
-                    engine.apply();
-                    if !engine.is_waiting_for(mix.len() / 2) {
-                        break;
-                    }
-                    control.tracks.values().for_each(Handle::wake);
-                    drop(control);
-                    thread::sleep(Duration::from_micros(50));
-                }
-                engine.render(mix);
-                for (out, sample) in block.as_chunks_mut::<4>().0.iter_mut().zip(mix) {
-                    *out = sample.to_le_bytes();
-                }
-            }
+            py.detach(|| render(engine, control, bytes));
             Ok(())
         })
     }
 
     /// Stop everything and release the output. Idempotent.
-    fn close(&mut self) {
+    ///
+    /// Waits for the threads that decode, so no file is still open after it.
+    fn close(&mut self, py: Python<'_>) {
+        let threads = self.shut();
+        py.detach(|| join(threads));
+    }
+}
+
+impl NativeMixer {
+    /// Close everything but the threads that decode, which are told to end.
+    fn shut(&mut self) -> Vec<JoinHandle<()>> {
         // The output first: its thread lets go of what it was playing.
         self.output = Output::Closed;
         self.description = "closed".to_owned();
@@ -788,6 +792,39 @@ impl NativeMixer {
         control.tracks.clear();
         control.pending = None;
         control.current = Track::default();
+        std::mem::take(&mut control.threads)
+    }
+}
+
+/// Wait for threads to end. Not under the lock, which they take as they do.
+fn join(threads: Vec<JoinHandle<()>>) {
+    for thread in threads {
+        let _ = thread.join();
+    }
+}
+
+/// Mix into `bytes`, as little-endian floats, waiting for music to be decoded.
+fn render(engine: &mut Engine, control: &Shared, bytes: &mut [u8]) {
+    let mut mix = vec![0.0f32; engine::BLOCK * 2];
+    for block in bytes.chunks_mut(mix.len() * 4) {
+        let mix = &mut mix[..block.len() / 4];
+        loop {
+            // Requests the ring had no room for go in as it empties.
+            let mut control = lock(control);
+            control.catch_up();
+            engine.apply();
+            // A track that cannot be decoded stops being pending too.
+            if control.pending.is_none() && !engine.is_waiting_for(mix.len() / 2) {
+                break;
+            }
+            control.tracks.values().for_each(Handle::wake);
+            drop(control);
+            thread::sleep(Duration::from_micros(50));
+        }
+        engine.render(mix);
+        for (out, sample) in block.as_chunks_mut::<4>().0.iter_mut().zip(mix) {
+            *out = sample.to_le_bytes();
+        }
     }
 }
 
@@ -896,7 +933,7 @@ mod tests {
     /// A track nothing decodes: its ring is what the test puts in it.
     fn pending(id: u64, levels: Vec<f32>) -> Pending {
         let nothing = vec![Source::Part(String::new(), String::new(), 0, 0)];
-        let handle = music::stream(nothing, 8000, false, |_| ()).expect("there is a thread");
+        let (handle, _) = music::stream(nothing, 8000, false, |_| ()).expect("there is a thread");
         Pending { track: Track { id, levels }, handle }
     }
 
