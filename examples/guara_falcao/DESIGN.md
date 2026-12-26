@@ -1,4 +1,44 @@
-# Game Design Document: *Guará & Falcão: Veredas*
+# Guará & Falcão
+
+A maned wolf crosses a Cerrado at the amber hour, with an aplomado falcon flying
+beside it. A short platformer level, and the engine's **UI showcase**.
+
+## As built
+
+**What it shows.** The Cerrado theme of `pyguara.ui.design_system` on ordinary
+widgets: a title screen, a HUD, a pause menu and an options panel, with the theme
+changed while it runs. Sprite animation through `Animator` and
+`AnimationStateMachine`. `CharacterMover` with the platformer kit, moving platforms
+(`MovingSolid`), and the loot, stats and effects kits.
+
+**How it plays.** Left and Right move, Space or Up jumps, R restarts, Esc pauses, F1
+shows the colliders. Collect fruit, some of which heals or speeds you up, keep off
+the spikes, touch the checkpoint, and reach the goal.
+
+| Piece | Where |
+| --- | --- |
+| The title screen and the level | `scenes.py` |
+| Pause menu and options panel | `menus.py` |
+| The HUD | `hud.py` |
+| The level and what is in it | `level_builder.py` |
+| Player, camera, pickups, hazards, patrols | `systems.py` |
+| Clips and the two animated characters | `animation.py`, `slice_spritesheet.py` |
+| Everything drawn from primitives | `art.py` |
+| The render graph, with lights, bloom and a vignette | `bootstrap.py` |
+
+**Not built from the design below:** the bugs, the falcon's dive and scan (it
+follows, and does nothing else), the grass, the bark, the RAM meter, pushing crates to
+make a step, and audio.
+
+---
+
+# The original design
+
+Written before the demo was, and kept as it was written. It asks for more than was
+built, and names components, files and assets that do not exist. For what the demo
+does, read the part above.
+
+## Game Design Document: *Guará & Falcão: Veredas*
 
 **Version:** 1.0
 **Engine:** PyGuara v0.2 (Beta Buriti)

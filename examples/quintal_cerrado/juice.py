@@ -2,12 +2,8 @@
 
 Adapted from the pooled-particle pattern `pyguara.graphics.vfx.sparks.Sparks`
 uses, rather than reused outright: `Sparks` expects a `Camera2D`-driven
-world, and this plot still has no camera (the fun-improvement roadmap's
-Phase 5 put the grid's own drawing through `IRenderer` -- see
-`bootstrap.py`/`garden_widget.py` -- but never gave it a scrolling world
-to need a camera for), so the type this module now shares with `Sparks`
-is `IRenderer`, but not the camera plumbing that comes with it. Everything
-here still draws straight in the screen-space coordinates
+world, and this plot has no camera. Everything here draws in the
+screen-space coordinates
 `GardenGridCanvas` already computes for a cell.
 """
 

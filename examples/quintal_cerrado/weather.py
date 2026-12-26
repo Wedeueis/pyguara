@@ -41,7 +41,7 @@ class WeatherCondition:
         cold_snap: Whether this condition stalls growth outright on any
             cell `ShadeSystem` has not covered -- see
             `PlantGrowthSystem`'s own `COLD_SNAP_SHADE_COVER` check. The
-            PRD's "cover the canopy gap" is this flag, not a number.
+            design's "cover the canopy gap" is this flag, not a number.
     """
 
     condition_id: str

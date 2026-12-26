@@ -21,11 +21,13 @@ container, so any service can take a `ConfigManager` in its constructor.
 
 | Section | Holds |
 | --- | --- |
-| `display` | Resolution, FPS target, fullscreen, vsync, title, backend, clear colour |
-| `audio` | Master, SFX and music volumes; mute |
+| `display` | Resolution, `fps_target` (0 for no cap), fullscreen, resizable, borderless, `keep_aspect`, vsync, title, clear colour, `backend`, `software_fallback`, `smooth_shapes` |
+| `audio` | Master, SFX and music volumes; mute; backend |
 | `input` | Mouse sensitivity, gamepad enable and deadzone |
-| `physics` | Fixed timestep, max frame time, gravity |
-| `debug` | Log level and destinations, profiler, inspector, collider and FPS overlays |
+| `physics` | Fixed timestep, `max_frame_time` and `max_steps_per_frame`, gravity, solver substeps |
+| `performance` | `freeze_on_scene_change`: keep what a scene loaded out of the garbage collector's way |
+| `i18n` | The player's locale, the folder of translations, the source locale |
+| `debug` | Log level and destinations, profiler, inspector, collider and FPS overlays, random seed |
 
 ```python
 manager.config.physics.fixed_dt   # 1 / fixed_timestep_hz, in seconds
@@ -33,7 +35,7 @@ manager.config.physics.fixed_dt   # 1 / fixed_timestep_hz, in seconds
 
 ### Game-defined sections
 
-`GameConfig` is closed — those five, full stop. A game registers its own
+`GameConfig` is closed: those sections and no others. A game registers its own
 section instead of growing a second JSON loader beside the engine's:
 
 ```python
@@ -200,6 +202,10 @@ Direct assignment (`manager.config.audio.master_volume = 99.0`) bypasses all of
 this. It is legal, and occasionally what you want during bootstrap, but nothing
 will check it.
 
+The `configure` hook of `create_application()` and `pyguara.run()` writes that
+way: it runs before anything is built from the configuration, through
+`ConfigManager.adjust()`, so what it sets is what profiles are layered over.
+
 ## Profiles
 
 A profile is a **named layer of overrides** applied over the configuration and
@@ -324,7 +330,7 @@ PYGUARA_AUDIO_MUTED=true
 PYGUARA_BALANCE_DROP_RATE=0.75
 ```
 
-Four short aliases predate that rule and do not follow it. They stay because
+Five short aliases predate that rule and do not follow it. They stay because
 launch scripts and CI jobs set them:
 
 | Variable | Overrides |

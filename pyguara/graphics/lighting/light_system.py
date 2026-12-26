@@ -46,7 +46,7 @@ class LightData:
     intensity: float
     falloff: float
 
-    # Which of the three shapes `light.frag` should draw. Carried as a
+    # Which of the three shapes the light shader draws. Carried as a
     # float because it travels as one column of an instance array.
     light_type: float = float(LightType.POINT.value)
 

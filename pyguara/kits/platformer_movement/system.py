@@ -53,8 +53,7 @@ def _over(factor: float, delta_time: float) -> float:
 def apply_knockback(body: CharacterBody, velocity: Vector2, duration: float) -> None:
     """Override a character's velocity with a knockback for `duration` seconds.
 
-    Consumed the way the doc that reasoned about this promised: as velocity,
-    not an impulse. While the timer is running, `PlatformerSystem` ignores
+    It is a velocity, not an impulse. While the timer is running, `PlatformerSystem` ignores
     input-driven horizontal control and lets `velocity` decay back toward
     zero instead, with gravity still integrating into it underneath.
 
@@ -72,10 +71,9 @@ class PlatformerSystem:
     """System that updates platformer controller movement and state.
 
     Ground/wall detection is by overlap probe, not raycast: a character has
-    no shape of its own in the engine, so it can never detect itself, which
-    is what let ground detection self-detect before this switch. Movement is
-    swept by `CharacterMover`, so penetration cannot occur -- overlap is
-    resolved before a step is committed, not after the fact.
+    no shape of its own in the engine, so it can never detect itself.
+    Movement is swept by `CharacterMover`, which tests a step before taking
+    it, so a character is never inside a solid.
 
     Attributes:
         _entity_manager: EntityManager for querying entities.

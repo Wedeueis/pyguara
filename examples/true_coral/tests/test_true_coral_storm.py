@@ -1,7 +1,7 @@
 """Tests for True Coral's weather director.
 
 `StormDirector` is the one piece of the demo's visual layer that is pure
-logic: no GL context, no renderer, just a schedule. That is deliberate --
+logic: no GPU, no renderer, just a schedule. That is deliberate --
 three separate consumers read it on the same frame (the storm shader, the
 scene's ambient light, the screen shake), and they only stay in sync
 because one object decides when a strike happens.

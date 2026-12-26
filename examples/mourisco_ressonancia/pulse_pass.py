@@ -3,8 +3,7 @@
 The engine's `LightPass` draws filled radial discs. An echolocation pulse
 is a *ring* travelling outward, which no existing shader produces -- so
 this pass is LightPass's shape -- an `InstancedShader`, a quad per ring --
-with `pulse_ring.vert/frag` (and their WGSL port), which measure distance
-from the quad's rim instead of its centre.
+whose shader measures distance from the quad's rim instead of its centre.
 
 It draws into the same `lightmap` FBO the lights accumulate into, with the
 same additive blend, so a pulse genuinely *lights* the cave during
@@ -38,8 +37,8 @@ PULSE_RINGS = InstancedShader(
         Attribute("thickness"),
     ),
     uniforms=(Uniform("u_projection", "mat4"),),
-    # A port of pulse_ring.vert/frag. Radially symmetric, so the two uv
-    # conventions agree; the projection is the light pass's.
+    # Radially symmetric, so which way v runs does not matter; the
+    # projection is the light pass's.
     wgsl="""
 struct Varying {
     @builtin(position) position: vec4<f32>,

@@ -165,8 +165,7 @@ def test_sweep_batch_transformed(benchmark, count: int) -> None:
 def test_sweep_batch_tinted(benchmark, count: int) -> None:
     """Report batching cost when every command carries a tint.
 
-    Worth reporting separately: the colour path is collected on every
-    frame regardless, and today the ModernGL backend discards it.
+    Worth reporting separately: a tinted batch carries one more column.
     """
     commands = _commands(count, tinted=True)
     benchmark.pedantic(lambda: _batch(commands), rounds=5, iterations=1)

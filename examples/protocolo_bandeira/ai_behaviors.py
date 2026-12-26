@@ -84,24 +84,10 @@ def attack_player(context: AIContext) -> NodeStatus:
 def patrol_wander(context: AIContext) -> NodeStatus:
     """Wander randomly."""
     # Random direction change occasionally
-    if (
-        random.random() < 0.02
-        or not hasattr(context, "move_direction")
-        or context.move_direction is None
-    ):  # 2% chance per frame
+    if random.random() < 0.02 or context.move_direction is None:  # 2% per frame
         angle = random.uniform(0, math.pi * 2)
         context.move_direction = Vector2(math.cos(angle), math.sin(angle))
 
-    return NodeStatus.SUCCESS
-
-
-def face_player(context: AIContext) -> NodeStatus:
-    """Turn to face the player."""
-    if context.player_position is None:
-        return NodeStatus.FAILURE
-
-    direction = context.player_position - context.position
-    context.facing_angle = math.atan2(direction.y, direction.x)
     return NodeStatus.SUCCESS
 
 
@@ -189,7 +175,6 @@ def create_shooter_behavior() -> BehaviorTree:
                     [
                         ConditionNode(is_player_detected, name="PlayerDetected"),
                         ConditionNode(is_in_attack_range, name="InRange"),
-                        ActionNode(face_player, name="FacePlayer"),
                         ActionNode(maintain_distance, name="MaintainDist"),
                         ActionNode(attack_player, name="Attack"),
                     ],

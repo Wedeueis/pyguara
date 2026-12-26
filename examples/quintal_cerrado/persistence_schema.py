@@ -1,8 +1,6 @@
 """What a save file holds, and how the garden goes to and from it.
 
-The first real use of `pyguara.persistence` by any demo. Two engine facts
-shape everything here, both found by reading `persistence/serializer.py`
-rather than assuming:
+Two facts about `pyguara.persistence` shape everything here:
 
 **Dataclasses do not round-trip.** `Serializer` tags a dataclass with
 `"__type__": "ClassName"` on the way out, but its `game_object_hook` only
@@ -23,9 +21,9 @@ Only a payload that parsed cleanly touches the garden, so a corrupt or
 hand-edited save can be refused without leaving a half-loaded plot behind.
 
 `SCHEMA_VERSION` is the engine's own `save_version`, checked by the
-`MigrationManager` `bootstrap.py` builds. There is nothing to migrate *from*
-yet, so no migration is registered; a version newer than this build knows is
-refused rather than guessed at.
+`MigrationManager` `bootstrap.py` builds with `MIGRATIONS`, which carries a
+v2 save forward. A version newer than this build knows is refused rather
+than guessed at.
 """
 
 from __future__ import annotations

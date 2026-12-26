@@ -1,7 +1,7 @@
 # ruff: noqa: F811  - pytest fixtures are imported by name from the growth suite
 """The tool card: what a slot is *for*, not just what it costs.
 
-The dock can only say a price. The PRD's dilemma depends on the player
+The dock can only say a price. The design's dilemma depends on the player
 knowing what a spray trades away, and a new player has no way to guess
 that Cagaita wants a canopy over it.
 """

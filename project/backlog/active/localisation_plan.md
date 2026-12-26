@@ -35,7 +35,7 @@ development and playtests, not for release.
 
 Packed assets now carry the locale files and the fonts (#439, #440).
 
-**Still open:** native speakers review the nine drafts (each is `"reviewed": false`), and the language from Steam ([#446](https://github.com/Wedeueis/pyguara/issues/446)); until then Reclaimer follows the system's language.
+**Still open:** native speakers review the nine drafts (each is `"reviewed": false`). The language from Steam is read (#522), and has not been seen with a real client yet.
 
 **Done when** Reclaimer can be switched to each of the ten, every screen
 reads in that language with nothing clipped or missing a glyph, and the

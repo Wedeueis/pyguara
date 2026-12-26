@@ -1,4 +1,42 @@
-# Game Design Document: *Mourisco: Ressonância*
+# Mourisco: Ressonância
+
+A jaguarundi finds its way out of a black cave by the echo of its own calls.
+
+## As built
+
+**What it shows.** The lighting pipeline as the game itself: the world is drawn at
+full colour, and the light map decides what is seen. `PulsePass` is a render pass of
+the demo's own, which adds expanding rings to the light map with an
+`InstancedShader`. `kits/echolocation` holds the pulses and what they revealed.
+
+**How it plays.** A and D or the arrows move, W jumps, Space chirps, S screams, R
+restarts, Esc quits. A chirp lights what is near. A scream reaches much further, and
+wakes the bats it passes over. Spiders lunge when you come close. Reach the exit in as
+few calls as you can.
+
+| Piece | Where |
+| --- | --- |
+| The cave, carved from a fixed seed | `cave.py` |
+| The ring pass | `pulse_pass.py` |
+| Movement, pulses, bats and spiders | `systems.py` |
+| What is drawn, and how a surface fades | `render.py` |
+| The render graph | `bootstrap.py` |
+
+Movement and echo read the same tile grid, so there is no physics world here. A
+pulse's rays are walked across the grid once, when it is made.
+
+**Not built from the design below:** audio of any kind, three separate levels, the
+sprites and the normal maps.
+
+---
+
+# The original design
+
+Written before the demo was, and kept as it was written. It asks for more than was
+built, and names components, files and assets that do not exist. For what the demo
+does, read the part above.
+
+## Game Design Document: *Mourisco: Ressonância*
 
 **Version:** 1.0
 **Engine:** PyGuara v0.5

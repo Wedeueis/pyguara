@@ -3,8 +3,7 @@
 The art direction is a cerrado clearing at dusk: red laterite baked all
 day, cracked, littered with quartz and dry tussock, with a termite mound
 the anteater is defending. Nothing here is a sprite; it is all circles,
-capsules and lines, which is what the ModernGL shape shader draws in one
-instanced call per shape type.
+capsules and lines.
 
 Three engine features do the work, and are worth knowing about before
 changing anything here:
@@ -25,17 +24,9 @@ nothing in this module has to account for it -- but it is why the ground
 detail is drawn at a scale coarse enough to survive a few pixels of
 displacement.
 
-Draw order is the one thing to be careful about, because it is not the
-order of these calls. The ModernGL backend queues shape primitives into
-one bucket per *shape type* and flushes them at `end_frame()` as one
-instanced draw call each, rects then circles then lines. Submission order
-holds within a bucket and not at all between them: every line in a frame
-lands on top of every circle in it, whenever it was submitted. So each
-function here ends by flushing, and the ones drawing a crowd do it in
-layers -- every enemy's legs, flush, every enemy's body -- rather than one
-creature at a time, which would cost a flush per enemy. Text is the other
-half of the same rule: `draw_text` draws immediately, so the HUD's text is
-written after the scene's last flush.
+The order of the calls is the order on screen, so everything is drawn from
+the ground up, and a crowd in layers: every enemy's legs, then every
+enemy's body, so no ant's legs lie across another's back.
 """
 
 from __future__ import annotations
@@ -320,10 +311,6 @@ def draw_ground(
         for start, end in zip(crack.points, crack.points[1:], strict=False):
             renderer.draw_line(start + offset, end + offset, CRACK, crack.width)
 
-    # One flush for both layers: the backend drains rects before lines,
-    # which is exactly soil then fissures.
-    renderer.end_frame()
-
 
 def draw_scatter(renderer: IRenderer, backdrop: Backdrop, *, offset: Vector2) -> None:
     """Draw the pebbles, the tussock and the termite mounds.
@@ -344,15 +331,11 @@ def draw_scatter(renderer: IRenderer, backdrop: Backdrop, *, offset: Vector2) ->
         renderer.draw_circle(centre, rock.radius, ROCK)
         renderer.draw_circle(centre + Vector2(-0.6, -0.9), rock.radius * 0.6, ROCK_LIT)
 
-    renderer.end_frame()
-
     for tuft in backdrop.tufts:
         base = tuft.position + offset
         for angle, length in tuft.blades:
             tip = base + Vector2(math.cos(angle) * length, math.sin(angle) * length)
             renderer.draw_line(base, tip, tuft.color, 2)
-
-    renderer.end_frame()
 
 
 def draw_arena_edge(renderer: IRenderer, arena: Rect, *, offset: Vector2) -> None:
@@ -374,8 +357,6 @@ def draw_arena_edge(renderer: IRenderer, arena: Rect, *, offset: Vector2) -> Non
     ):
         renderer.draw_line(start, end, DUST_PALE, 2)
 
-    renderer.end_frame()
-
 
 # ---- The anteater --------------------------------------------------
 
@@ -392,14 +373,8 @@ def draw_anteater(
 ) -> None:
     """Draw the player: a giant anteater seen from above.
 
-    Two layers, because the backend drains rects, then circles, then
-    lines, and only a flush separates one drain from the next:
-
-    1. The tail fan and the legs -- lines, flushed on their own so the
-       body lands on top of them rather than under.
-    2. The body, snout and claws (circles) together with the shoulder
-       flag (lines), which need no flush between them: lines already
-       drain after circles, which is exactly the order the marking wants.
+    The tail fan and the legs first, then the body, snout and claws over
+    them, and the shoulder flag last.
 
     Args:
         renderer: Target renderer.
@@ -449,8 +424,6 @@ def draw_anteater(
             foot = hip + right * (side * 12.0) + forward * (step * 6)
             renderer.draw_line(hip, foot, fur_dark, 7)
 
-    renderer.end_frame()
-
     # -- layer 2: the body, the snout, and the flag over both --------
     for along, radius, color in (
         (-13.0, 13.0, fur_dark),
@@ -491,8 +464,6 @@ def draw_anteater(
     renderer.draw_line(shoulder, flank, band_white, 12)
     renderer.draw_line(shoulder, flank, band_black, 10)
 
-    renderer.end_frame()
-
 
 def draw_muzzle_flash(
     renderer: IRenderer,
@@ -525,7 +496,6 @@ def draw_muzzle_flash(
     # animal until the anteater is a white silhouette of itself.
     renderer.draw_circle(muzzle, 7.0 * strength, PLAYER_SHOT)
     renderer.draw_circle(muzzle, 3.4 * strength, PLAYER_SHOT_CORE)
-    renderer.end_frame()
 
 
 # ---- The swarm -----------------------------------------------------
@@ -547,9 +517,8 @@ def draw_enemies(
 ) -> None:
     """Draw the whole swarm, in layers rather than one creature at a time.
 
-    Legs for every enemy, then a flush, then every body: the backend
-    batches by shape type, so drawing one complete creature at a time
-    would need a flush per creature to keep its legs underneath it.
+    Legs for every enemy, then every body, so no enemy's legs lie over
+    its neighbour.
 
     Args:
         renderer: Target renderer.
@@ -583,8 +552,6 @@ def draw_enemies(
                 tip = base + forward * 10 + right * (side * (7.0 + scuttle * 1.8))
                 renderer.draw_line(base, tip, leg_color, 2)
 
-    renderer.end_frame()
-
     # -- bodies ------------------------------------------------------
     for enemy in enemies:
         centre = enemy.position + offset
@@ -597,8 +564,6 @@ def draw_enemies(
             _draw_bomber(renderer, centre, forward, enemy, time=time)
         else:
             _draw_ant(renderer, centre, forward, right, enemy)
-
-    renderer.end_frame()
 
 
 def _enemy_leg_color(enemy: EnemyView) -> Color:
@@ -695,16 +660,12 @@ def draw_shots(
         renderer.draw_circle(head, 4.5, color)
         renderer.draw_circle(head, 2.2, core)
 
-    renderer.end_frame()
-
     for position, velocity, team in shots:
         head = position + offset
         color = PLAYER_SHOT if team == "player" else ENEMY_SHOT
         # A fixed fraction of velocity, so a fast shot streaks further --
         # which is the whole reason a tracer reads as speed.
         renderer.draw_line(head - velocity * 0.028, head, color, 3)
-
-    renderer.end_frame()
 
 
 def draw_spawn_warnings(
@@ -734,8 +695,6 @@ def draw_spawn_warnings(
         alpha = int(90 + 165 * progress)
         renderer.draw_circle(centre, radius, Color(255, 120, 60, alpha), width=2)
         renderer.draw_circle(centre, 3.0, Color(255, 180, 90, alpha))
-
-    renderer.end_frame()
 
 
 # ---- HUD -----------------------------------------------------------
@@ -814,10 +773,8 @@ def draw_hud_panels(
             COMBO_COLOR,
         )
 
-    renderer.end_frame()
-
     # The portrait itself: a tiny anteater head, drawn as circles over the
-    # box, after the rects have flushed.
+    # box.
     head = Vector2(42, 40)
     renderer.draw_circle(head + Vector2(-6, 2), 11.0, FUR)
     renderer.draw_circle(head + Vector2(-9, -2), 8.0, FUR_LIGHT)
@@ -825,7 +782,6 @@ def draw_hud_panels(
         t = step / 4.0
         renderer.draw_circle(head + Vector2(2 + t * 15, 4 + t * 5), 4.4 - t * 2.8, FUR)
     renderer.draw_circle(head + Vector2(-6, -1), 1.6, BAND_BLACK)
-    renderer.end_frame()
 
 
 def draw_hud_text(

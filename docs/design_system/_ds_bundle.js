@@ -1917,7 +1917,7 @@ function Viewport({
       fontSize: 11,
       color: 'var(--text-faint)'
     }
-  }, /*#__PURE__*/React.createElement("span", null, "7 entities"), /*#__PURE__*/React.createElement("span", null, "ECS \xB7 14 systems"), /*#__PURE__*/React.createElement("span", null, "pymunk 6.6"), /*#__PURE__*/React.createElement("span", {
+  }, /*#__PURE__*/React.createElement("span", null, "7 entities"), /*#__PURE__*/React.createElement("span", null, "ECS \xB7 14 systems"), /*#__PURE__*/React.createElement("span", null, "Rapier"), /*#__PURE__*/React.createElement("span", {
     style: {
       marginLeft: 'auto'
     }
@@ -4248,7 +4248,7 @@ function SiteApp() {
       maxWidth: '52ch',
       textWrap: 'pretty'
     }
-  }, "Pyguara is a data-driven, event-driven 2D engine on pygame and pymunk. Entities are component compositions; systems query them each frame. It ships an ECS, a physics layer, a scene serializer, hot reload, and an in-game editor. It is open source."), /*#__PURE__*/React.createElement("div", {
+  }, "Pyguara is a data-driven, event-driven 2D engine with a Rust core. Entities are component compositions; systems query them each frame. It ships an ECS, a physics layer, a scene serializer, hot reload, and an in-game editor. It is open source."), /*#__PURE__*/React.createElement("div", {
     style: {
       display: 'flex',
       gap: 12,

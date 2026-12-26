@@ -48,8 +48,8 @@ and `TRANSIENT` (one per request).
 
 ```python
 container = DIContainer()
-container.register_singleton(IPhysicsEngine, RapierEngine)
-app = container.get(Application)   # dependencies injected recursively
+container.register_singleton(Leaderboard, SteamLeaderboard)   # a protocol, a class
+board = container.get(Leaderboard)   # what its constructor asks for is resolved too
 ```
 
 Two rules are load-bearing:

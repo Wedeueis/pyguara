@@ -35,7 +35,7 @@ def make_context(distance: float, **kwargs) -> AIContext:
 
 
 class TestDetectionUsesTheEnemysOwnRanges:
-    """The condition nodes used to hardcode 300 and 150."""
+    """The condition nodes read the attack ranges, not constants."""
 
     def test_a_long_sighted_enemy_sees_further_than_the_old_constant(self) -> None:
         context = make_context(900.0, detection_range=1400.0)

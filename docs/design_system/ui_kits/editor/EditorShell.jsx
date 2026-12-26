@@ -53,7 +53,7 @@ function Viewport({tools,gizmos,onGizmos,zoom,onZoom}){
       {tools['Event Monitor']&&<window.EventMonitor onClose={()=>{}} />}
     <\/div>
     <footer style={{flex:'0 0 auto',height:24,display:'flex',alignItems:'center',gap:16,padding:'0 8px',borderTop:'1px solid var(--edge)',background:'var(--surface-card)',fontFamily:'var(--font-mono)',fontSize:11,color:'var(--text-faint)'}}>
-      <span>7 entities<\/span><span>ECS · 14 systems<\/span><span>pymunk 6.6<\/span><span style={{marginLeft:'auto'}}>F12 toggles all tools<\/span>
+      <span>7 entities<\/span><span>ECS · 14 systems<\/span><span>Rapier<\/span><span style={{marginLeft:'auto'}}>F12 toggles all tools<\/span>
     <\/footer>
   <\/section>;
 }

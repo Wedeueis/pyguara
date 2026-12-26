@@ -1,21 +1,17 @@
 """The guará, animated from a sprite sheet by the engine.
 
-Every other demo in this repository animates by drawing primitives on a
-sine wave -- `art.draw_guara` swung its legs off `math.sin(phase * 12)`.
-That is the house style and it works, but it meant `Animator` and
-`AnimationStateMachine` (`pyguara.graphics.components.animation`) had no
-reference usage anywhere, which is what #201 flagged. This is that usage,
-and the demo gets real art for it.
+Most demos in this repository animate by drawing primitives on a sine
+wave. This one plays frames, with `Animator` and `AnimationStateMachine`
+(`pyguara.graphics.components.animation`).
 
 The frames come from `slice_spritesheet.py`, which cuts them out of
 the project's contact sheet once and writes keyed PNGs. Nothing here
 knows the sheet exists; it loads files.
 
-**The demo already had the hard half.** `systems.AnimationFSMSystem`
-computes a `PlayerAnimState` every tick from the platformer controller --
-idle, run, jump, fall, land -- and has done since long before there was
-anything to play. All that was missing was a clip per state, so `drive()`
-is three lines: look up the clip, and ask the machine for it.
+`systems.AnimationFSMSystem` computes a `PlayerAnimState` every tick from
+the platformer controller -- idle, run, jump, fall, land -- and there is a
+clip per state, so `drive()` only looks up the clip and asks the machine
+for it.
 
 Two clips are deliberately not looped. `land` is a squat that resolves
 back to standing, and `hit` is a recoil -- both end, rather than repeat,

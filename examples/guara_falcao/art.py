@@ -6,15 +6,9 @@ rather than from art. That is how `tamandua_murundus` and
 `protocolo_bandeira` are drawn too, so it is the house style rather than
 a shortcut taken here.
 
-The **characters** are not. The guará and the falcão used to be drawn
-here as well, swinging their legs off a sine wave, and they are now
-sprites played by the engine's own `Animator` and
-`AnimationStateMachine` -- see `animation.py`, and
-`slice_spritesheet.py` for where the frames come from. That is the
-whole point of the change: those two components had no reference usage
-anywhere in the repository, which is a poor advertisement for an engine
-that ships them. Nothing else moved: a demo that was primitives all the
-way down would still have had nothing to show for them.
+The **characters** are not. The guará and the falcão are sprites played
+by the engine's own `Animator` and `AnimationStateMachine` -- see
+`animation.py`, and `slice_spritesheet.py` for where the frames come from.
 
 Two rules everything in this module obeys.
 
@@ -22,17 +16,9 @@ Two rules everything in this module obeys.
 so the world and the menus in front of it are the same Cerrado. Nothing
 here invents a colour.
 
-**`end_frame()` is a depth boundary, not just a text boundary.** The
-ModernGL backend buckets shape instances *by type* and draws one instanced
-call per bucket -- every rect, then every circle, then every line. Within a
-single flush that means **circles always land on top of rectangles, whatever
-order they were submitted in**: a tree canopy drawn before a platform still
-covers it, and a fruit drawn before the player still hides them.
-
-So a caller draws one depth layer, calls `end_frame()`, and draws the next.
-Text is the same rule for the same reason -- `draw_text` uploads and draws
-immediately, so text queued before a flush ends up behind the shapes in it.
-Callers own the flush; this module only queues shapes.
+**The order of the calls is the order on screen.** Shapes, sprites and text
+all land on top of whatever was drawn before them, so a caller draws from
+the back of the picture to the front.
 """
 
 from __future__ import annotations
@@ -295,11 +281,9 @@ def draw_ground_tile(renderer: IRenderer, rect: Rect, world_x: float) -> None:
 def draw_fruit(renderer: IRenderer, center: Vector2, radius: float) -> None:
     """Draw a hanging lime with a specular dot.
 
-    Draws where it is told and nowhere else. The float used to be a sine
-    added here, which meant the fruit drifted while the light attached to
-    its entity stayed put -- a glow hanging beside the thing glowing. The
-    motion belongs to the transform, so the drawing, the light and the
-    pickup radius all agree on where the fruit is.
+    Draws where it is told and nowhere else. The floating motion belongs to
+    the transform, so the drawing, the light and the pickup radius all agree
+    on where the fruit is.
 
     Args:
         renderer: The world renderer.

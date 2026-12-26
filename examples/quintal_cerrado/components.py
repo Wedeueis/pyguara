@@ -58,7 +58,7 @@ class PlantComponent(BaseComponent):
 
 
 STARTING_CREDITS = 150.0
-"""The PRD's own figure for a new game's Sementes."""
+"""The design's own figure for a new game's Sementes."""
 
 
 @dataclass

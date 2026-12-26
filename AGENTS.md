@@ -24,11 +24,12 @@ archived. This repository is the only one; issues live here.
 | File in `project/backlog/active/` | What it holds |
 | --- | --- |
 | `engine_completion_roadmap.md` | **Start here.** What is left, in order |
+| `engine_assessment_0_9.md` | The review of 0.9.0, and what was done about it |
 | `next_engine_plan.md` | Workstreams 1 to 7, their measurements, and the live status of each |
 | `network_multiplayer.md` | The networking plan, by phase |
 | `repo_cleanup_plan.md` | What moves, is archived or is deleted at true alpha |
-| `localisation_plan.md` | The ten languages Reclaimer ships in, and the four PRs that get it there |
-| `docstring_standard_plan.md` | The docstring cleanup, by PR, and the baseline it shrinks |
+| `localisation_plan.md` | The ten languages Reclaimer ships in. What is left is review by native speakers |
+| `docstring_standard_plan.md` | The docstring cleanup. Done |
 
 Two **finished** efforts, the subsystem audit and the engine
 remediation, are archived under the tag `archive/pre-alpha-history`. Do
@@ -62,8 +63,8 @@ All three must pass. With several commits, each must pass alone.
 - `pytest -m unit`, `-m integration`, `-m performance`, `-m slow` and
   `-m cli` select by marker. The Makefile wraps the common runs; `make
   help` lists the targets.
-- **The native parity suites skip when the extension is not built**, so
-  a green run without it has tested none of the accelerator.
+- **Run `make native` after editing Rust**, or the tests run the old
+  build.
 - `tests/visual/` snapshots record the renderer's call stream. Update
   with `--snapshot-update` and **read the diff**: a changed snapshot is
   a changed frame.

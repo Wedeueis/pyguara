@@ -1,10 +1,7 @@
 """Tests for Tamanduá's clearing: the mounds, the drift and the tongue.
 
-The demo runs on ModernGL, so it is excluded from `DEMOS_THAT_DRAW` --
-SDL's dummy video driver provides no OpenGL and the scene cannot boot
-headlessly at all. That makes these the *only* automated coverage its
-rules get, so they test the rules rather than the pictures: nothing here
-imports the scene, the bootstrap or a renderer.
+These test the rules rather than the pictures: nothing here imports the
+scene, the bootstrap or a renderer.
 """
 
 from __future__ import annotations

@@ -1,10 +1,9 @@
 """True Coral - every draw call the game makes.
 
-The GDD's art direction is "Luminous Leaf Litter": a near-black forest
+The design's art direction is "Luminous Leaf Litter": a near-black forest
 floor of dry leaves, with the things that matter -- the snake, its prey,
 the fungi -- as the only sources of light. Nothing here is a sprite; it is
-all circles, capsules and lines, which is what the ModernGL shape shader
-draws in one instanced call per shape type.
+all circles, capsules and lines.
 
 Two engine features do most of the work and are worth knowing about before
 changing anything here:
@@ -20,21 +19,8 @@ it -- and a lightning strike, which lifts the ambient term for a few
 frames, reveals the whole floor at once. Drawing a leaf brighter here does
 not brighten it on screen; adding a light near it does.
 
-Draw order is the one thing to be careful about here, because it is not
-the order of these calls. The ModernGL backend queues shape primitives
-into one bucket per *shape type* and flushes them at `end_frame()` as one
-instanced draw call each, rects then circles then lines. Submission order
-holds within a bucket and not at all between them: every line in a frame
-lands on top of every circle in it, whenever it was submitted. A snake's
-head, drawn last as a circle, came out underneath the capsule of the body
-segment behind it.
-
-So each function here ends by calling `end_frame()` -- a flush is what
-separates one layer from the next -- and a couple of them flush in the
-middle, where a line has to go under a circle drawn after it. Text is the
-other half of the same rule: `draw_text` draws immediately, so the HUD's
-text is written after the scene's last flush. Flushes are cheap (three
-draw calls), and layering is not otherwise expressible.
+The order of the calls is the order on screen, so everything here is drawn
+from the forest floor up, and the snake from its tail to its head.
 """
 
 from __future__ import annotations
@@ -47,7 +33,7 @@ from pyguara.common.types import Color, Rect, Vector2
 from pyguara.graphics.protocols import IRenderer
 
 # ---- Palette -------------------------------------------------------
-# The GDD's three snake colours, plus the litter they sit on. The neon
+# The design's three snake colours, plus the litter they sit on. The neon
 # variants are deliberately past the bloom threshold; the base ones are not.
 
 VOID = Color(6, 7, 9)
@@ -251,8 +237,6 @@ def draw_ground(
             root.start + offset, root.end + offset, Color(24, 20, 16), root.width
         )
 
-    renderer.end_frame()
-
 
 def draw_litter(
     renderer: IRenderer, backdrop: Backdrop, *, time: float, offset: Vector2
@@ -270,16 +254,10 @@ def draw_litter(
         centre = leaf.position + offset
         renderer.draw_line(centre - half, centre + half, leaf.color, int(leaf.width))
 
-    # The leaves are lines and the caps are circles, so without a flush
-    # here every leaf in the frame would lie on top of every cap.
-    renderer.end_frame()
-
     for mushroom in backdrop.mushrooms:
         pulse = 0.75 + 0.25 * math.sin(time * 1.7 + mushroom.phase)
         centre = mushroom.position + offset
         stem_width = max(2, int(mushroom.radius * 0.5))
-        # A rect, not a line, so it stays under its own cap: rects flush
-        # before circles, lines after them.
         renderer.draw_rect(
             Rect(
                 int(centre.x - stem_width / 2),
@@ -301,7 +279,7 @@ def draw_owl(
 ) -> None:
     """Draw the owl watching from the canopy.
 
-    The GDD's predator, present here only as a witness: it does not hunt
+    The design's predator, present here only as a witness: it does not hunt
     in this build, so it is drawn as the reference art has it -- a neon
     outline in the dark, blinking now and then.
 
@@ -337,8 +315,6 @@ def draw_owl(
         else:
             renderer.draw_circle(eye, 5.0, EYE_GOLD)
             renderer.draw_circle(eye, 2.0, VOID)
-
-    renderer.end_frame()
 
 
 def draw_arena(
@@ -382,8 +358,6 @@ def draw_arena(
             renderer.draw_line(corner, corner + Vector2(length * sx, 0), TEAL, 3)
             renderer.draw_line(corner, corner + Vector2(0, length * sy), TEAL, 3)
 
-    renderer.end_frame()
-
 
 def draw_food(
     renderer: IRenderer,
@@ -414,15 +388,12 @@ def draw_food(
             )
         )
 
-    # Limbs before bodies, with a flush between: legs and star arms are
-    # lines, bodies are circles, and unflushed the lines would be drawn
-    # over the shells they are supposed to emerge from.
+    # Limbs before bodies, so they emerge from under the shells.
     for food_type, position, pulse, clock in placed:
         if food_type == "beetle":
             _draw_beetle_legs(renderer, position, clock)
         elif food_type == "star":
             _draw_star_arms(renderer, position, pulse, clock)
-    renderer.end_frame()
 
     for food_type, position, pulse, clock in placed:
         if food_type == "beetle":
@@ -431,7 +402,6 @@ def draw_food(
             _draw_grub(renderer, position, pulse, clock)
         else:
             _draw_star_core(renderer, position, pulse)
-    renderer.end_frame()
 
 
 def _draw_beetle_legs(renderer: IRenderer, position: Vector2, clock: float) -> None:
@@ -518,8 +488,7 @@ def draw_snake(
         renderer: Target renderer.
         segments: Screen-space centres, head first. Already interpolated
             between grid cells by the caller -- the grid tick is four
-            steps a second, and drawing it raw is the single biggest
-            reason the snake used to look like a spreadsheet.
+            steps a second, and drawn raw it jumps.
         time: Seconds since the scene started, driving the body's wave.
         offset: Screen shake offset.
         flashing: Whether the snake is in its post-hit invincibility
@@ -549,9 +518,6 @@ def draw_snake(
             band = VOID if outline else _band_color(index, flashing)
             renderer.draw_line(spine[index], spine[index - 1], band, int(radius * 2))
             renderer.draw_circle(spine[index], radius, band)
-        # The outline is wider than the band it surrounds, and it is a
-        # line: unflushed it would be drawn over every band circle.
-        renderer.end_frame()
 
     for index in range(count - 1, 0, -1):
         if _band_color(index, flashing) is CORAL_RED:
@@ -572,7 +538,6 @@ def draw_snake(
                 width=2,
             )
 
-    renderer.end_frame()
     _draw_head(
         renderer,
         spine[0],
@@ -674,7 +639,6 @@ def _draw_head(
                 2,
             )
 
-    renderer.end_frame()
     _ = time
 
 
@@ -688,9 +652,7 @@ def draw_hud_panels(
 ) -> None:
     """Draw the HUD's shapes: life pips and the star meter.
 
-    Split from the text because of the flush order described in this
-    module's docstring -- shapes have to be queued before the scene's
-    `end_frame()`, text drawn after it.
+    Drawn before the text, which goes over it and over the damage flash.
 
     Args:
         renderer: Target renderer.
@@ -713,8 +675,6 @@ def draw_hud_panels(
             TEAL,
         )
 
-    renderer.end_frame()
-
 
 def draw_hud_text(
     renderer: IRenderer,
@@ -727,7 +687,7 @@ def draw_hud_text(
     width: int,
     height: int,
 ) -> None:
-    """Draw the HUD's text, after the scene has flushed its shapes.
+    """Draw the HUD's text, over everything else.
 
     Args:
         renderer: Target renderer.

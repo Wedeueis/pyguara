@@ -1,4 +1,5 @@
-"""True Coral - A Sokoban-style puzzle game demo.
+"""True Coral - A snake game demo.
 
-Showcases: Coroutines, Tweens, Grid-based movement, Audio.
+Showcases: lighting and post-processing, and the trail, loot, spawn, stats,
+effects and combat kits.
 """

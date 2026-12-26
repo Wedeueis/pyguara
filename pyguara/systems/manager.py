@@ -35,11 +35,11 @@ class SystemManager:
     Example:
         ```python
         systems = SystemManager()
-        systems.register(PhysicsSystem(engine, dispatcher), priority=100)
-        systems.register(AISystem(entity_manager), priority=200)
+        systems.register(CombatSystem(entity_manager), priority=Phase.LOGIC)
+        systems.register(CleanupSystem(entity_manager), priority=Phase.POST)
         systems.initialize()
 
-        systems.update(dt)   # physics, then AI
+        systems.update(dt)   # combat, then cleanup
         ```
     """
 

@@ -1,6 +1,12 @@
 # Rendering Pipeline
 
-PyGuara employs a modern, backend-agnostic rendering architecture located in `pyguara.graphics`.
+`pyguara.graphics` draws a scene through protocols, so the same game runs on the
+GPU renderer (wgpu) and on the software one (pygame).
+
+A scene draws itself: every entity with a `Transform` and a `Sprite` is shown,
+through the scene's camera, with nothing to override. This page is about what
+happens then, and about lights, effects, cameras and widgets. Levels have
+[a page of their own](tilemaps.md).
 
 ## Render Graph Architecture
 
@@ -19,6 +25,10 @@ World Pass → Light Pass → Composite Pass → Post-Process Pass → Final Pas
 | **CompositePass** | Multiplies world × lightmap for the final lit scene |
 | **PostProcessPass** | Applies screen-space effects (bloom, vignette) |
 | **FinalPass** | Blits the composed result to the screen |
+
+A game starts with the first and the last. `Scene.use_lighting()` adds the light
+and composite passes, and a game that wants [effects](#post-processing) adds the
+post-process pass.
 
 ### Framebuffer Management
 
@@ -117,9 +127,9 @@ unit; within the group they still sort by depth against each other.
 
 ### Why material sorts last
 
-Material used to be compared *before* depth, so two overlapping sprites with
-different materials drew in material order rather than depth order — y-sorting
-could not have worked at all in a scene with more than one material.
+Compared before depth, it would draw two overlapping sprites with different
+materials in material order, and y-sorting could not work in a scene with more
+than one material.
 
 Depth is a correctness constraint and batching is an optimisation, so depth
 wins. Material and texture break ties at equal depth, which is where the
@@ -192,7 +202,7 @@ does not compile, or lacks a uniform's value, raises with the reason.
 
 A material's `id` sorts the queue and breaks batches. Sprites without one sort
 together as material `0` and draw through the built-in sprite shader. On the
-Pygame backend materials are ignored, as the comparison table below records.
+Pygame backend materials are ignored.
 
 ## 2D Lighting
 
@@ -293,8 +303,7 @@ without an id gets a random one.
 Flicker resolves **on the CPU**, in `LightingSystem.update(dt)`, folded into
 the intensity the shader receives. That system already walks every light and
 already has `dt`, so this needs no time uniform and no extra instance
-attribute — and it stays testable without a GL context, which is the only
-kind of lighting test this repository can run everywhere.
+attribute, and it can be tested without a GPU.
 
 ### Day/night cycle
 
@@ -320,7 +329,8 @@ ambient_entity.add_component(AmbientCycle(
     duration=240.0,  # real seconds for one full loop
 ))
 
-cycle_system = AmbientCycleSystem(entity_manager)   # scene-owned, ticked with dt
+# In on_enter(). It writes the AmbientLight, so it goes before the lighting.
+self.system_manager.register(AmbientCycleSystem(self.entity_manager), Phase.PRE)
 ```
 
 The loop is a **ring**: the last keyframe interpolates back round to the first
@@ -328,9 +338,8 @@ through 1.0/0.0, so there is no need for a keyframe at both ends. Phases are
 wrapped, not clamped — `sample_cycle(keyframes, 1.25)` samples 0.25.
 
 `AmbientCycle` requires an `AmbientLight` on the same entity, and is opt-in per
-entity: a scene that attaches no cycle behaves exactly as it did before. The
-`LightingSystem` needs no changes either — it re-reads `AmbientLight` from the
-ECS every tick regardless of what wrote it.
+entity. The `LightingSystem` re-reads `AmbientLight` from the ECS every tick,
+whatever wrote it.
 
 **A cycle owns the `AmbientLight` on its entity**, overwriting colour and
 intensity on every tick it plays. A transient flash — lightning, an explosion
@@ -344,15 +353,33 @@ rather than reaching into the system.
 
 ## Post-Processing
 
-Screen-space effects are chained via `PostProcessStack`:
+Screen-space effects are chained in a `PostProcessStack`, which a
+`PostProcessPass` runs. The passes are added to the container's `RenderGraph`
+before the first frame, on the wgpu backend:
 
 ```python
-from pyguara.graphics.vfx import PostProcessStack, BloomEffect, VignetteEffect
+from pyguara.graphics.pipeline import RenderGraph
+from pyguara.graphics.pipeline.passes import FinalPass, PostProcessPass
+from pyguara.graphics.vfx import BloomEffect, PostProcessStack, VignetteEffect
 
-stack = PostProcessStack(ctx, width, height)
-stack.add_effect(BloomEffect(ctx, threshold=0.8, intensity=0.5))
-stack.add_effect(VignetteEffect(ctx, radius=0.7, softness=0.4))
+
+def add_effects(container: DIContainer) -> None:
+    graph = container.get(RenderGraph)
+    stack = PostProcessStack(graph.fbo_manager)
+    stack.add_effect(BloomEffect(graph.fbo_manager, threshold=0.8, intensity=0.5))
+    stack.add_effect(VignetteEffect(radius=0.7, softness=0.4))
+
+    graph.remove_pass("final")
+    graph.add_pass(PostProcessPass(stack, input_fbo_name="world"))
+    graph.add_pass(FinalPass(input_fbo_name="post_processed"))
+
+
+pyguara.run(CaveScene, setup=add_effects)
 ```
+
+Each pass reads the buffer the one before it wrote. In a game with lights, add
+`CompositePass()` first and have the effects read `"composite"`, as
+`examples/mourisco_ressonancia/bootstrap.py` does.
 
 Effects can be enabled/disabled at runtime via `effect.enabled = False`.
 
@@ -404,9 +431,8 @@ batches instead, for a game that draws them between other things.
 
 ### Feedback primitives
 
-`pyguara.graphics.vfx` also holds the two small pooled things a game reaches for
-when something is hit. Both are composed into a scene rather than resolved from
-DI, the same way `ParticleSystem` is:
+The small things a game reaches for when something is hit. Each is made by a
+scene, the same way `ParticleSystem` is, and updated and rendered by it:
 
 - **`Sparks`** — a bounded pool of coloured shape particles (`draw_circle` /
   `draw_line`). `ParticleSystem` is the right tool when particles *are*
@@ -418,6 +444,12 @@ DI, the same way `ParticleSystem` is:
   pixel offset, so a second impact adds to the first rather than cutting it
   short. The result is a plain offset: a world-space scene adds it to the camera
   position, a screen-space one adds it to what it draws.
+- **`FloatingText`** — a pool of short texts in the world that drift and fade,
+  such as damage numbers.
+- **`ScreenFlash`** — one colour over the whole picture, fading out.
+
+`Sparks` and `Shaker` are in `pyguara.graphics.vfx`, the other two in
+`pyguara.graphics.components`.
 
 ## Components
 
@@ -449,6 +481,18 @@ camera. Its `frequency` is how many times a second the view is thrown a new way.
 
 A `smooth_time`, of a follow or of framing, is how long the camera takes to
 close about two thirds of its distance, at any frame rate.
+
+#### Zoom
+
+`camera.zoom` is the scale: 2.0 shows things twice as large. Setting it jumps;
+`zoom_to` moves there over time, with an easing of `linear`, `smooth`,
+`ease_in` or `ease_out`:
+
+```python
+camera.zoom_to(1.5, duration=0.4, easing="smooth")
+```
+
+A zoom that is not positive raises `ValueError`.
 
 #### Framing
 
@@ -613,14 +657,15 @@ fonts.set_fallback_fonts([
   License.
 - **Read once, through `pyguara.assets`**, when they are set, so the faces
   can ship in a pack.
-- The pygame renderer reads the faces' character maps through the native
-  extension. Without it, fallbacks have no effect and a warning is logged.
 
 ---
 
 # UI System
 
-The UI system (`pyguara.ui`) is immediate-mode friendly but retains state via an Object-Oriented widget tree.
+The UI system (`pyguara.ui`) is a tree of widgets that keep their own state and are
+drawn over the game. `scene.ui_manager.add_element(widget)` shows one. See
+[UI Builder](../systems/ui-builder.md) for writing a screen in few lines, and
+[UI Design System](../systems/ui-design-system.md) for how it looks.
 
 ## Architecture
 - **UIManager**: Routes input events (`OnMouseEvent`) to widgets, and runs a
@@ -690,7 +735,7 @@ log.add_child(message_list)
 log.scroll_to_end()
 ```
 
-`UIRenderer` grew a clip stack for this:
+`UIRenderer` has a clip stack for this:
 
 ```python
 renderer.push_clip(rect)    # intersects with any active clip
@@ -749,10 +794,7 @@ element.visible = False     # siblings after it move up
 container.add_child(widget)
 ```
 
-`visible` is a property for exactly that reason. A plain attribute meant
-`element.visible = False` silently left a gap until something else happened to
-invalidate. `UIManager.invalidate_layout()` remains for anything the manager
-cannot see.
+`UIManager.invalidate_layout()` is for anything the manager cannot see.
 
 ## Integration
 The UI is rendered via the `UIRenderer` protocol, allowing it to sit on top of the main game render pass.
@@ -763,14 +805,8 @@ The render path has been benchmarked; the figures live in
 [Measured Limits](../guides/performance.md). Two results are worth knowing
 before optimising anything here:
 
-- **At scale the bottleneck is the CPU, not the GPU.** A 20,000-sprite batch
-  cost about 16 ms end to end on the (since retired) ModernGL backend, and four fifths of that
-  is the Python loop that packs the instance array. The pack's share grows with
-  sprite count -- 42% at 1,000, 81% at 20,000.
-- **`Batcher.create_batches` costs more than the draw does** — roughly 53 ms
-  for the same 20,000 sprites, more than three times the GL path. Texture
-  switching adds about 50% on top.
-
-`RenderQueue.sort` is linear and cheap (2.9 ms at 8,000 commands), so its
-per-command lambda is not worth chasing. There is no visibility culling; the
-page records what that costs so the trade can be argued from a number.
+- **At scale the bottleneck is the CPU, not the GPU**: building a sprite's
+  command and batching it, in Python, costs more than drawing it. About 2,500
+  entities that move, turn and are drawn fit in a 60 Hz frame.
+- **Past that, use a [table](../guides/moving-many.md#a-table)**, whose rows are
+  placed natively: 30,000 fit in the same frame.

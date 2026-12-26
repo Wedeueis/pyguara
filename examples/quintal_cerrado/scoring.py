@@ -1,6 +1,6 @@
 """The Agroecological Score: soil health, biodiversity and revenue.
 
-The PRD's own three ingredients ("Soil Health + Biodiversity Index + Total
+The design's own three ingredients ("Soil Health + Biodiversity Index + Total
 Revenue"), plus how much of what was sold was sold organically -- the one
 number that says *how* the money was made, which is the whole point of the
 game's dilemma. Each ingredient is a 0-1 fraction; the total is out of 1000.
@@ -60,8 +60,7 @@ def soil_health(grid: GardenGrid) -> float:
     """Mean organic matter of the tilled soil, halved where degraded.
 
     Its own function rather than inlined in `compute_score`: the
-    fun-improvement roadmap's Phase 5 drives a soil-health shader
-    (`examples/quintal_cerrado/soil_health_effect.py`) from this exact
+    soil-health shader (`soil_health_effect.py`) is driven from this exact
     number, and it must never drift from what the evaluation screen
     shows for the same plot.
 

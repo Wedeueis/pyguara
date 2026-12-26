@@ -65,7 +65,7 @@ reads about 50 ms higher than `link rtt` even on loopback.
 
 ## What to run
 
-Enough to answer the plan's probe 4. Save each side's JSON.
+Save each side's JSON.
 
 1. **A short check**: `--seconds 60`, to confirm it connects at all.
 2. **A long run**: `--seconds 1800`. Long enough to catch periodic stalls and a NAT mapping that
@@ -78,5 +78,6 @@ Enough to answer the plan's probe 4. Save each side's JSON.
 ## What it can't tell you
 
 Whether a game feels good. Only people playing can judge that. It also tests one direct path
-and says nothing about whether other players' routers will let them host: see section 8 of the
-plan.
+and says nothing about whether other players' routers will let them host. For that, a
+game can host through Steam, whose relay needs no router changes: see
+[Networking](../systems/networking.md).

@@ -40,6 +40,10 @@ just new levels. Most engine modules build a logger at import time, long
 before configuration runs, so without that rebuild file and event output would
 silently never reach them.
 
+A log file over 2 MB is set aside as `<name>.1` when logging starts, so logs take
+a bounded amount of disk. A file that cannot be written is reported once, and
+the game goes on without it.
+
 `dispatcher` is the one parameter that distinguishes "unspecified" from
 "None": omit it to keep the current dispatcher, pass `None` explicitly to
 detach it.

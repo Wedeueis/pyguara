@@ -1,12 +1,12 @@
-"""Companion-planting growth bonus: the PRD's stratification consortium.
+"""Companion-planting growth bonus: the design's stratification consortium.
 
 Ground-cover legumes (Guandu) fix nitrogen regardless of what grows beside
 them, so any neighbour of a *different* canopy layer counts as a
-companion -- "complementary species in adjacent cells" per the PRD, not
+companion -- "complementary species in adjacent cells" per the design, not
 merely any neighbour at all (another Guandu beside a Guandu is not a
 consortium). An understory plant's bonus specifically requires standing in
 an already-grown canopy neighbour's shade (`shade_system.py` must run
-first -- see the priority constants in `scenes.py`), matching the PRD's
+first -- see the priority constants in `scenes.py`), matching the design's
 own example -- "Cagaita under the shade of Baru" -- rather than bare
 adjacency. A canopy plant is the top of the stack and has nothing above it
 to benefit from.
@@ -21,7 +21,7 @@ from pyguara.common.grid import Cell, neighbors8
 from pyguara.ecs.manager import EntityManager
 
 COMPANION_GROWTH_MULTIPLIER = 1.4
-"""The PRD's own figure: "boosts growth speed by 40%"."""
+"""The design's own figure: "boosts growth speed by 40%"."""
 
 SHADE_BENEFIT_THRESHOLD = 0.2
 """Minimum `SoilCell.shade_level` an understory plant needs to count as

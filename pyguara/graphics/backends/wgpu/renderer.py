@@ -291,7 +291,7 @@ class WgpuRenderer:
     def render_shapes(self, batch: ShapeBatch) -> None:
         """Draw many primitives of one kind in one instanced call.
 
-        The rows are `shape.vert`'s instance layout already, so they go to
+        The rows are in the instance layout already, so they go to
         the GPU as they are. Drawn in order with everything pushed around
         them, into whatever target is current. See `shapes.py` for whose
         conventions these follow, and why.

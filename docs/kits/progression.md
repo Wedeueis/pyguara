@@ -55,7 +55,7 @@ import and nothing to inherit from.
 ### Events, not callbacks
 
 ```python
-dispatcher.subscribe(LeveledUp, lambda event: scene_manager.push(LevelUpScene()))
+dispatcher.subscribe(LeveledUp, lambda event: scene_manager.push_scene("LevelUp"))
 ```
 
 This is the load-bearing decision in the kit: it's how a level-up *scene* gets
@@ -88,8 +88,7 @@ take(record, cards[chosen], player.id)
 speed" means a `StatBlock` modifier, or that "pierce" means an `Effect` — the
 game writes the closure. So this package imports neither `kits.stats` nor
 `kits.effects` while composing perfectly with both, and with whatever a game
-invents that neither anticipated. There is a test that parses the package's
-imports and fails if that is ever quietly spent.
+invents that neither anticipated.
 
 **`offer()` does not reimplement weighted selection.** It filters by eligibility
 and delegates to `common.random.weighted_choice`, sampling without replacement

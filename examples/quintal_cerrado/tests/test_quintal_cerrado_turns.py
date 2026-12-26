@@ -1,9 +1,8 @@
 # ruff: noqa: F811  - pytest fixtures are imported by name from the growth suite
 """The turn loop: stamina spent on actions, and a night that resolves the day.
 
-The garden used to simulate every frame, which punished thinking. Now
-nothing moves until the player sleeps, and what a day *is* is the stamina
-in it.
+Nothing moves until the player sleeps, so thinking costs nothing, and what
+a day *is* is the stamina in it.
 """
 
 from __future__ import annotations

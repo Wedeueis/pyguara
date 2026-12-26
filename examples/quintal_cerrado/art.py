@@ -5,15 +5,10 @@ house style `guara_falcao`/`tamandua_murundus`/`protocolo_bandeira` use.
 Colours come from the brand palette (`pyguara.ui.design_system.tokens`),
 so the grid sits in the same Cerrado as the rest of the design system.
 
-Draws through `ShapeRenderer`, the primitives both renderers share, since the
-fun-improvement roadmap's Phase 5: `garden_widget.GardenGridCanvas` still
-turns a click into a cell as a `Canvas`-derived UI widget, but its own
-*rendering* now happens through `render_world()`, called directly from
-`scenes.GardenScene.render()`, so the plot draws into the pipeline's
-world pass and picks up its post-process shaders (`bootstrap.py`) --
-`UIRenderer`'s draw calls, and everything else still built from them
-(the tool dock, the HUD), do not. Both renderers take the exact same
-screen-pixel coordinates, which is what lets one drawing serve both: the
+Draws through `ShapeRenderer`, the primitives the world and UI renderers
+share. Both take the same screen-pixel coordinates, so one drawing serves
+both: the plot is drawn in the world pass, where the post-process shaders
+see it (`garden_widget.GardenGridCanvas.render_world()`), and the
 inspector draws a portrait of a plant with `draw_plant`, through the UI
 renderer, and gets the same silhouette that is growing on the plot.
 """
@@ -29,8 +24,7 @@ from pyguara.ui.design_system.skin import bevel_edges
 from pyguara.ui.design_system.tokens import Rock, Roxo, Sand, Verdant, Water, Wood
 
 WORLD_BACKDROP = Wood.INK_900.lerp(Wood.C700, 0.45)
-"""Warm dark earth, not the cool green the plot used to sit on: the plot
-is soil, and a garden reads as warmer ground under a warm sky."""
+"""Warm dark earth: the plot is soil, and a garden reads as warmer ground under a warm sky."""
 
 BACKDROP_FLECK = Wood.C700.lerp(Sand.C500, 0.25)
 BACKDROP_FLECK_COUNT = 150
@@ -45,7 +39,7 @@ WATER_PIPE = Water.C300
 GRID_LINE = Rock.C600
 GRID_LINE_MIX = 0.45
 """How far a cell's own colour moves towards `GRID_LINE` for its border --
-the full-strength wire the plot used to wear cut it into 96 loud boxes."""
+at full strength the lines cut the plot into 96 loud boxes."""
 
 _SOIL_COLORS: dict[str, Color] = {
     "raw_dirt": RAW_DIRT,
@@ -65,7 +59,7 @@ till/tilled colour contrast a glance needs first."""
 DEGRADED_TINT = Color(206, 132, 96)
 DEGRADED_TINT_STRENGTH = 0.4
 """How far chemically degraded soil shifts towards `DEGRADED_TINT` -- the
-PRD's "soil turns dusty red"."""
+design's "soil turns dusty red"."""
 
 TIRED_TINT = Color(150, 138, 124)
 TIRED_TINT_STRENGTH = 0.45

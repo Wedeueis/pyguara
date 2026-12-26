@@ -1,8 +1,8 @@
 # Measured limits
 
-Every number on this page came out of `tests/performance/`. Nothing here is
-estimated, and nothing here is a target — these are the figures the engine
-actually produced on a real machine, reproduced with:
+Nothing here is estimated, and nothing here is a target: these are figures the
+engine produced on a real machine. Most come out of `tests/performance/`,
+reproduced as below; a section measured another way says how.
 
 ```bash
 make benchmark          # the full sweep; prints every table below
@@ -19,13 +19,18 @@ rendering, plus whatever the game itself does. A subsystem that takes 16 ms is
 not "fast enough", it has eaten the frame.
 
 **CPU-side numbers are portable; GPU-side numbers are not.** The sorting,
-batching, flocking, spatial and pooling figures are pure Python and will scale
-with a machine's single-core speed in a predictable way. The GL figures depend
-entirely on the driver underneath — a real NVIDIA driver, Mesa over D3D12 (what
-was used here), and llvmpipe on a CI runner differ by orders of magnitude. When
-quoting an engine limit, quote a CPU-side number.
+batching, flocking, spatial and pooling figures scale with a machine's
+single-core speed in a predictable way. The GPU figures depend entirely on the
+driver underneath: a real NVIDIA driver, Mesa over D3D12 (what was used here)
+and lavapipe on a CI runner differ by orders of magnitude. When quoting an
+engine limit, quote a CPU-side number.
 
-**Measured on:** WSL2 · Mesa 23.2.1 over D3D12 · NVIDIA RTX 3050 · CPython 3.12
+**"Python" and "native" columns.** The flow field, sparks, particles, flocking
+and `SpatialHash` exist only in Rust. Where a table compares two, "Python" is
+the implementation the native one replaced, kept as test code in
+`tests/reference/`; the native column is what a game gets.
+
+**Measured on**, unless a section says otherwise: WSL2 · Mesa 23.2.1 over D3D12 · NVIDIA RTX 3050 · CPython 3.12
 · 2026-09-12. Figures are the *minimum* of several rounds, not the mean: a slow
 round means something else on the machine got the CPU, and averaging that in
 measures the neighbours instead of the code.
@@ -64,7 +69,7 @@ down from 664.1 and 177.6 respectively.
 
 #### Ported. 16 ms to 1.9 ms
 
-With the extension built, the same ticks:
+The table above is the Python reference. The engine's solver, on the same ticks:
 
 | Agents | g=1 | g=2 | g=3 | g=4 | Python g=1 | |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -84,8 +89,7 @@ Three things in that table are worth more than the headline.
 is the steering decision, and steering is no longer what a tick costs — the
 crossing and the component resolution are, and every agent pays those whatever
 group it is in. The floor that stopped `groups=8` being interesting in Python is
-now most of the tick. A game on the native store should measure before reaching
-for it, and probably not reach for it.
+now most of the tick. Measure before reaching for `groups`.
 
 **Density is where the port pays most**, which is the case it was built for:
 
@@ -214,10 +218,9 @@ radius, which costs one overlap query per actor that was pushed: 1000
 clumped went from 3.2 to 4.3 ms, 1000 uniform from 1.1 to 1.5 and 200
 actors from 0.21 to 0.29, over a world with no solids in it.
 
-The flocking row is a measurement rather than a configuration: the Python
-steering path now pins its own index to `accelerate=False`, because a
-"Python path" that indexes natively is not one, and because a parity
-suite's Python reference has to be Python all the way down.
+The flocking row is a measurement rather than a configuration: the reference
+flock indexes with the reference hash, because a parity suite's Python
+reference has to be Python all the way down.
 
 #### The regime where Python used to win
 
@@ -765,8 +768,7 @@ what the porting is for.
 
 #### Ported. 85 ms to 1.6 ms
 
-`FlowFieldService` is backed by the native sweep when the extension is
-built, measured end to end -- a fresh service per round, so the wall-mask
+`FlowFieldService` is backed by the native sweep, measured end to end -- a fresh service per round, so the wall-mask
 upload is paid rather than skipped:
 
 | Grid | Cells | Python | native | | share of a frame |
@@ -1514,9 +1516,9 @@ larger than the 39.9 ms "CPU frame" above because that one stops at the
 batches, and this one includes the scene's component reads and the hand-over
 to `NativeGpu.sprites`.
 
-**What it is worth today: nothing measured.** No demo and not Reclaimer draws
-sprites through `Scene.render`, so this path is not on any of their frames.
-`tools/frame_probe.py` runs each demo headlessly, uncapped, under the
+**What it would have been worth: nothing measured.** No demo and not Reclaimer draws
+sprites in numbers through `Scene.render`, so this path is a small part of
+their frames. `tools/frame_probe.py` runs each demo headlessly, uncapped, under the
 `FrameProfiler`. Means over 300 frames after a 60-frame warm-up, in
 milliseconds, WSL2 on the GL adapter:
 
@@ -1529,12 +1531,13 @@ milliseconds, WSL2 on the GL adapter:
 | vinagre_matilha | 13.41 | 0.44 | 0.17 | 12.71 | 0 |
 
 The render phase is native GPU work (`end_frame`, `present`, fullscreen
-effects), not Python. Wiring columns into `EntityManager` is postponed until
-a game draws thousands of sprites this way; see ADR 0008.
+effects), not Python. Columns inside `EntityManager` were dropped (ADR 0008);
+a horde goes to a swarm (ADR 0013), and thousands of simple things to a table
+beside the ECS (ADR 0014).
 
 ---
 
-## Rendering, GL side
+## Rendering, GPU side
 
 Machine-dependent — see the caveat at the top. Recorded because the *split*
 between Python and GPU work is itself informative.
@@ -1557,159 +1560,21 @@ The per-call figure, 0.26 us a rectangle here, is the cost
 runs the same native drawing code as a `draw_rect` call, which is why the
 frames are byte-identical (`tests/test_graphics_primitive_arrays.py`).
 
-### Instanced sprite draw — milliseconds
+### A sprite batch -- milliseconds
 
-All on the transform path, so the pack column is genuinely a *component* of
-the end-to-end column rather than a figure from a different code path.
+One `RenderBatch` of 2,000 sprites through `WgpuRenderer.render_batch`, which
+hands the whole batch over in one native call, against a call per sprite:
 
-| Sprites | End-to-end | …of which: instance pack | Pack share | Pack, as a row loop |
-| ---: | ---: | ---: | ---: | ---: |
-| 1000 | 1.86 | 0.40 | 21% | 0.85 |
-| 5000 | 3.33 | 1.99 | 60% | 4.46 |
-| 20000 | 11.62 | 8.07 | **69%** | 17.47 |
+| 2,000 sprites | One call each | One call |
+| --- | ---: | ---: |
+| plain | 1.00 | 0.07 |
+| turned, scaled and tinted | 2.48 | 0.25 |
 
-**The Python pack still dominates at scale, but it no longer runs a row at a
-time.** The last column is the row loop the path used to run, measured at the
-same widths for comparison: filling the instance array with numpy column writes
-instead is about 2.2× faster at 20000, and that alone took the whole
-20,000-sprite draw from roughly 16 ms to 11.6 ms. The pack's *share* fell from
-four fifths to a bit over two thirds — it is still where the time is, so
-anything further done to this path should still be aimed at it, and the
-remaining cost is dominated by turning Python lists of tuples into arrays.
+The frames are byte-identical.
 
-### `draw_text` — milliseconds per frame, 20 strings
-
-*(On the ModernGL backend, since retired. The wgpu backend's text is in [What a
-frame keeps](#what-a-frame-keeps-milliseconds-a-frame).)*
-
-`draw_text` rasterises a string with `pygame.font` and uploads it as a GL
-texture. It used to release that texture at the end of the call, reasoning that
-"a fresh piece of text has nothing to reuse anyway" -- true of a string seen
-once, and wrong about what actually calls it. `FloatingText` redraws the same
-damage numbers every frame for the life of the entry, and the debug overlays
-redraw whole static panels, so the common case was twenty uploads and twenty
-frees per frame for pixels identical to the previous frame's.
-
-Real GL, standalone context, min of 5 rounds of 120 frames:
-
-| 20 strings per frame | released per call | cached |
-| --- | --- | --- |
-| the same 20 strings each frame | 9.98 | **1.03** |
-| 20 brand-new strings each frame | **11.10** | 16.44 |
-
-The steady-state case is where the engine actually lives, and it gives back
-**9 ms of a 16.7 ms frame**.
-
-The second row is the honest cost, and it is not the bound's fault -- it
-measures the same at a limit of 32, 64, 128 and 256. Releasing inside the call
-meant the driver freed a block and immediately allocated one the same size, over
-and over, which an allocator handles about as well as it handles anything.
-Caching decouples the two: a miss allocates a new texture while freeing one from
-hundreds of frames ago, and the reuse is gone. So text that never repeats pays
-~45% more than it did.
-
-That is accepted rather than solved. Twenty entirely new strings every frame
-already cost 11 ms before this change -- two thirds of the frame -- so it was
-not a case anything could ship with, and the shape that *is* shipped is the
-first row. A string that changes every frame on its own (an FPS counter) is one
-miss, not twenty.
-
-Two limitations worth knowing: the cache is bounded by **entry count, not
-bytes**, so 256 long strings hold more than 256 short ones; and these textures
-are the renderer's own, outside `ResourceManager`, so they do not count towards
-its cache budget.
-
-### The UI overlay — milliseconds per frame, and why the HUD does not matter
-
-*(Measured on the ModernGL backend, since retired; the wgpu UI renderer draws
-widgets as primitives and has no such upload.)* The ModernGL UI renderer was a hybrid. Every widget is rasterised by pygame onto
-an offscreen surface, and `present()` uploads that whole surface as a texture
-and composites it as a fullscreen quad. So the cost of a UI frame is set by the
-**window area**, not by what the UI drew.
-
-That is not a figure of speech. One `draw_text` in the corner and a
-forty-nine-primitive HUD — panels, bars, an eight-slot item belt, a minimap,
-a six-line stat block — cost the same, because the rasterising is the part that
-scales with content and the rasterising is 3% of it:
-
-| 1280x720 | one label | a full HUD (49 primitives) |
-| --- | --- | --- |
-| rasterise the widgets | 0.006 | 0.330 |
-| everything else | 10.9 | 9.8 |
-
-Real GL, standalone context, `pytest-benchmark` minimum. The machine is a
-3050 behind Mesa-on-D3D12, so the upload number is a driver number and will
-differ by an order of magnitude elsewhere; the CPU numbers below transfer.
-
-**Where the frame went, before and after:**
-
-| Whole UI frame, ms | 1280x720 | 1920x1080 |
-| --- | --- | --- |
-| before | 10.1 | 26.7 |
-| after | **5.8** | **12-14** |
-| | *43% faster* | *~50% faster* |
-
-The 1080p figure is a range because it is: repeated runs on this machine land
-between 11.6 and 13.8 ms, where the 720p one holds to within 5%. Reported as
-measured rather than as the prettiest run.
-
-Two full-surface CPU copies stood in front of the upload, and neither was
-buying anything:
-
-- `pygame.transform.flip`, to turn the surface upside down for OpenGL. The
-  quad's `v` coordinate now runs 1 at the bottom of the screen instead, so the
-  sampler does it for nothing.
-- `pygame.image.tobytes(surface, "RGBA")`, to normalise the surface's pixels.
-  A 32-bit pygame surface is already a contiguous block of B,G,R,A pixels with
-  no row padding, so `present()` hands GL the surface's own memory and sets the
-  texture's swizzle to `BGRA`. The texture unit reorders for free.
-
-| Measured alone, ms | 1280x720 | 1920x1080 |
-| --- | --- | --- |
-| the two CPU copies | 3.4 | 12.7 |
-| the raw upload that remains | 5.8 | 12.5 |
-
-The copies are the portable half — same cost on any machine with the same pixel
-count. The end-to-end saving (4.3 ms at 720p) is a little larger than the copies
-measured alone, because the old path also allocated a flipped `Surface` and a
-`bytes` object every frame.
-
-**What is left is the upload itself, and only instancing removes it.** At 720p
-a UI frame still costs 5.8 ms whether it draws one label or a HUD — a third of
-a 16.7 ms budget, bought by an FPS counter. Drawing the primitives as instanced
-SDF shapes instead would make the cost proportional to the UI, but the shape
-shader (`shaders/shape.frag`) has no rounded-rect and no polygon SDF today,
-while `border_radius` has 30 live call sites in this repository. That is
-workstream W16 proper, tracked as
-[#334](https://github.com/Wedeueis/pyguara/issues/334) rather than guessed at.
-It also carries a decision that is not an engineering one: pygame's rasteriser
-and an SDF shader disagree about antialiasing, rounded corners and line caps,
-so every shipped HUD would change slightly.
-
-### Instance layout width
-
-Packing and uploading 20000 instances, at each width the layout has had:
-
-| Floats per instance | Time |
-| ---: | ---: |
-| 7 (position and transform only) | 9.29 ms |
-| 11 (with a per-instance tint) | 9.72 ms |
-| 15 (with an atlas UV rect) | 9.85 ms |
-
-**A few percent per widening, and the steps are small enough that the 11→15 one
-lands inside run-to-run noise about as often as not** — measured across repeats
-it ranged from 0.07 ms to 0.44 ms, against a standard deviation of roughly
-0.15–0.39 ms. The ordering is consistent; the size of each gap is not.
-
-That is why the GL sprite path carries both the tint and the UV rect
-unconditionally, rather than keeping extra shader programs for batches that
-want neither — a plain sprite broadcasts white into the four colour columns
-and `(0,0)`/`(1,1)` into the four UV columns, which is free once the pack is
-vectorised. A uniform would instead force a per-batch state change, which for
-the UV rect would defeat the entire purpose: an atlas exists so that sprites
-with *different* regions share one draw call.
-
-The bytes uploaded are 1.2 MB per frame at 20,000 sprites.
+The ModernGL backend, retired in 0.7.0, had its own figures for sprites, text
+and the UI overlay. They say nothing about the engine now; the copy of this
+page at the tag `v0.9.0-alpha` has them.
 
 ### The present copy -- microseconds a frame
 
@@ -2055,7 +1920,7 @@ explains a choice in the code.
 | `RenderSystem.submit` of 20,000 sprites, before and after it honoured `Sprite.flip_x`/`flip_y` | 21.3-21.9 ms before, 22.5-23.3 ms after (about 0.05 us a sprite); 25.9-27.0 ms when every sprite is flipped | A flip becomes a negative scale in `submit`, so no backend needs a second flag; an unflipped sprite pays only the two reads |
 | `RenderSystem.submit` of 20,000 plain sprites, before and after it took images of an atlas, 2026-12-22 | 23.9-25.1 ms before, 25.3-25.7 ms after (about 0.04 us a sprite); 25.8-26.5 ms when every sprite shows one, 34.4-35.1 ms when each is trimmed | The check is on the exact type: `isinstance` against an abstract class took it to 31.5-31.9 ms |
 | A pool of 700 entities each carrying a `FlockingAgent`, all matching queries while idle, in `examples/tamandua_murundus` | about 18 frames per second, against about 60 once idle entities were disabled | `EntityPool` disables an idle entity, so it matches no query |
-| A Python flocking tick at 1,000 agents, with the Python spatial index and with the native one | 16.6 ms against 9.8 ms | `FlockingSystem`'s Python path still pins its index to `accelerate=False`, so the Python path is Python throughout |
+| A Python flocking tick at 1,000 agents, with the Python spatial index and with the native one | 16.6 ms against 9.8 ms | The reference flock keeps the Python index, so it is Python throughout |
 | `FlowFieldService.vector_at` in Python | 3.27 us, 97% of it four `Vector2` operations | The native path answers the whole lookup in one call |
 | The frame profiler, recording one frame (seven timestamps), 2026-11-16 | 2.2 us, against nothing when it is off | It can stay on in a shipped build: 0.013% of a 60 Hz frame |
 | The frame profiler's overlay, summarising 120 frames and laying out its rows every frame, before the summary was cached | 157 us a frame | The overlay shows one summary for 15 frames: 33 us a frame, before the renderer's own cost for the text |
@@ -2087,4 +1952,4 @@ Neither tier should ever run under coverage. Tracing every line costs more than
 the code being timed and turns every measurement into noise; both `make`
 targets pass `--no-cov`.
 
-A machine with no GL context skips the GL tier rather than failing it.
+The tier needs no GPU.

@@ -417,8 +417,7 @@ class ViewportPanel(EditorPanel):
         )
 
         # The framebuffer's rows run top-down, as ImGui's do, so the image is
-        # drawn unflipped. (A ModernGL framebuffer ran bottom-up and was
-        # flipped here; getting that wrong picks upside down.)
+        # drawn unflipped. A flip here would also pick upside down.
         # `ImTextureRef`, not the bare int: ImGui 1.92 wraps a texture id
         # in one, and passing the int raises rather than drawing. The ref
         # carries the same id straight back out through `get_tex_id()`,

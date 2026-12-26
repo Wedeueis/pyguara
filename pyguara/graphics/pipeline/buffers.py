@@ -17,12 +17,9 @@ POST_PROCESSED_FBO_NAME = "post_processed"
 HDR_DTYPE = "f2"
 """16-bit float, so a value above 1.0 survives to be tonemapped.
 
-`bloom_composite.frag` is where it is tonemapped: a knee at 0.8, identity
-below and asymptotic to 1.0 above. That choice is what let the range be
-brought in without re-tuning the demos lit against the old clamped
-pipeline -- a plain Reinhard maps the whole scale, and would have pulled
-every mid-tone in `tamandua_murundus` and `mourisco_ressonancia` down with
-it. See `tests/integration/test_bloom_tonemap_pixels.py`.
+The bloom composite is where it is tonemapped: a knee at 0.8, identity
+below and asymptotic to 1.0 above. A plain Reinhard maps the whole scale,
+and would pull every mid-tone down with the highlights.
 """
 
 STANDARD_CHAIN: tuple[str, ...] = (

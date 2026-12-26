@@ -30,7 +30,7 @@ class PlayerDied:
 ```python
 dispatcher.subscribe(PlayerDied, on_player_died)
 dispatcher.subscribe(PlayerDied, on_player_died, priority=100)
-dispatcher.subscribe(PlayerDied, on_boss_died, filter_func=lambda e: e.is_boss)
+dispatcher.subscribe(PlayerDied, on_p1_died, filter_func=lambda e: e.player_id == "p1")
 dispatcher.unsubscribe(PlayerDied, on_player_died)
 ```
 
@@ -41,6 +41,13 @@ dispatcher.unsubscribe(PlayerDied, on_player_died)
   and must name the same class used to subscribe — not a subclass.
 - **The same callable may be subscribed more than once**, at different
   priorities or with different filters. Each registration runs.
+- **`subscribe_once`** takes the same arguments and hears one event. With a
+  filter, that is the first event the filter lets through.
+
+A subscription belongs to an `owner`, by default the object whose bound method
+it is. `clear_subscribers(owner=...)` drops everything one owner subscribed. A
+scene that exits does this for itself and its systems, so neither needs an
+unsubscribe of its own.
 
 ### Subscribing to a base class
 
@@ -77,10 +84,22 @@ def on_click(event) -> bool | None:
 The handler list is **snapshotted** before the pass begins. A handler that
 subscribes or unsubscribes affects the *next* dispatch, not the one in flight.
 
+### Later, in game time
+
+```python
+dispatcher.dispatch_after(2.5, BombExploded(position))
+```
+
+The delay is counted in game time: it waits out a pause and runs slowly in slow
+motion. A delay of zero is delivered at the next frame, not at once.
+`cancel_delayed()` drops everything still waiting. For a sequence of several
+steps, use a [coroutine](../systems/scripting.md).
+
 ## Threading
 
-Only `queue_event()`, `has_subscribers()` and `is_delivering()` are thread-safe. `dispatch()`, `subscribe()`,
-`unsubscribe()` and `clear_subscribers()` must run on the main thread.
+Only `queue_event()`, `has_subscribers()` and `is_delivering()` are thread-safe.
+`dispatch()`, `subscribe()`, `unsubscribe()` and `clear_subscribers()` must run
+on the main thread.
 
 Background work — resource loaders, network callbacks — queues, and the main
 loop drains:

@@ -266,12 +266,7 @@ def new(
 ) -> None:
     """Create a project that runs: one scene, an entry point, an assets folder.
 
-    Args:
-        context: The Click context, used to run `studio instructions`.
-        name: The project name. Its package is the name in lower case with
-            hyphens as underscores.
-        directory: Where to create it. Defaults to a folder named `name`.
-        no_instructions: Skip the agent instruction files.
+    The package is NAME in lower case, with hyphens as underscores.
     """
     target = (directory if directory is not None else Path(name)).resolve()
     package = package_name(name)

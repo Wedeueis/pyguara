@@ -1,8 +1,6 @@
 # Seeing and hearing the engine
 
-Moved out of `AGENTS.md` on 2026-11-14, unchanged, so that file stays short
-enough to read every session. `AGENTS.md` keeps the rules; this has the
-reasons and the detail.
+`AGENTS.md` keeps the rules; this has the reasons and the detail.
 
 ## Seeing what the engine draws
 
@@ -12,13 +10,11 @@ headlessly, drives it, and writes PNG frames to `.agent-view/`:
 ```bash
 uv run python tools/agent_view.py --list
 uv run python tools/agent_view.py guara_falcao --frames 120 --shot 1 --shot 119
-uv run python tools/agent_view.py guara_falcao --click 400,265@30 --shot 80
+uv run python tools/agent_view.py guara_falcao --click 640,314@30 --shot 80
 ```
 
 A capture proves the **render path** works. It does **not** prove a window
-appears on screen -- those have already diverged here, when vsync silently
-promoted the display to an OpenGL surface that never presented software blits.
-Read `docs/guides/agent-visual-inspection.md` before reporting on either.
+appears on screen. Read `docs/guides/agent-visual-inspection.md` before reporting on either.
 
 ## Hearing what the engine plays
 
@@ -40,5 +36,5 @@ capture cannot see a blank window. A wholly silent capture is flagged, for
 the reason a flat frame is.
 
 `--seam` measures whether a queued loop joins with no gap and no dropped
-sample, which is the assumption W28b's staging rests on and what
+sample, which is what
 `tests/integration/test_audio_output.py` pins.

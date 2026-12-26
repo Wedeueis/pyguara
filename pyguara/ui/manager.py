@@ -163,9 +163,7 @@ class UIManager:
     def clear(self, layer: int | None = None) -> None:
         """Drop every root element, or every root in one layer.
 
-        Scene teardown is what this is for. Before it existed, every demo in
-        the repository reached into the manager's private list to do the
-        same thing.
+        For a scene that rebuilds its UI, or takes it away as it exits.
 
         Args:
             layer: The layer to empty, or None for all of them.

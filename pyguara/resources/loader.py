@@ -88,7 +88,7 @@ class ITwoPhaseLoader(IResourceLoader, Protocol):
         """Read and decode the file, touching no device state.
 
         Must be safe to call off the main thread when `threaded_decode` is
-        True. Anything that needs a GL context, a display surface, or any
+        True. Anything that needs the GPU, a display surface, or any
         other main-thread-only resource belongs in `upload()`.
 
         Args:

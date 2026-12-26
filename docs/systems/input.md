@@ -21,14 +21,14 @@ rebinding and works across devices.
 4. **Action dispatch** — an `OnActionEvent` is published for game logic;
    `OnRawKeyEvent` / `OnMouseEvent` are published in parallel for the UI layer.
 
-`InputManager` is registered as a singleton by the application bootstrap, so a
-scene resolves it from the container:
+`InputManager` is registered as a singleton by the application bootstrap, and a
+scene has it as `self.input_manager`:
 
 ```python
-from pyguara.input import ActionType, InputDevice, InputManager
+from pyguara.input import ActionType, InputDevice
 from pyguara.input.keys import SPACE
 
-input_manager = container.get(InputManager)
+input_manager = self.input_manager
 input_manager.register_action("jump", ActionType.PRESS)
 input_manager.bind_input(InputDevice.KEYBOARD, SPACE, "jump")
 ```
@@ -50,6 +50,22 @@ Use the constants in `pyguara.input.keys` (`SPACE`, `A`, `LEFT`, `F1`, …), not
 An `ANALOG` action only responds to a bound **axis**; a digital key bound to
 one produces nothing. Likewise a `PRESS`/`RELEASE`/`HOLD` action bound to an
 axis does nothing — axes drive `ANALOG` only.
+
+## Moving
+
+Four `HOLD` actions, one for each direction, are read together as one vector:
+
+```python
+MOVES = ("left", "right", "up", "down")   # registered as HOLD, and bound
+
+def fixed_update(self, fixed_dt: float) -> None:
+    body.velocity = SPEED * self.input_manager.get_vector(*MOVES)
+```
+
+`get_vector(left, right, up, down)` points where the held actions do, and is
+never longer than 1, so a diagonal is no faster than a straight line.
+`get_axis(negative, positive)` is one dimension of it, from -1 to 1. Both take
+`player=` as well.
 
 ## Buffering and held time
 
@@ -158,8 +174,8 @@ The manager starts in `InputContext.GAMEPLAY`. Contexts are
 `GAMEPLAY`, `UI`, `MENU`, `DEBUG`. Changing to a different context publishes an
 `InputContextChangedEvent` (`old_context`, `new_context`); setting the context
 it already holds is a no-op and publishes nothing. A key held across a change
-still belongs to the context it was pressed in, and its release is sent there. A binding registered for a
-context that is never made active never fires.
+still belongs to the context it was pressed in, and its release is sent there. A
+binding registered for a context that is never made active never fires.
 
 ## Events
 
@@ -191,7 +207,8 @@ def on_action(self, event: OnActionEvent) -> None:
 `input_manager.gamepad`) that polls device state, applies deadzones, and
 publishes `GamepadButtonEvent` / `GamepadAxisEvent` on change. Bound
 `InputDevice.GAMEPAD` actions are driven off those events; gamepads are not
-read from the window's event queue.
+read from the window's event queue. `GamepadDisconnectedEvent` is published when
+a pad is unplugged, which is when a game would pause.
 
 ```python
 from pyguara.input import GamepadAxis, GamepadButton
@@ -227,8 +244,7 @@ at once when changed through `ConfigManager.update_setting()`:
 **A game sees its gamepads only while its window has focus.** On the wgpu
 backend pads are read through gilrs, whose Windows backend (Windows.Gaming.Input)
 delivers input only to the process that owns the foreground window; pygame's
-SDL ignores an unfocused pad by default too, so this is not new. Alt-tabbed
-out, buttons read as released and sticks as centred.
+SDL ignores an unfocused pad by default too. Alt-tabbed out, buttons read as released and sticks as centred.
 
 This bites a **test script**: one that reads `NativeGamepads` from a console
 with no window of its own sees nothing, and on Windows the focused terminal

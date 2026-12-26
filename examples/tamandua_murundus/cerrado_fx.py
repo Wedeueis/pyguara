@@ -54,7 +54,7 @@ from pyguara.graphics.vfx.sparks import Sparks
 # Asking for more than this drops the extras rather than allocating
 # mid-frame. Sized for ~8 mounds, ~6 flock centroids and a margin --
 # deliberately nowhere near the insect count, because insects are not
-# lights (GDD §3.2).
+# lights (DESIGN.md §3.2).
 LIGHT_POOL_SIZE = 24
 
 # A kill's light, and how long it takes to die.
@@ -324,14 +324,9 @@ class CerradoFX:
 
         Anything drawn after this lands on the *finished* image: past the
         composite, so the light map does not multiply it, and past the
-        post stack, so bloom does not smear it. That is what a HUD needs.
-
-        The alternative -- `UIRenderer`, which composites after the final
-        blit -- is where a HUD belongs in principle, and it is invisible to
-        `tools/agent_view.py`: the capture reads this buffer, which by
-        construction is the frame *before* the UI overlay. A HUD drawn
-        there could not be checked by the only visual tool this repository
-        gives an agent, so it is drawn here instead and can be.
+        post stack, so bloom does not smear it. That is what a HUD drawn
+        with the world renderer needs. A HUD made of widgets needs none of
+        this: the UI is drawn after the final blit.
         """
         graph = self._container.get(RenderGraph)
         final_pass = graph.get_pass("final")

@@ -50,14 +50,17 @@ make run DEMO=boot_process       # the smallest tutorial module
 **[Rendering](graphics/rendering.md)** covers both backends:
 
 - **wgpu**, the default: sprite batching, a render graph, 2D lighting
-  with shadows, tilemaps, post-processing and sprite materials in WGSL. It needs a GPU; without
-  one, startup stops with `NoGraphicsAdapterError`, unless the game
+  with shadows, post-processing and sprite materials in WGSL. It needs a
+  GPU; without one, startup stops with `NoGraphicsAdapterError`, unless the game
   sets `display.software_fallback`.
 - **pygame**, chosen with `display.backend: pygame`: a software renderer
   that runs anywhere, with no lighting or post-processing. It is the
   reference the GPU renderer is tested against. It needs the `pygame`
   extra, `pip install 'pyguara[pygame]'`; without it startup stops with
   `MissingExtraError`.
+
+**[Tilemaps](graphics/tilemaps.md)**: a map from Tiled or LDtk, drawn, solid,
+and reloaded as you edit it.
 
 ## Physics and AI
 
@@ -85,6 +88,7 @@ make run DEMO=boot_process       # the smallest tutorial module
 - **[Persistence](systems/persistence.md)** and
   **[Replay](systems/replay.md)**: save files, and deterministic input
   recording.
+- **[Localisation](systems/localisation.md)**: text in the player's language.
 - **[UI Builder](systems/ui-builder.md)** and the
   **[UI Design System](systems/ui-design-system.md)**: widgets, layout
   and the Cerrado themes.
@@ -100,8 +104,8 @@ make run DEMO=boot_process       # the smallest tutorial module
   **[Dev Tools](systems/dev.md)**: the diagnostic overlay (frame timing,
   event stream, collision wireframes) and hot reload. Authoring lives in
   Studio, not in the overlay.
-- **[Command-Line Tools](systems/cli.md)**: `pyguara build`, `dist`,
-  `atlas`, `sounds` and `studio`.
+- **[Command-Line Tools](systems/cli.md)**: `pyguara new`, `build`, `dist`,
+  `atlas`, `sounds`, `i18n` and `studio`.
 - **[Agent Integration](guides/agent-integration.md)** and
   **[Visual Inspection](guides/agent-visual-inspection.md)**: how a
   coding agent edits a scene and checks what the engine drew.

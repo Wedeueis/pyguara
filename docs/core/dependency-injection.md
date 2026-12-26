@@ -102,6 +102,20 @@ scope.dispose()
 scope.get(ILevelCache)     # DIException
 ```
 
+### A scope for each scene, and one for a run
+
+Every scene has a scope of its own, `self.scope`, made before `on_enter()` and
+disposed after it exits. For what must outlast a change of scene but not the
+game, such as a roguelike run, open a run scope:
+
+```python
+self.container.begin_run_scope()                    # a run starts
+stream = self.container.run_scope.get(RunStream)    # in any scene of the run
+self.container.end_run_scope()                      # it ends
+```
+
+Beginning another disposes the last, and `run_scope` is `None` outside a run.
+
 ## Optional dependencies
 
 `Optional[X]` and `X | None` resolve to `X`. A wider union takes its first

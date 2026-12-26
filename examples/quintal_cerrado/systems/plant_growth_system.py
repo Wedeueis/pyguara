@@ -42,11 +42,11 @@ what buys an understory or ground-cover plant beneath it a pass; nothing
 protects a canopy tree itself, or anything standing alone."""
 
 CHEMICAL_GROWTH_BOOST = 1.5
-"""The chemical shortcut's "fast yield boost" (PRD): a plant that was ever
+"""The chemical shortcut's "fast yield boost" (DESIGN.md): a plant that was ever
 sprayed grows this much faster -- and sells for half, see `economy.py`."""
 
 DEGRADED_SOIL_GROWTH = 0.8
-"""Growth multiplier on chemically degraded soil, the cost the PRD says the
+"""Growth multiplier on chemically degraded soil, the cost the design says the
 shortcut leaves in the ground."""
 
 FROZEN_STAGES = frozenset({"overripe", "infested", "dying"})

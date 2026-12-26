@@ -3,10 +3,7 @@
 A pooled layer. The factory attaches everything a mote will ever need,
 including the components systems query on: `EntityPool` parks an idle
 entity with `EntityManager.set_entity_enabled()`, so it keeps its
-components and still matches no query. Both this pool and the swarm's
-used to detach those components by hand on release, which worked and
-threw away state -- see that method for what the trap cost and why it is
-the engine's problem rather than each pool's.
+components and still matches no query.
 
 The magnet itself is `kits/progression`'s, and is deliberately **not a
 physics interaction** -- a radius query and a velocity, no collider. A

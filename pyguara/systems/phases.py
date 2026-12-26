@@ -5,9 +5,10 @@
 `Phase.LOGIC + 10` means "just after".
 
 The values are where a `Scene` runs what each one names: a phase leaves
-room after it for a game's own order within it. `Scene` registers Tween at
-120, Steering at 150, AI at 200, AudioSource at 250 and Animation at 300,
-and `use_physics()` and `use_lighting()` at `PHYSICS` and `PRESENTATION`.
+room after it for a game's own order within it. `Scene` registers Tilemap at
+110, Tween at 120, Steering at 150, AI at 200, AudioSource at 250 and
+Animation at 300, and `use_physics()` and `use_lighting()` at `PHYSICS` and
+`PRESENTATION`.
 
 Example:
     systems.register(poison, priority=Phase.LOGIC)
