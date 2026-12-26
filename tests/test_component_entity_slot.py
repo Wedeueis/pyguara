@@ -45,8 +45,15 @@ def _every_component() -> list[type]:
     # other test modules define, and which of those exist depends on what
     # the session has imported -- so including them makes this test
     # order-dependent, and makes it police fixtures rather than the engine.
-    engine = [c for c in found if c.__module__.startswith("pyguara.")]
-    return sorted(set(engine), key=lambda c: f"{c.__module__}.{c.__name__}")
+    #
+    # By name, and the last of a name wins: `@dataclass(slots=True)` makes a
+    # second class, and the first is listed until the garbage collector runs.
+    engine = {
+        f"{c.__module__}.{c.__qualname__}": c
+        for c in found
+        if c.__module__.startswith("pyguara.")
+    }
+    return [engine[name] for name in sorted(engine)]
 
 
 @dataclasses.dataclass

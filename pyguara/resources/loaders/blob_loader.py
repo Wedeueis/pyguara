@@ -6,8 +6,9 @@ from pyguara import assets
 from pyguara.resources.blob import BlobResource, TextResource
 from pyguara.resources.types import Resource
 
-# Shader stages, as every GLSL toolchain names them, plus the catch-all.
-SHADER_EXTENSIONS = (".vert", ".frag", ".geom", ".comp", ".glsl")
+# WGSL, which the engine's own shaders and materials are written in, then the
+# stages as GLSL toolchains name them, for a game that keeps some.
+SHADER_EXTENSIONS = (".wgsl", ".vert", ".frag", ".geom", ".comp", ".glsl")
 
 # Deliberately *not* ".txt" or ".md": a game's prose is content a game
 # loads on purpose, and claiming those extensions engine-wide would make
@@ -62,9 +63,8 @@ class BlobLoader:
 class TextLoader:
     """Reads a file as decoded text.
 
-    Registered for shader stages by default, which is the engine's own use
-    for it: a `.vert` is a string the backend compiles, and the only
-    reason it was outside the resource system is that nobody wrote this.
+    Registered for shaders by default: a `.wgsl` file is a string that a
+    `SpriteShader` is made from.
     """
 
     def __init__(
