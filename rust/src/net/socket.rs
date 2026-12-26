@@ -17,9 +17,6 @@ use super::core::Core;
 
 /// `renet` spends its byte budget per tick, so this also paces sends.
 pub const TICK: Duration = Duration::from_micros(8_333);
-/// How long a `recv` may block, which bounds how late a tick can start. Incoming
-/// traffic wakes it sooner.
-const POLL: Duration = Duration::from_millis(2);
 /// Over any real MTU, so a datagram too large for the protocol arrives whole
 /// and is rejected, rather than being truncated into something plausible.
 const RECEIVE_BUFFER_BYTES: usize = 2048;
@@ -38,7 +35,8 @@ pub struct SocketThread {
 impl SocketThread {
     pub fn start(core: Arc<Mutex<Core>>, bind: SocketAddr) -> std::io::Result<Self> {
         let socket = UdpSocket::bind(bind)?;
-        socket.set_read_timeout(Some(POLL))?;
+        #[cfg(unix)]
+        socket.set_nonblocking(true)?;
         let local_addr = socket.local_addr()?;
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
@@ -68,11 +66,44 @@ fn run(core: &Mutex<Core>, socket: &UdpSocket, stop: &AtomicBool) {
     }
 }
 
+/// The next datagram, waiting no longer than `wait` for one.
+///
+/// By `poll`, whose clock is finer than a socket timeout's: Linux rounds that up
+/// to its timer tick, which can be longer than a network tick.
+#[cfg(unix)]
+fn receive(
+    socket: &UdpSocket,
+    buffer: &mut [u8],
+    wait: Duration,
+) -> std::io::Result<(usize, SocketAddr)> {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    let timeout = Timespec { tv_sec: 0, tv_nsec: wait.subsec_nanos().into() };
+    if let Err(error) = poll(&mut [PollFd::new(socket, PollFlags::IN)], Some(&timeout)) {
+        // The loop must not spin on an error that keeps coming.
+        std::thread::sleep(wait);
+        return Err(error.into());
+    }
+    socket.recv_from(buffer)
+}
+
+/// The next datagram, waiting no longer than `wait` for one.
+#[cfg(not(unix))]
+fn receive(
+    socket: &UdpSocket,
+    buffer: &mut [u8],
+    wait: Duration,
+) -> std::io::Result<(usize, SocketAddr)> {
+    // No time at all would mean for ever.
+    socket.set_read_timeout(Some(wait.max(Duration::from_millis(1))))?;
+    socket.recv_from(buffer)
+}
+
 fn pump(core: &Mutex<Core>, socket: &UdpSocket, stop: &AtomicBool) {
     let mut buffer = [0u8; RECEIVE_BUFFER_BYTES];
     let mut last_tick = Instant::now();
     while !stop.load(Ordering::Acquire) {
-        if let Ok((length, source)) = socket.recv_from(&mut buffer) {
+        let left = TICK.saturating_sub(last_tick.elapsed());
+        if let Ok((length, source)) = receive(socket, &mut buffer, left) {
             lock(core).on_datagram(source, &mut buffer[..length]);
         }
         let elapsed = last_tick.elapsed();

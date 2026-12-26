@@ -143,6 +143,12 @@ message is half the channel's limit: about 512 KiB on `EVENTS` and 8 MiB on `LEV
 The host simulates. Clients draw what they receive, about 100 ms behind, so there is always a
 newer snapshot to interpolate toward.
 
+A snapshot carries only what a client has not acknowledged, so a world at rest costs a few bytes
+a snapshot and a lost one is made good by the next. `HostDriver` and `ClientDriver` pass the
+acknowledgements along. A game with a loop of its own sends `ReplicationClient.take_acks()` on
+`Channel.COMMANDS` once a frame, and gives what players send to `ReplicationHost.handle_message`.
+Without that everything still arrives, but all of it is in every snapshot.
+
 ```python
 schema = ReplicationSchema()   # the same on host and client, in the same order
 schema.register(Transform, position=QuantisedVector(step=0.25), rotation=Angle())
@@ -179,6 +185,8 @@ Things that will catch you out:
 - **Teleports.** A jump over `snap_distance`, 256 units by default, is drawn at once rather than
   as motion. Shorter ones slide.
 - **A component needs to exist on the client's entity**, from its spawner, or its state is ignored.
+- **Leave replicated fields alone on a client.** A value that does not change on the host is written
+  once, so what a client's own system puts there stays.
 - **Both sides must mean the same thing by a field.** The schema's fingerprint covers names,
   codecs, a quantised field's step and an enum's members in order. A client whose fingerprint
   differs applies nothing and says why in `ReplicationClient.failed`. A codec of your own whose
@@ -187,6 +195,26 @@ Things that will catch you out:
   on telling it about every spawn.
 - **Pass `digest_every=` while developing.** The host then sends a hash of the state, and
   `ReplicationClient.digests_mismatched` above 0 is a real desync.
+
+### A large world
+
+By default every player hears of everything. With an `Interest`, only of what is near:
+
+```python
+replication = ReplicationHost(
+    entity_manager, schema, session.send, interest=Interest(radius=1200.0)
+)
+boss.add_component(Replicated("boss", everywhere=True))   # heard of from any distance
+```
+
+Distance is from the character the player's slot controls, or from what `Interest.centre` returns
+for the slot. An entity that comes within `radius` is spawned on that client, and despawned once it
+is `margin` further than that, so one walking along the edge does not come and go. Choose a radius
+past the edge of the screen: things appear at it.
+
+- **A client's world is then only part of the game.** Count enemies on the host.
+- **An event naming an entity out of reach arrives with None for it.** Events themselves go to
+  everyone.
 
 ### Game events
 
@@ -299,18 +327,18 @@ A client draws from `projectile.payload`, a `NetShot` carrying the shot's kind.
 
 ### What it costs
 
-Measured with `tools/net_phase0.py`, on a horde of real components with three clients, per frame
-at 60 Hz with 20 Hz snapshots. The probe measured the Python implementation and stopped running
-when replication moved to Rust and physics to Rapier; it is in the tag `archive/pre-alpha-history`.
+Per frame at 60 Hz with 20 Hz snapshots, for three clients, each entity with a `Transform` and a
+`Health`. The bandwidth is of the messages, before the transport's own headers.
 
-| Entities | Host | Client | Per client, at 20 Hz |
-| ---: | ---: | ---: | ---: |
-| 200 | 0.22 ms | 0.82 ms | 0.35 Mbit/s |
-| 500 | 0.55 ms | 2.7 ms | 0.88 Mbit/s |
-| 1,000 | 1.13 ms | 6.0 ms | 1.77 Mbit/s |
+| Entities | Moving | Host | Client | Per client |
+| ---: | ---: | ---: | ---: | ---: |
+| 200 | all | 0.25 ms | 0.17 ms | 0.42 Mbit/s |
+| 1,000 | none | 0.95 ms | 0.04 ms | 0.001 Mbit/s |
+| 1,000 | a tenth | 1.0 ms | 0.13 ms | 0.21 Mbit/s |
+| 1,000 | all | 1.3 ms | 0.88 ms | 2.1 Mbit/s |
 
-A client spends more than the host because it decodes and interpolates, but it isn't running the
-simulation. **Python's garbage collector is the remaining hitch**: a full collection took up to 23
+The host reads every entity at each snapshot to find what changed, so its cost hardly falls when
+little does. **Python's garbage collector is the remaining hitch**: a full collection took up to 23
 ms, which makes the worst frame about 20 ms where it would otherwise be about 4. That run held four
 worlds in one process, so a real client should be smaller, but measure it in a real game.
 

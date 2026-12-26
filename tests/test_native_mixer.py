@@ -46,6 +46,11 @@ def _left(mixer: Any, frames: int) -> np.ndarray:
     return np.frombuffer(mixer.render(frames), dtype="<f4")[::2]
 
 
+def _play_music(mixer: Any, *data: bytes, **options: Any) -> None:
+    sources = [(f"{index}.wav", held) for index, held in enumerate(data)]
+    mixer.play_music(sources, [1.0] * len(data), **options)
+
+
 def _decoded(mixer: Any) -> None:
     deadline = time.perf_counter() + 5
     while mixer.music_decoding:
@@ -64,8 +69,8 @@ def test_a_gain_that_is_no_number_is_refused_and_the_mix_goes_on(
         lambda: mixer.play(clip, 1.0, bad),
         lambda: mixer.set_gains(voice, 1.0, bad),
         lambda: mixer.set_music_gain(bad),
-        lambda: mixer.play_music_bytes(_wav(64), "m.wav", gain=bad),
-        lambda: mixer.play_music_layers_bytes([_wav(64)], ["m.wav"], [bad]),
+        lambda: _play_music(mixer, _wav(64), gain=bad),
+        lambda: mixer.play_music([("m.wav", _wav(64))], [bad]),
     ):
         with pytest.raises(ValueError, match="finite"):
             refused()
@@ -73,7 +78,7 @@ def test_a_gain_that_is_no_number_is_refused_and_the_mix_goes_on(
 
 
 def test_a_duck_of_no_depth_leaves_the_music_free(mixer: Any) -> None:
-    mixer.play_music_bytes(_wav(RATE), "m.wav")
+    _play_music(mixer, _wav(RATE))
     _decoded(mixer)
     flat, deep = _clip(mixer, 100, 0), _clip(mixer, 100, 0)
     mixer.duck_music(mixer.play(deep, 1.0, 1.0), 0.9, 0, 1)
@@ -84,16 +89,16 @@ def test_a_duck_of_no_depth_leaves_the_music_free(mixer: Any) -> None:
 
 
 def test_music_starts_at_the_volume_set_while_it_decoded(mixer: Any) -> None:
-    mixer.play_music_bytes(_wav(RATE * 20), "m.wav", gain=1.0)
+    _play_music(mixer, _wav(RATE * 20), gain=1.0)
     mixer.set_music_gain(0.5)
     _decoded(mixer)
     assert _left(mixer, 64)[-1] == pytest.approx(0.125, abs=1e-4)
 
 
 def test_music_that_fails_to_decode_leaves_the_old_tracks_layers(mixer: Any) -> None:
-    mixer.play_music_layers_bytes([_wav(RATE)] * 2, ["a.wav", "b.wav"], [1.0, 1.0])
+    _play_music(mixer, *[_wav(RATE)] * 2)
     _decoded(mixer)
-    mixer.play_music_bytes(b"not audio", "c.wav", crossfade=True)
+    _play_music(mixer, b"not audio", crossfade=True)
     _decoded(mixer)
     assert mixer.music_layer_count == 2
     mixer.set_music_layer_level(1, 0.0)
@@ -102,7 +107,7 @@ def test_music_that_fails_to_decode_leaves_the_old_tracks_layers(mixer: Any) -> 
 
 def test_a_track_has_a_most_layers(mixer: Any) -> None:
     with pytest.raises(ValueError, match="at most 32 layers"):
-        mixer.play_music_layers_bytes([b""] * 33, ["x"] * 33, [1.0] * 33)
+        _play_music(mixer, *[b""] * 33)
 
 
 def test_a_high_pitch_stays_inside_a_short_loop(mixer: Any) -> None:
@@ -147,14 +152,14 @@ def test_a_closed_mixer_does_nothing(mixer: Any) -> None:
     assert mixer.output == "closed"
     assert mixer.play(clip, 1.0, 1.0) is None
     assert not mixer.is_playing(voice)
-    mixer.play_music_bytes(_wav(64), "m.wav")
+    _play_music(mixer, _wav(64))
     assert not mixer.music_playing
     with pytest.raises(RuntimeError, match="offline"):
         mixer.render(8)
 
 
 def test_closing_while_a_track_decodes_forgets_it(mixer: Any) -> None:
-    mixer.play_music_bytes(_wav(RATE * 20), "m.wav")
+    _play_music(mixer, _wav(RATE * 20))
     mixer.close()
     time.sleep(0.3)
     assert not mixer.music_playing
@@ -163,34 +168,36 @@ def test_closing_while_a_track_decodes_forgets_it(mixer: Any) -> None:
 def test_the_silent_clock_ends_with_its_mixer_closed_or_not() -> None:
     module = native.require_extension("the mixer tests")
 
-    def clocks() -> int:
+    def clocks() -> set[str]:
         if not sys.platform.startswith("linux"):
             pytest.skip("counts threads through /proc")
-        names = []
+        found = set()
         for task in os.listdir("/proc/self/task"):
             try:
                 with open(f"/proc/self/task/{task}/comm", encoding="utf-8") as comm:
-                    names.append(comm.read().strip())
+                    if comm.read().strip() == "pyguara-silent":
+                        found.add(task)
             except FileNotFoundError:  # it ended while we looked
                 continue
-        return names.count("pyguara-silent")
+        return found
 
     def settles_at(count: int) -> bool:
         # A thread names itself once it runs, and leaves the list once it is
         # gone: both a moment after the call that asked for it.
         deadline = time.perf_counter() + 5
-        while clocks() != count and time.perf_counter() < deadline:
+        while len(clocks() - before) != count and time.perf_counter() < deadline:
             time.sleep(0.001)
-        return clocks() == count
+        return len(clocks() - before) == count
 
+    # Another test's may still be there, and end at any time.
     before = clocks()
     closed = module.NativeMixer(RATE, "silent")
     dropped = module.NativeMixer(RATE, "silent")
-    assert settles_at(before + 2)
+    assert settles_at(2)
     closed.close()
     del dropped
     gc.collect()
-    assert settles_at(before)
+    assert settles_at(0)
 
 
 def test_the_silent_clock_keeps_time() -> None:
@@ -215,7 +222,7 @@ def test_a_game_that_hammers_a_playing_mixer_loses_nothing() -> None:
         for voice in held:
             mixer.set_gains(voice, turn / 200, 0.0)
         if turn % 20 == 0:
-            mixer.play_music_bytes(_wav(2000), "m.wav", crossfade=True, fade_ms=5)
+            _play_music(mixer, _wav(2000), crossfade=True, fade_ms=5)
         mixer.stop(mixer.play(clip, 0.0, 0.0))
     assert sorted(mixer.playing()) == sorted(held)
     mixer.stop_effects()

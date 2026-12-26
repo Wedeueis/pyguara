@@ -337,6 +337,9 @@ assets.mount_pack("Reclaimer.pak", root=game_dir)
   atlases, prefabs, sprite sheets, Tiled and LDtk maps, themes, music,
   locale files (`pyguara.i18n` and `pyguara i18n check`) and fallback fonts.
 
+`assets.region(path)` says where a file's bytes lie on disk, inside a pack or
+not, for something that streams a file rather than reads it.
+
 A loader of your own should read with `assets.read_bytes(path)`,
 `assets.read_text(path)` or `assets.open(path)`. One that calls `open()`
 itself still works for loose files, but not packed ones.

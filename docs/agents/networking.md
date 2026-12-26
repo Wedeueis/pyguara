@@ -44,6 +44,11 @@ draws the host and client side by side over a simulated bad network, with the st
 hash counts on screen. Its first capture found a desync that 121 passing tests had
 missed, because they all spawned entities after joining rather than before.
 
+**Test deltas with the acknowledgements lost, not only the snapshots.** The host sends a record until
+it hears back, so a test that always answers never sees one sent twice. And test what starts to move
+after a rest: a record says how long its entity had been still, and without that it jumps.
+`tests/test_net_deltas.py` has both.
+
 A simulated network proves the logic, the way `agent_view` proves the render path.
 It cannot show how a real connection behaves, or whether playing over one feels
 good. See `docs/guides/network-probe.md`.

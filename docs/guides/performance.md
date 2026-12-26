@@ -1066,11 +1066,9 @@ Measured with a `Transform` of a 16-bit `QuantisedVector` position and an
 | 200 | 0.144 | 0.531 | 0.675 | 0.115 | 0.148 | 0.263 | 2.6x |
 | 500 | 0.547 | 1.504 | 2.051 | 0.303 | 0.400 | 0.703 | 2.9x |
 
-**What moved.** A component whose every field interpolates is decoded,
+**What moved.** A component whose every field interpolates was decoded,
 kept and blended by `NativeInterpolator` (`rust/src/replica.rs`), which then
-calls one generated writer per component. Components with a discrete field
-stay on the Python path, and the two are held bit for bit equal by
-`tests/test_net_native_interpolation.py`.
+calls one generated writer per component. The rest followed: see below.
 
 **Why not more.** Writing 200 `Transform`s through their property setters
 costs 0.081 ms however the values were computed, and the snapshot loop that
@@ -1078,6 +1076,31 @@ keeps a Python record per entity, for digests and discrete fields, is most
 of the rest. A tighter Python path, tried first, bought 1.2x. The port
 misses ADR 0004's 5x bar; what would clear it is component data that does
 not have to be written back to Python at all, which is roadmap item 6g.
+
+### Snapshots of what changed, read natively
+
+2026-12-24. Milliseconds per 60 Hz frame, 20 snapshots a second, three clients,
+each entity with a `Transform` and a `Health` of two integers, on 12 cores. The
+bandwidth is of the messages to one client.
+
+| Entities | Moving | Host | Client: snapshots | Client: update | Mbit/s |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 200 | all | 0.23 -> 0.25 | 0.138 -> 0.016 | 0.440 -> 0.154 | 0.42 -> 0.42 |
+| 1,000 | none | 1.26 -> 0.95 | 0.804 -> 0.003 | 1.338 -> 0.039 | 2.09 -> 0.001 |
+| 1,000 | a tenth | 1.26 -> 1.01 | 0.820 -> 0.011 | 1.567 -> 0.120 | 2.09 -> 0.21 |
+| 1,000 | all | 1.19 -> 1.33 | 0.886 -> 0.085 | 2.774 -> 0.82 | 2.09 -> 2.10 |
+
+- **A host leaves out what a client has acknowledged.** It still reads every
+  entity to find what changed, which is nearly all it costs, and keeping track
+  for each client costs it about a tenth when everything moves.
+- **A client hands a message to `NativeInterpolator` whole,** which keeps each
+  record as its bytes and decodes what it is about to write. A field with a
+  codec of Python's is decoded once for each different value. What has not
+  changed is not written.
+- **The network thread sleeps until its next tick.** It woke every 2 ms to
+  look at the clock, which Linux made 8 ms on this machine; it now asks `poll`
+  for the time that is left, and ticks at 119 Hz where a socket timeout of the
+  same length gave 62.
 
 ## A horde, end to end
 
@@ -1998,6 +2021,22 @@ row's work each time.
 Updating 5,000 sparks went from 0.013 to 0.025 ms, and 5,000 particles from
 0.031 to 0.034: a step may be of any length now, and costs a little more.
 `Transform` takes 312 bytes instead of 336, and `Entity` 533 instead of 558.
+
+## Music, streamed
+
+Four stereo stems of four minutes at 48 kHz, 44 MB each as WAV and already in
+the file cache, started with `play_music_layers`. 2026-12-24.
+
+| | Before | After |
+| --- | ---: | ---: |
+| The call, on the frame | 1,593 ms | 0.2 ms |
+| Until it is heard | 2,010 ms | 2 ms |
+| Memory held while it plays | 353 MB | 3 MB |
+| CPU while it plays | 0.24% | 0.90% |
+
+Every stem was read on the frame and decoded whole into floats. Now a thread for
+the track opens the files itself and keeps a second of it in a ring. The CPU is
+what decoding costs, spread over the piece instead of paid before it.
 
 ## Smaller measurements
 

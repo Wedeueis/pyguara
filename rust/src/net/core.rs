@@ -42,7 +42,7 @@ use std::net::SocketAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
 
-use renet::{ChannelConfig, ConnectionConfig, RenetClient, RenetServer, SendType, ServerEvent};
+use renet::{Bytes, ChannelConfig, ConnectionConfig, RenetClient, RenetServer, SendType, ServerEvent};
 use renetcode::{
     ClientAuthentication, ConnectToken, NETCODE_KEY_BYTES, NETCODE_MAX_PACKET_BYTES,
     NETCODE_USER_DATA_BYTES, NetcodeClient, NetcodeServer, ServerAuthentication, ServerConfig,
@@ -51,7 +51,7 @@ use renetcode::{
 
 /// Bump on any wire change. Python compares it at session start, which is what
 /// turns a stale extension into an error naming `make native`.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// Fixed for good: a mismatch makes `renetcode` ignore a client in silence, so
 /// versions travel in the token's user data, where they can be refused aloud.
@@ -182,7 +182,7 @@ pub fn plausible(datagram: &[u8]) -> bool {
 pub enum Event {
     Connected { peer: u64, user_data: Vec<u8> },
     Disconnected { peer: u64, reason: String },
-    Message { peer: u64, channel: u8, data: Vec<u8> },
+    Message { peer: u64, channel: u8, data: Bytes },
     /// The core itself failed. It is inert from here, and says so rather than
     /// leaving Python to wonder why nothing arrives.
     Fatal { reason: String },
@@ -532,7 +532,7 @@ impl HostCore {
                 self.events.push_back(Event::Message {
                     peer,
                     channel: spec.id,
-                    data: message.to_vec(),
+                    data: message,
                 });
             }
         }
@@ -755,7 +755,7 @@ impl ClientCore {
                 self.events.push_back(Event::Message {
                     peer: 0,
                     channel: spec.id,
-                    data: message.to_vec(),
+                    data: message,
                 });
             }
         }

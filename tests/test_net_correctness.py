@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from pyguara.common.components import Transform
+from pyguara.common.types import Vector2
 from pyguara.ecs.manager import EntityManager
 from pyguara.net import (
     Channel,
@@ -382,13 +383,17 @@ def test_a_client_told_of_more_than_a_world_can_hold_stops(
 
 def test_a_record_over_the_whole_budget_does_not_hold_back_the_rest() -> None:
     wire = Wire(max_snapshot_bytes=1)
-    for _ in range(3):
-        wire.add()
-    for tick in range(1, 30):
+    entities = [wire.add() for _ in range(3)]
+    wire.host.step(1)
+    for entity in entities:
+        entity.get_component(Transform).position = Vector2(8, 8)
+    for tick in range(2, 30):
         wire.host.step(tick)
     wire.deliver()
 
-    assert all(len(r.history) > 1 for r in wire.client._remotes.values())
+    newest = wire.client.latest_records().values()
+    assert len(newest) == 3
+    assert len(set(newest)) == 1
 
 
 def test_a_component_taken_away_stays_as_it_was_until_the_sample_without_it() -> None:
@@ -427,13 +432,14 @@ def test_a_snapshot_with_one_bad_record_changes_nothing() -> None:
     wire.host.step(4)
     (message,) = [data for channel, data in wire.sent if channel == Channel.SNAPSHOT]
     newest = wire.client._newest_tick
-    (remote,) = wire.client._remotes.values()
-    samples = len(remote.history)
+    kept = wire.client.latest_records()
+    wire.client.take_acks()
 
     wire.client.handle_message(Channel.SNAPSHOT, message + b"\xff\xff")
 
     assert wire.client.malformed == 1
-    assert len(remote.history) == samples
+    assert wire.client.latest_records() == kept
+    assert wire.client.take_acks() is None
     assert wire.client._newest_tick == newest
 
 

@@ -18,7 +18,12 @@ from pyguara.net.prediction import (
     PredictionClient,
     PredictionHost,
 )
-from pyguara.net.replication import Replicated, ReplicationClient, ReplicationHost
+from pyguara.net.replication import (
+    Interest,
+    Replicated,
+    ReplicationClient,
+    ReplicationHost,
+)
 from pyguara.net.schema import (
     Angle,
     Choice,
@@ -68,6 +73,7 @@ __all__ = [
     "HostDriver",
     "HostSession",
     "Int32",
+    "Interest",
     "Invite",
     "Joined",
     "Left",

@@ -427,21 +427,14 @@ class NativeAudioSystem:
     def play_music(
         self, path: str, loop: bool = True, fade_ms: int = 1000, crossfade: bool = False
     ) -> None:
-        """Decode a track off the frame, then play it, fading in.
+        """Play a track, decoding it as it is heard, and fading it in.
 
         A file that cannot be decoded plays nothing and is reported; the
         game carries on, as it did when `pygame.mixer.music` failed. With
-        `crossfade`, the current track plays on until the new one has
-        decoded, and carries on if it fails to.
+        `crossfade`, the current track plays on until the new one can
+        start, and carries on if it never can.
         """
-        try:
-            data = assets.read_bytes(path)
-        except OSError as error:
-            logger.error("Failed to play music '%s': %s", path, error)
-            return
-        self.mixer.play_music_bytes(
-            data, path, loop, max(0, fade_ms), self._music_gain(), crossfade
-        )
+        self.play_music_layers([path], [1.0], loop, fade_ms, crossfade)
 
     def play_music_layers(
         self,
@@ -451,22 +444,25 @@ class NativeAudioSystem:
         fade_ms: int = 1000,
         crossfade: bool = False,
     ) -> None:
-        """Decode every layer off the frame, then start them on one sample.
+        """Play tracks as layers of one piece, in step, decoded as they are heard.
 
-        A shorter layer is padded with silence to the longest, so looping
-        layers stay in step. A layer that cannot be read or decoded plays
-        nothing of the piece, and is reported.
+        A shorter layer is silent until the longest has ended, so looping
+        layers stay in step. If a layer cannot be read or decoded, the piece
+        plays nothing, and that is reported.
         """
-        data = []
+        sources: list[tuple[str, str, int, int] | tuple[str, bytes]] = []
         for path in paths:
             try:
-                data.append(assets.read_bytes(path))
+                region = assets.region(path)
+                if region is None:
+                    sources.append((path, assets.read_bytes(path)))
+                else:
+                    sources.append((path, *region))
             except OSError as error:
                 logger.error("Failed to play music '%s': %s", path, error)
                 return
-        self.mixer.play_music_layers_bytes(
-            data,
-            list(paths),
+        self.mixer.play_music(
+            sources,
             [float(level) for level in levels],
             loop,
             max(0, fade_ms),
