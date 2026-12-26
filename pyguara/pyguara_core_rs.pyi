@@ -26,7 +26,15 @@ def steam_library_name() -> str: ...
 def place_table_rows(
     rows: int,
     frames: Sequence[
-        tuple[int, tuple[float, float, float, float] | None, float, float, float, float]
+        tuple[
+            int,
+            tuple[float, float, float, float] | None,
+            float,
+            float,
+            float,
+            float,
+            bool,
+        ]
     ],
     position: Any,
     previous: Any | None,

@@ -61,12 +61,12 @@ def _source() -> pygame.Surface:
 
 @pytest.fixture(scope="module")
 def images() -> dict[str, Any]:
-    """The source image alone, and on a page, whole and trimmed."""
+    """The source image alone, and on a page: whole, trimmed, and both on their side."""
     pygame.init()
     if pygame.display.get_surface() is None:
         pygame.display.set_mode((64, 64))
     source = _source()
-    page = pygame.Surface((64, 64), pygame.SRCALPHA)
+    page = pygame.Surface((64, 96), pygame.SRCALPHA)
     page.fill((255, 0, 255, 255))
     left, top, right, bottom = KEPT
     kept = (right - left, bottom - top)
@@ -76,13 +76,31 @@ def images() -> dict[str, Any]:
     page.blit(source, (40, 30), (left, top, *kept))
     whole = AtlasRegion("whole", Rect(5, 7, *IMAGE), IMAGE)
     trimmed = AtlasRegion("trimmed", Rect(40, 30, *kept), IMAGE, (left, top))
-    atlas = Atlas(
-        PygameTexture("page", page), {"whole": whole, "trimmed": trimmed}, path="a.json"
-    )
+    # A quarter clockwise, which pygame counts as negative.
+    side = pygame.transform.rotate(source, -90)
+    page.fill((0, 0, 0, 0), (5, 66, *side.get_size()))
+    page.blit(side, (5, 66))
+    kept_side = pygame.transform.rotate(source.subsurface((left, top, *kept)), -90)
+    page.fill((0, 0, 0, 0), (40, 70, *kept_side.get_size()))
+    page.blit(kept_side, (40, 70))
+    regions = {
+        "whole": whole,
+        "trimmed": trimmed,
+        "turned": AtlasRegion(
+            "turned", Rect(5, 66, IMAGE[1], IMAGE[0]), IMAGE, rotated=True
+        ),
+        "trimmed, turned": AtlasRegion(
+            "trimmed, turned",
+            Rect(40, 70, kept[1], kept[0]),
+            IMAGE,
+            (left, top),
+            rotated=True,
+        ),
+    }
+    atlas = Atlas(PygameTexture("page", page), regions, path="a.json")
     return {
         "alone": PygameTexture("alone", source),
-        "whole": atlas.image("whole"),
-        "trimmed": atlas.image("trimmed"),
+        **{name: atlas.image(name) for name in regions},
     }
 
 
@@ -137,6 +155,8 @@ def _off(one: bytes, other: bytes) -> int:
     return int((np.abs(a - b).max(axis=1) > 2).sum())
 
 
+PACKED = ("whole", "trimmed", "turned", "trimmed, turned")
+
 LOOKS: dict[str, dict[str, Any]] = {
     "plain": {},
     "flipped": {"flip_x": True},
@@ -154,7 +174,7 @@ LOOKS: dict[str, dict[str, Any]] = {
 }
 
 
-@pytest.mark.parametrize("image", ["whole", "trimmed"])
+@pytest.mark.parametrize("image", PACKED)
 @pytest.mark.parametrize("draw", [_pygame_frame, _wgpu_frame])
 @pytest.mark.parametrize("look", LOOKS)
 def test_it_is_drawn_as_the_unpacked_image(
@@ -167,7 +187,7 @@ def test_it_is_drawn_as_the_unpacked_image(
     assert _off(alone, packed) == 0
 
 
-@pytest.mark.parametrize("image", ["whole", "trimmed"])
+@pytest.mark.parametrize("image", PACKED)
 def test_any_turn_and_zoom_agree_on_the_gpu(images: dict[str, Any], image: str) -> None:
     for turn in (17.0, 133.0, 301.0):
         fields = {
@@ -180,6 +200,15 @@ def test_any_turn_and_zoom_agree_on_the_gpu(images: dict[str, Any], image: str) 
         packed = _wgpu_frame([Sprite(texture=images[image], **fields)], _camera(1.7))
         # A texel whose edge runs through a pixel's centre may round either way.
         assert _off(alone, packed) <= 4
+
+
+def test_one_on_its_side_turns_with_the_camera(images: dict[str, Any]) -> None:
+    camera = _camera(1.5)
+    camera.rotation = 0.6
+    fields = {"position": Vector2(50, 40), "scale": Vector2(2, 1), "flip_x": True}
+    alone = _wgpu_frame([Sprite(texture=images["alone"], **fields)], camera)
+    packed = _wgpu_frame([Sprite(texture=images["trimmed, turned"], **fields)], camera)
+    assert _off(alone, packed) <= 4
 
 
 def test_images_of_one_page_are_one_batch(images: dict[str, Any]) -> None:

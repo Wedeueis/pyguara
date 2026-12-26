@@ -180,6 +180,27 @@ def test_a_trimmed_region_is_where_the_whole_image_had_it(world: _World) -> None
     assert ys[ys > 60].min() == 75 and ys[ys > 60].max() == 84
 
 
+@pytest.mark.parametrize("turn", [0.0, 0.5])
+def test_a_region_on_its_side_is_drawn_as_a_sprite_draws_it(
+    world: _World, turn: float
+) -> None:
+    page = world.sprite(20, 14, half=True)
+    regions = {
+        "side": AtlasRegion("side", Rect(4, 1, 13, 9), (16, 20), (3, 5), rotated=True),
+        "up": AtlasRegion("up", Rect(2, 0, 17, 9), (17, 9)),
+    }
+    atlas = Atlas(page, regions)
+    scene, table = world.scene, _scatter()
+    scene.camera.rotation = turn
+    scene.render_alpha = 1.0
+    # In the table's order: all its rows are on one page.
+    _as_sprites(scene, table, [atlas.image("side"), atlas.image("up")], y_sort=True)
+    expected = world.shoot()
+    scene.entity_manager.clear()
+    _show(scene, table, *atlas_frames(atlas, "side", "up"), y_sort=True)
+    assert np.array_equal(world.shoot(), expected)
+
+
 def test_atlas_frames_lists_a_spritesheet_in_order(world: _World) -> None:
     page = world.sprite(20, 10)
     regions = {n: AtlasRegion(n, Rect(0, 0, 5, 5), (5, 5)) for n in ("b", "a", "one")}

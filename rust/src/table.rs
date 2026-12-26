@@ -82,10 +82,14 @@ struct Frame {
     height: f64,
     /// From the row's position to the image's centre, before scale and turn.
     offset: (f64, f64),
+    /// Whether the region holds the image turned a quarter clockwise.
+    /// `width` and `height` are the image's all the same.
+    rotated: bool,
 }
 
-/// `(texture, region, width, height, offset x, offset y)`, as Python gives it.
-type FrameArguments = (u32, Option<(f64, f64, f64, f64)>, f64, f64, f64, f64);
+/// `(texture, region, width, height, offset x, offset y, rotated)`, as Python
+/// gives it.
+type FrameArguments = (u32, Option<(f64, f64, f64, f64)>, f64, f64, f64, f64, bool);
 
 /// A row placed on the screen.
 #[derive(Clone, Copy)]
@@ -190,6 +194,7 @@ impl NativeTableRows {
                 width: 0.0,
                 height: 0.0,
                 offset: (0.0, 0.0),
+                rotated: false,
             }));
             placed.iter_mut().for_each(|row| row.frame += first);
             rows.placed.append(&mut placed);
@@ -284,12 +289,13 @@ pub fn place_table_rows(
 ) -> PyResult<NativeTableRows> {
     let frames: Vec<Frame> = frames
         .into_iter()
-        .map(|(texture, region, width, height, x, y)| Frame {
+        .map(|(texture, region, width, height, x, y, rotated)| Frame {
             texture,
             region,
             width,
             height,
             offset: (x, y),
+            rotated,
         })
         .collect();
     let position = Column::<f64>::of(position, rows, 2, "position")?;
@@ -372,10 +378,16 @@ pub fn place_table_rows(
         let color = color.as_ref().map_or((255, 255, 255, 255), |values| {
             (values.at(row, 0), values.at(row, 1), values.at(row, 2), values.at(row, 3))
         });
+        let mut degrees = turn.to_degrees();
+        if image.rotated {
+            // Turned back, which swaps the way each scale and flip applies.
+            degrees -= 90.0;
+            (scale_x, scale_y) = (scale_y, scale_x);
+        }
         placed.push(Placed {
             frame: index as u32,
             depth,
-            ..screen.place((x, y), turn.to_degrees(), (scale_x, scale_y), color)
+            ..screen.place((x, y), degrees, (scale_x, scale_y), color)
         });
     }
 

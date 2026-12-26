@@ -25,9 +25,12 @@ class AtlasRegion:
     the source, so drawing at `offset` inside an `original_size` box puts
     every pixel where the untrimmed image had it.
 
+    A `rotated` region lies on its page turned a quarter clockwise.
+
     Attributes:
         name (str): Unique identifier for this region (typically filename without extension).
-        rect (Rect): Position and size within its page's texture.
+        rect (Rect): Position and size within its page's texture, as it lies
+            there; `size` is the image's.
         original_size (tuple[int, int]): The source image's size before trimming.
         offset (tuple[int, int]): Where `rect`'s top-left sat in the source image.
         page (int): Which of the atlas's textures holds the region.
@@ -35,6 +38,7 @@ class AtlasRegion:
             the source image's top-left, or None for its centre.
         nine_slice: The `(left, top, right, bottom)` insets kept unstretched
             when drawn as a nine-patch, or None.
+        rotated: Whether the image is turned a quarter clockwise on its page.
     """
 
     name: str
@@ -44,6 +48,23 @@ class AtlasRegion:
     page: int = 0
     pivot: tuple[float, float] | None = None
     nine_slice: tuple[int, int, int, int] | None = None
+    rotated: bool = False
+
+    def __post_init__(self) -> None:
+        """Refuse a nine-slice on its side.
+
+        Raises:
+            ValueError: If the region is rotated and has nine-slice insets.
+        """
+        if self.rotated and self.nine_slice is not None:
+            raise ValueError(f"nine-slice region {self.name!r} cannot be rotated")
+
+    @property
+    def size(self) -> tuple[float, float]:
+        """The kept part's width and height, the right way up."""
+        if self.rotated:
+            return (self.rect.height, self.rect.width)
+        return (self.rect.width, self.rect.height)
 
     @property
     def nine_patch(self) -> NinePatchMetrics | None:
@@ -56,7 +77,7 @@ class AtlasRegion:
     @property
     def trimmed(self) -> bool:
         """Whether packing cut a transparent border off the source image."""
-        return (self.rect.width, self.rect.height) != tuple(self.original_size)
+        return self.size != tuple(self.original_size)
 
     @property
     def center_offset(self) -> Vector2:
@@ -66,9 +87,10 @@ class AtlasRegion:
         position to draw a trimmed region exactly where the whole image was.
         """
         width, height = self.original_size
+        kept_width, kept_height = self.size
         return Vector2(
-            self.offset[0] + self.rect.width / 2 - width / 2,
-            self.offset[1] + self.rect.height / 2 - height / 2,
+            self.offset[0] + kept_width / 2 - width / 2,
+            self.offset[1] + kept_height / 2 - height / 2,
         )
 
 
@@ -82,7 +104,8 @@ class AtlasTexture(Texture):
     batch.
 
     Only the render system draws it. For anything else that draws a texture,
-    a widget or a `RenderBatch`, use `sheet` with the region's `rect`.
+    a widget or a `RenderBatch`, use `sheet` with the `rect` of a region that
+    is not `rotated`.
 
     Attributes:
         sheet: The page's texture.

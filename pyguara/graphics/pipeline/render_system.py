@@ -106,6 +106,11 @@ class RenderSystem:
                     shift = shift.rotated(math.radians(turn))
                 world_position = world_position + shift
             source_rect = texture.region.rect
+            if texture.region.rotated:
+                # On its side on the page, so turned back. The turn swaps
+                # which way each scale, and each flip in it, applies.
+                turn -= 90.0
+                size = Vector2(size.y, size.x)
             texture = texture.sheet
 
         self._queue.push(
