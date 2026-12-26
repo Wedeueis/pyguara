@@ -1547,3 +1547,511 @@ edit this file; see `docs/agents/branching.md`.
 - **Alternatives:** columns inside `EntityManager` (rejected in ADR 0013); the spike's sparse set per component, with Rust owning the columns; one aligned table per kind of thing.
 - **Chose:** one aligned table per kind, drawn through a `TableView`, so a rule is one array expression with no join and `ecs/` is untouched. NumPy owns the columns: Rust only draws and finds neighbours, and an array from before a resize turns read-only instead of blocking it. Ids only rise, so a sorted id column finds a row by binary search with nothing to keep in step. The view reads fields with fixed names, type-checked when made. The wgpu renderer takes a native `RowBatch` (0.5 ms for 10,000, against 5.3 ms as a `RenderBatch`). A scene file leaves a table's rows out with a warning: rows are state of play, saved by the game through `to_dict()` and `restore()`.
 - **Tags:** columnar, architecture, native
+
+## Too large is its own status, not corruption (#611)
+- **Context:** a save over the limit is refused; what becomes of the file?
+- **Alternatives:** treat it as corrupt, which quarantines it and promotes the backup.
+- **Chose:** `TOO_LARGE`, untouched. The file may be a good save read by a build with a lower limit.
+- **Tags:** persistence
+
+## Tuples are saved as lists, sets as tagged sets (#611)
+- **Alternatives:** tag tuples too, so they come back as tuples.
+- **Chose:** lists. That is what a tuple has always been read back as, and tagging would change it for existing saves. Sets could not be saved at all, so a tag breaks nothing.
+- **Tags:** persistence, api
+
+## A flush is a round number, not a flag (#611)
+- **Alternatives:** a counter of active flushes.
+- **Chose:** each flush starts a round and each value remembers the last round it was attempted in. That also says when a flush that failed is over, which a counter does not.
+- **Tags:** persistence, concurrency
+
+## Steam's library is never unloaded (#612)
+- **Context:** shutting down closed the library, and opening Steam again could crash.
+- **Alternatives:** keep unloading it; refuse to open Steam twice in a process.
+- **Chose:** leave it loaded. Its threads outlive `SteamAPI_Shutdown`, and the memory goes with the process.
+- **Tags:** native, steam
+
+## An infinite weight is a wall, a NaN or a negative one is an error (#612)
+- **Alternatives:** require every weight to be finite.
+- **Chose:** allow infinity. The sweep ends on it and it has one clear meaning; the other two have none.
+- **Tags:** native, ai
+
+## A version mismatch is reported, not refused (#612)
+- **Context:** an extension built before a pull still loads.
+- **Alternatives:** stop at startup.
+- **Chose:** say so in `describe()`. Most version bumps change nothing in the extension, and stopping would break every checkout on each bump.
+- **Tags:** native
+
+## `GraphicsDevice.run()` replaces by default (#613)
+- **Context:** every fullscreen pass in the engine and the demos writes the whole picture, and all but one relied on the blending default.
+- **Alternatives:** pass `blend="replace"` in each and leave the default.
+- **Chose:** the default. Forgetting it then costs nothing, where forgetting `replace` smears frames and only shows with translucent pixels.
+- **Tags:** rendering, api
+
+## Bloom's knee starts at the threshold (#613)
+- **Alternatives:** a knee centred on it, as the old code meant to have.
+- **Chose:** at it, so that `threshold` still means that nothing below glows.
+- **Tags:** rendering, vfx
+
+## Without an `AmbientLight` the light is the component's default (#613)
+- **Alternatives:** keep the last one; full brightness.
+- **Chose:** the default, which is what a scene that never had one gets.
+- **Tags:** rendering, lighting
+
+## A failing exit is logged, not raised (#614)
+- **Context:** `on_exit()` raising left subscriptions, coroutines and the DI scope alive.
+- **Alternatives:** run everything and raise at the end.
+- **Chose:** log, as `on_teardown` callbacks already are. The scene is over either way, and raising would stop the next one from starting.
+- **Tags:** scene, error-handling
+
+## A malformed scene file leaves the world; an unbuildable component is skipped (#614)
+- **Alternatives:** refuse the whole file for one component.
+- **Chose:** skip it with a warning that names it, so an older save still opens.
+- **Tags:** scene, serialization
+
+## Shared handlers instead of a parent logger (#614)
+- **Context:** the issue proposes a parent logger.
+- **Alternatives:** a `pyguara` parent that owns the handlers.
+- **Chose:** one set of handlers that take a record once. Engine loggers named `Application` or `Bootstrap`, and those of a game, have no common parent short of the root logger, which belongs to the program.
+- **Tags:** logging
+
+## Copy an index only when it changes under a reader (#614)
+- **Alternatives:** copy the ids for every query; keep a query's changes until it ends.
+- **Chose:** counting readers. A query that changes nothing copies nothing, and a change is visible at once everywhere else.
+- **Tags:** ecs, performance
+
+## A skipped entity rather than a stale one (#614)
+- **Context:** an entity may lose the component between the start of a query and its turn.
+- **Alternatives:** return it, as before; `get_components()` raised `KeyError`.
+- **Chose:** skip it. Who asks for a type can rely on it.
+- **Tags:** ecs
+
+## Axes are a binding device of their own (#615)
+- **Context:** `GamepadButton.A` and `GamepadAxis.LEFT_STICK_X` are both 0, and bindings are keyed by device and number.
+- **Alternatives:** offset axis codes; keep enum members as keys, which changes every export.
+- **Chose:** `InputDevice.GAMEPAD_AXIS`, filled in from the enum. A bare number for an analog action raises instead of guessing.
+- **Tags:** input, api
+
+## No time budget for queued events while recording or replaying (#615)
+- **Alternatives:** record how many events each frame handled.
+- **Chose:** drain the queue. The count would have to be enforced against a queue that differs, and a long frame while recording is harmless.
+- **Tags:** replay, determinism
+
+## The checksum is the game's (#615)
+- **Alternatives:** sum up every component automatically.
+- **Chose:** a callable, with `world_checksum` for transforms. Components hold native handles and caches that differ between equal worlds.
+- **Tags:** replay
+
+## A release goes to the context of its press (#615)
+- **Alternatives:** release everything on a context change, which would end a held run for each time a menu flickers open.
+- **Chose:** remember what each input drives until it comes up.
+- **Tags:** input
+
+## `Phase` moves to where scenes run things (#616)
+- **Context:** physics ran at 900 and `Phase.PHYSICS` said 500, which is where every guide tells a game to register its systems.
+- **Alternatives:** move physics to 500. Every game registered at 500 or above would then run after it.
+- **Chose:** new values for `Phase`, and the scene's constants derived from them.
+- **Tags:** scene, physics
+
+## `Color` is frozen (#616)
+- **Alternatives:** copy on write in the tweener only, which leaves `Color.WHITE.a = 0` possible anywhere else.
+- **Chose:** a frozen dataclass like `Vector2`. Building one is no slower.
+- **Tags:** common, animation
+
+## One-way and layers are asked of `overlap_box` (#616)
+- **Alternatives:** a query of its own for movers; filtering in Python from `overlap_box_all`.
+- **Chose:** two optional keywords. Without them the query answers as before, and the native sweep and the Python loop ask the same question.
+- **Tags:** physics
+
+## A character's box never turns (#616)
+- **Context:** `collider_bounds()` ignored rotation for everyone.
+- **Chose:** two functions. A solid is as wide as it is turned; a character that leans still fits its door.
+- **Tags:** physics
+
+## A gear is the engine's own constraint (#616)
+- **Context:** Rapier has no gear joint.
+- **Alternatives:** refuse `GEAR`, or go on locking the rotation.
+- **Chose:** an impulse on both spins before each substep, with the angle still off taken out over the next ones.
+- **Tags:** physics
+
+## Joints and triggers have the physics system bring bodies up to date (#616)
+- **Alternatives:** run them after physics, which leaves the first step unconstrained; create bodies one at a time.
+- **Chose:** they call `sync_kinematic_transforms()`, and only in a tick that needs it.
+- **Tags:** physics, scene
+
+## Where a GPU error is raised (#617)
+- **Context:** wgpu reports most errors to a callback, not to the call that caused them.
+- **Alternatives:** log them and draw on; an error scope around every call; note them and raise at the next check.
+- **Chose:** note and raise, checked at each call that creates something and at the end of the frame. Logging would hide a broken frame, and a scope per call costs on the hot path.
+- **Tags:** graphics, native, errors
+
+## A viewport past the target's edge (#617)
+- **Context:** the issue asks for `set_viewport` to be clamped.
+- **Alternatives:** clamp the viewport's size; clamp only the scissor.
+- **Chose:** only the scissor. The GPU accepts a viewport that hangs over the edge, and shrinking it would squash the picture instead of cutting it. One larger than the GPU takes is a `ValueError`.
+- **Tags:** graphics, native
+
+## Caches keyed by the object, not by a strong reference (#617)
+- **Context:** effects and materials held their shader forever; images used a weak reference with a race.
+- **Alternatives:** an LRU for each; one weakly keyed cache for all three.
+- **Chose:** one `OwnedCache`. A size limit would recompile shaders still in use; the owner's lifetime is the right limit.
+- **Tags:** graphics, memory
+
+## A window that cannot be drawn to (#617)
+- **Context:** the log promised a slow copy that does not exist.
+- **Alternatives:** implement the copy; refuse to start; say what happens.
+- **Chose:** say it, as an error. The offscreen frame is still useful to captures and tests, and `gpu.has_surface` tells a game.
+- **Tags:** graphics, window
+
+## The command layout is announced, not put in the handshake (#618)
+- **Context:** `CommandSchema` had no fingerprint, and a mismatch reads as nonsense commands.
+- **Alternatives:** add it to `Versions`, which every game builds by hand; prefix every command message, 60 a second.
+- **Chose:** one reliable message from the host when a player is added, sent again until it is accepted.
+- **Tags:** net, prediction
+
+## Ticks stay 32 bits on the wire (#618)
+- **Alternatives:** 64 bits, four more bytes on every message; raise at the end.
+- **Chose:** send the lower 32 bits and take the tick nearest to the newest one known.
+- **Tags:** net
+
+## Name lookup is a transport that is not connected yet (#618)
+- **Alternatives:** make every caller wait on a future; keep the lookup on the caller's thread and document it.
+- **Chose:** a small `Transport` that opens the real one when the name is known, so sessions need no new state.
+- **Tags:** net, api
+
+## The inbox is shared evenly (#618)
+- **Alternatives:** a fixed amount per peer, which has no total; one total with eviction, which loses reliable messages.
+- **Chose:** the same 32 MiB, divided by how many may connect. A peer at its share waits in its own connection.
+- **Tags:** net, security
+
+## An approval mode binds agents, through the risk of the verb (#619)
+- **Context:** `ask` and `plan` queued or described edits, but an agent could still save, run, rewind and approve its own queue.
+- **Alternatives:** a rule in each handler; queueing every call; refusing by operation rather than by verb.
+- **Chose:** one check in `OperationRegistry.invoke`, by the declared risk of the verb. Running and writing have no diff to queue, so they are refused.
+- **Tags:** studio, security
+
+## Only a person approves, and anyone may reject (#619)
+- **Context:** the `approvals` operation is on the same wire as the edits it guards.
+- **Alternatives:** remove it from the agent's surface; a second credential.
+- **Chose:** refuse `approve` to every actor but a person, in every mode. Rejecting is how an agent withdraws.
+- **Tags:** studio, security
+
+## Panels are given the session to use, not a session (#619)
+- **Context:** panels built on the first scene kept editing it after a switch.
+- **Alternatives:** rebuild the panels on every switch, losing their state; notify each one.
+- **Chose:** a provider called when it is needed, as the hierarchy and viewport already had.
+- **Tags:** studio, architecture
+
+## A save is not written over a file that could not be read whole (#619)
+- **Context:** opening a scene with an unregistered component dropped it, and saving then deleted it.
+- **Alternatives:** carry the unknown data through; warn only.
+- **Chose:** refuse under that name and allow another. Carrying it needs the save format to hold unknown data, which is a larger change.
+- **Tags:** studio, persistence
+
+## The servers fall back to no graphics, and say so (#619)
+- **Context:** the engine stops with no GPU rather than changing renderer. A server on a build machine draws nothing until asked for a capture.
+- **Alternatives:** fail to start; the pygame renderer.
+- **Chose:** the headless container, a line on stderr, and an error from `capture_frame`.
+- **Tags:** studio, cli
+
+## Steam's scripts refuse a quote instead of escaping it (#619)
+- **Context:** the VDF read by `steamcmd` has no agreed escape. Valve's examples end a path with a bare backslash before the closing quote.
+- **Alternatives:** C-style escapes, which double every Windows path's backslashes.
+- **Chose:** refuse a quote or a line break, and write backslashes as they are.
+- **Tags:** cli, dist
+
+## Extrusion is on, at one pixel (#619)
+- **Context:** a scaled or turned sprite showed seams from the transparent padding.
+- **Alternatives:** off by default; as wide as the padding.
+- **Chose:** one pixel, which is what bilinear filtering reads, bounded by the padding. Existing atlases rebuild once.
+- **Tags:** cli, graphics
+
+## Two halves and two queues, not a shorter lock (#620)
+- **Context:** the callback took the lock the game and the decoders held while growing buffers of several megabytes.
+- **Alternatives:** `try_lock` with a silent block on failure; a double buffer of the whole state.
+- **Chose:** the callback owns the voices. Requests go through one ring, retired buffers through another, both from the `rtrb` crate.
+- **Tags:** audio, rust, real-time
+
+## The game's half bounds the engine's (#620)
+- **Context:** a fixed voice list and a full ring both need an answer for when they run out.
+- **Alternatives:** drop requests; grow on the audio thread; wait.
+- **Chose:** a voice counts until its buffer comes back, so neither the list nor the return ring can overflow. A request the ring has no room for waits on the game's side, where only the last position of each sound is kept.
+- **Tags:** audio, rust
+
+## The defaults of `AudioConfig` stay (#620)
+- **Context:** the volumes were never read. Applying them makes every game that relied on that quieter.
+- **Alternatives:** change the defaults to 1.0.
+- **Chose:** apply what the file, the documentation and Studio have always shown.
+- **Tags:** audio, config
+
+## Pausing goes by bus (#620)
+- **Context:** effects and dialogue shared one group, so pausing effects silenced speech, and separating them left no way to hold both.
+- **Alternatives:** a `pause_voice` beside the others.
+- **Chose:** `pause_bus`, with the hierarchy volumes already have. The four existing calls are shorthands.
+- **Tags:** audio, api
+
+## A culled loop is retried and a culled one-shot is not (#620)
+- **Context:** a source that could not start was tried every frame, so a gunshot could be heard seconds late.
+- **Alternatives:** drop both; keep both as silent voices.
+- **Chose:** a loop is a place and should be heard on the way in. A one-shot is a moment, and it has passed.
+- **Tags:** audio, ecs
+
+## `extension-module` is a default feature of the crate (#620)
+- **Context:** `cargo test` has to link a Python, and that feature prevents it.
+- **Alternatives:** move the mixer's engine to a crate of its own; test it only from Python.
+- **Chose:** a feature that `make test-rust` turns off. A bare `cargo build` still makes a loadable library.
+- **Tags:** rust, build
+
+## A shared file name names neither file (#621)
+- **Context:** two folders holding `hero.png` left `load("hero.png")` with whichever was indexed last.
+- **Alternatives:** keep the last, or the first, with a warning.
+- **Chose:** refuse the name and list the files, as was already done for bare stems.
+- **Tags:** resources
+
+## Relative keys use forward slashes on Windows too (#621)
+- **Context:** a cache key is what a saved scene names its textures by.
+- **Alternatives:** the platform's separators; absolute keys.
+- **Chose:** forward slashes, so a scene saved on one system loads on another. Absolute paths keep the platform's form, since they do not travel.
+- **Tags:** resources, persistence
+
+## Cached prefab data is read-only (#621)
+- **Context:** `PrefabCache` handed out one mutable object, and keeping what `extends` comes to needs data that cannot change under it.
+- **Alternatives:** a copy per load, which would also have to be flattened again at every spawn; a revision counter on every resolver.
+- **Chose:** dictionaries and lists that refuse changes and deep-copy to plain ones. Data a game builds in memory stays mutable, and is worked out each time.
+- **Tags:** prefabs, performance
+
+## The registry copies what a component keeps (#621)
+- **Context:** the factory deep-copied all the data at every level of inheritance so that no two entities shared a list.
+- **Alternatives:** one deep copy per spawn.
+- **Chose:** `ComponentRegistry.create` never lets a component hold its input. That also covers callers other than the factory.
+- **Tags:** prefabs, performance
+
+## A modal is an overlay with something to focus (#622)
+- **Context:** the pointer and the keyboard needed one meaning of "a modal is open", and a saved-game notice may sit on the same layer.
+- **Alternatives:** an explicit `modal` flag; anything visible on the layer.
+- **Chose:** the rule the Tab ring already used, so the keyboard and the pointer cannot disagree and no game has to set a flag.
+- **Tags:** ui, input
+
+## A container ignores its children's anchor (#622)
+- **Context:** constraints on a box's child were skipped, or applied twice when it had children of its own.
+- **Alternatives:** let `anchor` choose the side across the stack.
+- **Chose:** ignore it. The default anchor cannot be told from one that was set, so every centred child with a `min_size` would have jumped to the left.
+- **Tags:** ui, layout
+
+## The keyboard reaches a focused HUD field (#622)
+- **Context:** the arrows skip the HUD, since they belong to the game.
+- **Alternatives:** gate typing on the Tab ring as well.
+- **Chose:** gate it on modals only, or a chat line on the HUD could be clicked and not typed into.
+- **Tags:** ui, input
+
+## A cooldown outlasts `reset()` (#623)
+- **Context:** the tree resets its root after every finished run, and a cooldown exists to span runs.
+- **Alternatives:** stop resetting on completion (breaks `WaitNode` and memory composites); key cooldowns by time (needs a clock the context does not have).
+- **Chose:** `reset()` leaves it, and the explicit `BehaviorTree.reset()` clears it by walking the tree.
+- **Tags:** ai
+
+## Scale the heuristics to 1.414 rather than the step to √2 (#623)
+- **Context:** heuristic and step cost disagreed in the fourth digit.
+- **Alternatives:** make the step √2, which changes every recorded flow-field cost and the Rust sweep.
+- **Chose:** one constant, `DIAGONAL_COST`, that both use.
+- **Tags:** ai, pathfinding
+
+## Equal routes in a flow field are decided by the steepest step (#623)
+- **Context:** counting the step makes many routes tie, and float order would decide.
+- **Alternatives:** first neighbour wins, which turns open-ground diagonals into straight runs and changed every scenario.
+- **Chose:** ties within 1e-9 go to the cheapest neighbour, so only cells that were wrong changed.
+- **Tags:** ai, native
+
+## Wander state lives on `SteeringAgent` (#623)
+- **Context:** the system kept it by entity id and leaked it.
+- **Alternatives:** prune the dictionary every tick.
+- **Chose:** a component field, which goes with the entity and is saved with the scene.
+- **Tags:** ai, ecs
+
+## `Tilemap.collision_rects` stays in cell coordinates (#623)
+- **Context:** the body now includes a layer's offset.
+- **Alternatives:** add it there too; the rectangles are whole pixels and an offset need not be.
+- **Chose:** documented the difference, and only `tile_colliders` adds it.
+- **Tags:** tilemap, physics
+
+## Environment overrides are remembered, not re-derived (#624)
+- **Context:** `save()` must not write what an environment variable set.
+- **Alternatives:** Keep a second, clean copy of the configuration; or refuse to save while an override is active.
+- **Chose:** Remember the value underneath each override and write that, until `update_setting()` sets the same field. An options menu keeps working and the file only ever holds what somebody chose.
+- **Tags:** config
+
+## Separation looks at walls once per actor (#624)
+- **Context:** Pushing actors apart could push them into walls.
+- **Alternatives:** Sweep every push; or leave walls to the next movement step.
+- **Chose:** Push as before, then check each actor that moved, and sweep only those that ended inside something. In the open the result is the same to the bit, at about half the cost of checking every push.
+- **Tags:** kits, physics
+
+## WFC changes what a seed produces (#624)
+- **Context:** Propagating only from decided cells leads into contradictions, and reading-order ties give grids a visible direction.
+- **Alternatives:** Keep the old order behind a flag.
+- **Chose:** One algorithm, and a breaking change stated in the changelog. A flag would keep a known-worse path alive in an alpha.
+- **Tags:** kits, procgen
+
+## A module is judged from its source before it runs (#624)
+- **Context:** Re-importing a module to find out that it cannot be reloaded has already registered its components.
+- **Alternatives:** Import a copy under another name, which runs it just the same.
+- **Chose:** Read the classes from the syntax tree and refuse what is certainly not a system. A class whose base cannot be traced is let through, and the check after the import still applies.
+- **Tags:** dev
+
+## How a component knows it is attached to nothing (#625)
+- **Context:** A dataclass's generated `__init__` does not call the base's, so the `entity` slot was unset and each component set it by hand.
+- **Alternatives:** `__new__` on the base, which costs about 190 ns per component; `__getattr__`, which slows every attribute read; keeping the hand-written calls.
+- **Chose:** A private slot read through a property. Creation gets faster, and only reading `entity`, which systems rarely do, gets slower.
+- **Tags:** ecs, performance
+
+## Strict and lenient reading in one codec (#625)
+- **Context:** Configuration and Studio refuse a string where a number belongs. Prefabs take such a value as written, as assigning it in code would.
+- **Alternatives:** Make prefabs strict too, which refuses files that load today; keep separate implementations.
+- **Chose:** One `ValueCodec` with a `strict` setting. Either way, an engine type, an enum or a nested dataclass that cannot be made raises.
+- **Tags:** serialization, prefabs, config
+
+## A registry for each application (#625)
+- **Context:** Converters that load textures were registered on the process-wide registry, so the last application built served them all.
+- **Alternatives:** A registry with nothing shared, which would lose what `register_component` registers; copying the shared one, which would miss a component imported later.
+- **Chose:** A child that asks its parent for what it does not have.
+- **Tags:** prefabs, application
+
+## `random`, `spatial` and `animation` stay where they are (#625)
+- **Context:** The issue asks to consider merging small packages with the modules in `common` they build on.
+- **Alternatives:** Move the modules, and keep the old paths as aliases.
+- **Chose:** Leave them. `pyguara.random` and `pyguara.spatial` already re-export the types from `common`, which others there need without importing a service, so a move would break imports and gain nothing.
+- **Tags:** packaging, api
+
+## Where a frame's uniforms and geometry live (#626)
+- **Context:** Each pass, material and mesh made its own buffer and bind group every frame.
+- **Alternatives:** A pool of buffers by size, which still writes each one; a ring over several frames, which needs fences.
+- **Chose:** One buffer for each kind, written once before the frame is submitted, with dynamic offsets for uniforms. wgpu orders the write before the draws, so one copy is enough.
+- **Tags:** rendering, performance
+
+## Glyphs or whole strings in the atlas (#626)
+- **Context:** A texture for each string made changing text slow and every label a draw of its own.
+- **Alternatives:** Pack whole strings, which keeps every pixel but packs again whenever a number changes.
+- **Chose:** Glyphs. Two that overlap both show on the shared pixel, where the string kept the stronger.
+- **Tags:** rendering, text
+
+## Shapes join any draw (#626)
+- **Context:** Shapes sampled a white pixel, so a panel and its label alternated textures.
+- **Alternatives:** A white pixel in the atlas, which helps text but not sprites.
+- **Chose:** Shapes sample nothing, so they fit a run of any texture. With a material they still have to match, since a material may read the texture.
+- **Tags:** rendering, batching
+
+## The order of textures at equal depth (#626)
+- **Context:** Grouping by texture needs an order among textures.
+- **Alternatives:** `id(texture)`, as the issue says, which changes from run to run and with it the picture where sprites overlap.
+- **Chose:** The order each texture was first submitted that frame.
+- **Tags:** rendering, determinism
+
+## What a removal does to a table's arrays (#627)
+- **Context:** Each removal made every array anew, sized to the rows left, and the next spawn made them again.
+- **Alternatives:** Move rows down within the same array, which changes the values in an array read before under whoever still holds it.
+- **Chose:** Two sets of arrays in turn. An array read before keeps its values until the removal after next, at the price of twice the memory.
+- **Tags:** columnar, performance
+
+## How drag follows the frame rate (#627)
+- **Context:** Both pools multiplied the velocity once a step, so effects flew further on a slower display.
+- **Alternatives:** Raise the share to the length of the step, which still leaves gravity and distance to differ; run the pools at a fixed rate, which stutters.
+- **Chose:** The closed form of the 60 Hz steps. Any split of the time gives the same place, and 60 Hz gives what it gave.
+- **Tags:** vfx, determinism
+
+## Where text sizes are remembered (#627)
+- **Context:** Every widget measured its text each frame.
+- **Alternatives:** A cache in each widget, five of them, each to be invalidated on a font or language change.
+- **Chose:** The renderer remembers sizes, and forgets them with its fonts.
+- **Tags:** ui, performance
+
+## What a delta is a delta of (#628)
+- **Context:** The audit asks for baseline deltas. ADR 0007 kept snapshots whole because a lost one then costs nothing.
+- **Alternatives:** Differences of fields against the last acknowledged snapshot; a dirty flag set by whoever writes; whole records, left out once acknowledged.
+- **Chose:** Whole records, left out once acknowledged. It keeps the property the ADR wanted, needs no per-client copy of old state, and no system has to report what it moved.
+- **Tags:** net, protocol, adr-0007
+
+## What a client sees of an entity out of its reach (#628)
+- **Context:** With an area of interest, an entity can leave it and still exist.
+- **Alternatives:** Leave it where it was last seen; hide it; despawn it.
+- **Chose:** Despawn, and spawn again on return, with a margin so one on the edge does not flicker. The client's world then holds only what is true, and existing spawn code handles it.
+- **Tags:** net, interest
+
+## One ring for a track, not one for each layer (#628)
+- **Context:** Layers of a piece must stay in step to the sample, even when decoding falls behind.
+- **Alternatives:** A ring and a thread for each layer, with the engine lining them up; one ring of frames that hold every layer.
+- **Chose:** One ring. When it runs dry every layer goes silent together, and nothing has to be lined up again.
+- **Tags:** audio, streaming
+
+## How the network thread waits (#628)
+- **Context:** A socket timeout is rounded up to the kernel's timer, which halved the tick rate on one Linux kernel.
+- **Alternatives:** Keep waking every 2 ms; a shorter timeout and a spin; `poll` with a precise timeout.
+- **Chose:** `poll` through `rustix`, already in the dependency tree, on Unix. Windows kept the socket timeout until #632.
+- **Tags:** net, rust
+
+## Large files are split by concern, and only the ones the audit named (#629)
+- **Context:** the 0.9 assessment had listed splitting `gpu.rs`, `bootstrap.py` and `application.py` for length as not worth doing.
+- **Alternatives:** leave them; split by size; split what has its own state or its own reason to change.
+- **Chose:** the last. Issue 609 asks for it, which supersedes the assessment, and both documents say so. What stays in `Application` is the order of a frame.
+- **Tags:** architecture
+
+## The atlas is a resource, and a recorded event is input's (#629)
+- **Context:** `resources` and `graphics` imported each other, as did `input` and `replay`, and `physics` and `graphics`.
+- **Alternatives:** import inside functions; leave re-exporting modules at the old paths; move each thing to the package it belongs to.
+- **Chose:** move them. An import inside a function hides a cycle and does not remove it, and a second path to a class would be one more thing to keep. The `pyguara.graphics` names still work.
+- **Tags:** architecture, breaking
+
+## mypy's `type-abstract` is off (#629)
+- **Context:** `container.get(IRenderer)` passes a Protocol where a `type[T]` is wanted, which the container is for. Thirty-three lines carried an ignore for it.
+- **Alternatives:** keep the ignores; a typed helper beside `get()`.
+- **Chose:** turn the check off in `pyproject.toml`. The mistake it guards against, instantiating a Protocol, still raises at once.
+- **Tags:** typing, di
+
+## Fixing the macOS tests on a branch of its own, on top of the stack (#630)
+- **Context:** the tests that fail on macOS are in branches whose PRs are open.
+- **Alternatives:** push to each of those branches; a branch on top.
+- **Chose:** a branch on top. A branch is frozen once its PR is open, and changing #619 would mean merging it upwards through ten more.
+- **Tags:** branching, ci
+
+## The crossfade test renders the fade, and the engine is unchanged (#631)
+- **Alternatives:** cutting short a track that has started when another replaces it.
+- **Chose:** render in the test. A crossfade is meant to keep the old track until it has faded.
+- **Tags:** audio, tests
+
+## The network thread waits with `poll` on every platform (#632)
+- **Alternatives:** setting the socket timeout once, as before; an event object with a high-resolution timer on Windows.
+- **Chose:** `poll`, then a read that does not block. A fixed timeout still crashed, and this leaves one code path for all three platforms.
+- **Tags:** net, rust
+
+## The isometric grid is arithmetic only, with no renderer or tilemap changes (#582)
+- **Alternatives:** an isometric mode in `pyguara/tilemap/`, or a renderer of its own.
+- **Chose:** a pure module. How columns are drawn differs between games, while the projection, picking and occlusion do not.
+- **Tags:** graphics, api
+
+## The isometric grid asks a callable for heights (#582)
+- **Alternatives:** the grid holding its own height map.
+- **Chose:** `height_of(cell)`, returning `None` where there is no ground, so a game keeps its map in whatever form it has. The caller also passes `max_height`, which bounds the search.
+- **Tags:** graphics, api
+
+## Many particles from one call, as plain values (#591)
+- **Alternatives:** an emitter component that describes an effect in data.
+- **Chose:** `spawn` with a list of `Particle`. How an effect is laid out differs between games; moving and drawing it does not.
+- **Tags:** particles, scripting, resources
+
+## `finish` stops at a false condition (#591)
+- **Alternatives:** passing it, or running until an iteration limit.
+- **Chose:** stopping and returning `False`. What the condition waits for may never happen by itself, and passing it could break what follows.
+- **Tags:** particles, scripting, resources
+
+## Unread fields are mistakes (#591)
+- **Alternatives:** a list of allowed fields, or a schema.
+- **Chose:** tracking what was read. The reader is the only description of the format, so the two cannot disagree.
+- **Tags:** particles, scripting, resources
+
+## Drag and damping are one number in the pool (#591)
+- **Alternatives:** two columns, each applied every tick.
+- **Chose:** turning drag into a share for each sixtieth of a second when a particle starts, and multiplying the two. The motion that is exact at any frame rate then covers both, and a tick takes no extra power.
+- **Tags:** particles, scripting, resources
+
+## A fixed step counts as passed when a sequence is skipped (#591)
+- **Alternatives:** stopping there, as at a false condition, or advancing the manager's count of steps.
+- **Chose:** the wait ends when it is told of the very long time `finish` gives. A step always comes, unlike a condition, and advancing the count would have woken other sequences.
+- **Tags:** particles, scripting, resources
