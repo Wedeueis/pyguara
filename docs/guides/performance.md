@@ -1881,6 +1881,7 @@ row's work each time.
 | `get_components` of a registered pair, 5,000 entities | 2.47 | 0.97 | It reads the cached query, and builds its tuples from lists |
 | `ease()`, 10,000 times | 49 | 4.8 | The table of curves is made once |
 | 100 one-shot handlers fired among 5,000 others | 10.9 | 0.04 | A handler knows what it was subscribed to |
+| The same, all 5,100 waiting for one event | 16.5 | 0.55 | A type's handlers are an ordered set, so none is searched for |
 | Measuring and drawing 200 `Label`s | 2.36 | 1.78 | The renderer remembers a string's size |
 
 Updating 5,000 sparks went from 0.013 to 0.025 ms, and 5,000 particles from
