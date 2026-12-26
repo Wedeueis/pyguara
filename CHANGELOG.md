@@ -7,6 +7,159 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`pyguara.graphics.isometric.IsometricGrid`** (#582): isometric projection for a square grid with height, with drawing order, picking and the columns that hide a tile.
+- **Aimed particles** (#591). `ParticleSystem.emit` takes a `direction`, `aligned`, a `delay`, `fade_in`, `fade_out` and a `source_rect` to cut from a sheet. `spawn` starts particles with values of their own, `batches` returns what `render` would draw, and `clear` removes them all.
+- **`pyguara.resources.DataSection`** (#591) reads a JSON file strictly. A mistake raises `DataError`, naming the file and the field.
+- **`Coroutine.finish()`** skips to the end of a sequence, and a bare `yield` returns the seconds that have passed (#591).
+- **`create_from_bytes(..., smooth=True)`** makes a texture with linear filtering (#591).
+- **Saves** (#611): sets, frozensets and enums can be saved, and sets come back as sets. `LoadStatus.TOO_LARGE` and `SaveTooLargeError` report a file over the size limit, 256 MiB by default.
+- **`pyguara.pyguara_core_rs.__version__`** (#612), also in `native.status()`. `native.describe()` reports an extension built for another version.
+- **Scenes and events** (#614, #625, #629): `Scene.has_camera`, `TransitionManager.cancel()`, and `EventDispatcher.has_subscribers()` and `is_delivering()`. `IEventDispatcher` now lists `subscribe_once`, `has_subscribers`, `is_delivering`, `dispatch_after`, `cancel_delayed`, `advance` and `get_history`.
+- **Input** (#615, #617, #622): `InputManager.just_pressed()`, `just_released()` and `let_go()`; `motion` and `modifiers` on `OnMouseEvent`; `GamepadAxisEvent.consumed`; and `MOD_SHIFT`, `MOD_CTRL`, `MOD_ALT` and `MOD_GUI` in `pyguara.input.keys`. The Command/Windows key is reported among an event's modifiers.
+- **A replay can tell where it diverged** (#615): `checksum` for `start_recording()` and `load_replay()`, `replay.world_checksum()` and `ReplayControls.diverged_at`.
+- **Physics** (#616): `Joint.axis`, `ratio` and `motor_speed`, with `create_gear_joint()` and `create_motor_joint()`. `overlap_box()` takes `layer` and `moving`, `CharacterMover`'s methods take `layer`, and `layers_collide()` answers for two layers.
+- **Shapes have constructors** (#625): `Collider.box()`, `circle()`, `capsule()`, `polygon()` and `segment()`, and `TriggerVolume.box()`, `circle()` and `polygon()`.
+- **Rendering** (#617, #626): `Window.scale_factor`, `FramebufferManager.declare(scale=...)` for a buffer that is a part of the viewport's size, and `LightingSystem.occluders_on_screen(within=...)`.
+- **An area of interest for each player** (#628): `Interest`, and `Replicated.everywhere` for what everyone sees.
+- **Networking** (#618): `ReplicationHost.close()`, `PredictionClient.failed`, `PredictionClient(max_repeat_ticks=)`, `CommandSchema.fingerprint()`, and an optional `signature` on a custom `FieldCodec`.
+- **Studio** (#619): working keyboard shortcuts, Play and Stop in the Run menu, and a warning before a save would drop components it could not read. `pyguara studio ops` and `pyguara studio mcp` take `--register MODULE`, for a game's own components.
+- **`pyguara atlas --extrude`** (#619), 1 by default, repeats a sprite's edge pixels into its padding, so a scaled or turned sprite shows no seam.
+- **Audio** (#620, #628): `pause_bus`, `resume_bus` and `is_bus_paused` on `IAudioSystem`, the first two also on `AudioManager`; `play_sfx_at_position(..., spatial=)`, how one sound fades with distance; and `mixer.music_missed`.
+- **Resources and prefabs** (#621, #628, #629): `ResourceManager.source_files(name)`, `ResourceManager.cached(path)` for a resource that is already loaded, and `assets.region(path)` for where a file's bytes lie on disk, inside a pack or not. Prefab fields can be of type `Rect`.
+- **UI** (#622, #624): `UIManager.dispose()` and `screen_size`; `UIElement.click_target()`, `takes_clicks`, `contains()` and `place()`. `LayoutConstraints.keep_aspect_ratio` takes effect.
+- **Plural rules for every language Steam offers** (#622), with `register_plural_rule()` and `Translator.off_change()`.
+- **Polygons and polylines drawn in a map editor** become colliders and triggers (#623), through `TriggerVolume.points`.
+- **AI and scripting** (#623): `Blackboard.delete()`, `CooldownNode.clear()` and `remaining`, `TileLayer.has_turned` and `WaitInstruction.begin()`. `pyguara.scripting` exports every wait class and helper.
+- **`ConfigManager.adjust()` and `CharacterMover.fits()`** (#624).
+- **`pyguara.common.codec`** (#625): `encode()`, `decode()` and `ValueCodec`, the one codec that prefabs, scene files, the configuration and Studio now share.
+- **`DIContainer.register_factory()`, `ComponentRegistry.child()`, `SpatialHash.clear()` and `CharacterBody.remainder`** (#625), and more exports from `pyguara`, `pyguara.ai`, `common`, `events`, `ecs`, `physics`, `graphics.pipeline`, `graphics.fonts` and `kits.platformer_movement`.
+- **`pyguara.columnar.Points`** (#627), positions indexed once and passed to `near()` many times. A `TableView` takes an `IntEnum` as `frame`.
+- **For engine work:** `create_headless_container()` in `pyguara.application.bootstrap` (#619), and `make test-rust`, the unit tests of the Rust crate (#620).
+
+### Changed
+- **Upgrading from 0.9.0:** a few changes can make a working game raise, look or sound different; the entries below have the details. **Scenes:** `Scene.camera`, `render_system` and `prefab_factory` raise before the scene has them, and `Phase`'s values moved. **Drawing:** `GraphicsDevice.run()` overwrites its output, sprites at equal depth are grouped by texture, and `Color` cannot be changed in place. **Physics:** `apply_force()` is four times stronger at the default substeps, and a `SLIDER` joint moves along its `axis`. **Sound:** the configured volumes now apply, so a game that never set them is quieter. **Input:** an `ANALOG` action needs a `GamepadAxis` or a `GamepadButton`, not a bare number. **Maps:** LDtk entities move to where the editor shows them. **Data:** a file name that two folders share raises, and a prefab inherits its parent's children and tags. **Networking:** the protocol is version 3, so a host and its clients must be updated together. **Kits:** `PackMember.dog_id` is `member_id`, and `generate_wfc()` gives another grid for the same seed. **Moved:** `pyguara.graphics.atlas` is `pyguara.resources.atlas`, and `pyguara.physics.debug_draw` is `pyguara.graphics.collider_debug`.
+
+#### Scenes, ECS and the application
+- **Breaking: `Scene.camera`, `Scene.render_system` and `Scene.prefab_factory` raise `SceneNotReadyError`** before the scene has them (#625), where they were `None`. Ask `Scene.has_camera` instead of comparing with `None`.
+- **Breaking: `Phase.LOGIC`, `PHYSICS`, `POST` and `PRESENTATION`** are 500, 900, 1000 and 1100, where scenes run those things (#616). They were 400 to 700. `use_lighting()` runs at 1100.
+- **Breaking: `Transform` and `Entity` have `__slots__`** (#627), so they take no attributes of your own. Use a component.
+- **Breaking: `EditorInputSink` and `StepHook` are in `pyguara.application.protocols`** (#629). `pyguara.application.application` still has the names.
+- `SceneManager.push_scene()` raises `ValueError` for a scene already on the stack, and an exception while a scene exits is logged while the rest of the exit runs (#614).
+- Attaching a `ChildOf` whose owner is missing, or would own itself, raises. The clone of a parented `Transform` is a root at the same world position (#614).
+- Log events are delivered with the queue, one step later, instead of at once (#614).
+- Each application has its own `ComponentRegistry` (#625). It has everything in the one `get_component_registry()` returns; what is registered on it stays with it.
+- An unknown key in a nested configuration object is reported and ignored (#625). `display.fps_target = 0` is valid and means no cap (#624).
+
+#### Graphics
+- **Breaking: `GraphicsDevice.run()` overwrites its output by default** (`blend="replace"`) (#613). A pass that draws over what is there must pass `blend="alpha"`. A shader's `input_sampler` clamps at the edges instead of repeating.
+- **Breaking: sprites at equal layer, sort group, depth and material are grouped by texture** (#626). Give sprites that overlap different depths if one has to be in front.
+- **Breaking: `Color` is immutable and hashable** (#616). Use `with_alpha()` or build a new one.
+- **Breaking: `pyguara.graphics.atlas` is `pyguara.resources.atlas`, and `pyguara.physics.debug_draw` is `pyguara.graphics.collider_debug`** (#629). `from pyguara.graphics import Atlas` works as before. `GraphicsDevice` is a Protocol, so a device need not inherit from it.
+- A `DIRECTIONAL` light covers the whole screen, and its `radius` is not read (#613).
+- Bloom fades in from its threshold, so pixels just past it glow less (#613), and is computed at half the screen's width and height (#626).
+- `Camera2D` smoothing does not depend on the frame rate; at 60 frames a second it is slightly slower. `CameraShake.frequency` sets how many times a second the view is thrown a new way, must be positive, and the shake moves smoothly between throws (#617).
+- `Sparks` and `ParticleSystem` move alike at any frame rate (#627), so effects tuned on a display that is not 60 Hz look different. A `drag` that is not from 0 to 1 raises `ValueError` (#591), as a negative `damping` does.
+- A framebuffer created with an explicit `width` or `height` keeps it when the window is resized. `IRenderer.clear` honours the colour's alpha on the wgpu backend (#617).
+
+#### Physics and movement
+- **Breaking: `apply_force()` acts for the whole step** (#616): four times what it was at the default four substeps.
+- **Breaking: a `SLIDER` joint moves along `axis` and does not turn** (#616). For limits on distance alone, use `DISTANCE`.
+- `OnCollisionPersist` comes once a tick, and its `impulse` is the tick's (#616).
+- The movement kits' movers pass through what their `Collider.layer` does not collide with, and through one-way colliders from their open side (#616).
+- `collider_bounds()` counts rotation; `character_bounds()` does not (#616).
+- **Breaking: `SpatialHash.query_radius` raises `ValueError` for a negative radius** (#627). `SpatialIndexSystem.cleanup()` takes its entities out of the index.
+
+#### Input, UI and replays
+- **Breaking: `bind_input()` raises `ValueError` for a bare number on a gamepad with an `ANALOG` action** (#615). Pass a `GamepadAxis` or a `GamepadButton`. Axis bindings are under `InputDevice.GAMEPAD_AXIS`; bindings exported before are converted on import.
+- `register_action()`'s `deadzone` defaults to 0, on top of the pad's own, and what is past it is rescaled. `GamepadConfig.deadzone` defaults to 0.2 (#615).
+- Replays are written in format 4, `pyguara.replay.types.FORMAT_VERSION`. Older ones still load (#615).
+- The arrows and a gamepad move the UI's focus to whatever is straight ahead, even if only part of it is (#591), so a slider at the end of a wide row is no longer skipped.
+- A click passes through an element that is not focusable, has no `on_click` and does not set `blocks_pointer` (#622). A custom widget that handles its own presses in `_process_input` should set one of them.
+- Nothing below an open modal on `UILayer.OVERLAY` takes input, the HUD included (#622).
+- A container honours the size, margin and offset in its children's `constraints`; their `anchor` is ignored there (#622).
+- `KeyboardEditable.handle_key` is given `keys.MOD_*` masks, as events carry (#622).
+- Steam's `portuguese` is `pt-PT` and `latam` is `es-419`; `Translator.choose` still finds `pt-BR` and `es`. A translation with an invalid format spec, or one wider than 99, is refused when it loads (#622).
+
+#### Audio
+- **Breaking: the configured volumes are applied** (#620). A game that never set them is quieter than before, by the defaults: effects at 0.8, music at 0.6.
+- `pause_sfx` and `pause_all_sfx` pause the SFX bus alone; use `pause_bus(AudioBusType.MASTER)` to hold everything (#620).
+- An `AudioSource` that plays once and starts out of earshot does not start later. `NativeAudioSystem(num_channels=)` is refused outside 1 to 1024 (#620). At most 32 tracks can fade out at once (#628).
+- **Breaking: `NativeMixer.play_music` takes sources and levels** (#628), and its `pause` and `resume` take a group (#620). `play` returns `None` when no voice is free. `play_music` and `play_music_layers` on the audio system are as they were.
+- **Music is decoded as it is heard** (#628). Four stereo stems of four minutes take 3 MB instead of 353, and are heard after 2 ms instead of 2,010. Decoding while they play takes 0.90% of a core instead of 0.24%.
+
+#### Resources, prefabs and saves
+- **Breaking: loading a file name that two indexed folders share raises `AmbiguousResourceError`** (#621). It used to load the one indexed last.
+- **Breaking: a prefab inherits its parent's children and tags** (#621). One that extends a prefab that does not load raises `ValueError`; so do a child without a `"prefab"` and a file `PrefabCache.load` cannot parse. `PrefabData` from a `PrefabCache`, and a `PrefabVariant`'s data, are read-only.
+- A resource's cache key, and its `path`, is the normalised path, with forward slashes when relative (#621).
+- Data of the wrong type in a prefab, a scene file, the configuration or Studio is reported in one wording: "expected ..., got ..." (#625).
+- `MigrationManager.migrate` upgrades a copy, and `has_migration_path` returns `False` for a version newer than the current one. Scope names and `user_data_path`'s names must each name a single directory (#611).
+
+#### AI, scripting and maps
+- **Breaking: LDtk entities whose pivot is not the top left move** to where the editor shows them (#623). A game that corrected for it must stop. Collision and map objects follow layer and group offsets.
+- A `CooldownNode`'s cooldown survives the end of the tree's run. Call `BehaviorTree.reset()` for an agent that starts over (#623).
+- `Coroutine.on_complete` subscribers are told after the sequence's cleanup, and an error in one of them while stopping is logged and not raised (#623).
+- Wandering agents draw from the `"steering"` stream of the scene's `RandomService`. A container built by hand must register one (#623).
+- `EuclideanDistance.estimate` is scaled by 1.414/√2, to agree with the cost of a diagonal step, so it returns 4.999 for a 3-4-5 triangle (#623).
+- `FlowFieldService` and `FlockingSystem` raise `ValueError` for numbers they cannot work with (#612).
+
+#### Networking
+- **Breaking: the network protocol is version 3** (#618, #628). A host and a client must both have it; a player on another version is refused with a message naming both.
+- **Breaking: a client writes a replicated value once, when it changes, not every frame** (#628). A client system that writes a replicated field keeps what it wrote.
+- **Breaking: a game that runs its own network loop** should send `ReplicationClient.take_acks()` and pass messages to `ReplicationHost.handle_message` (#628). The drivers do.
+- `UdpTransport.client()` returns a `Transport`. For a host given by name it does not raise if the name is unknown: `poll()` reports it. Two schemas that differ in a step, a codec or an enum's order no longer have the same fingerprint (#618).
+- **Snapshots carry what changed** (#628). With 1,000 entities at rest a client receives 0.001 Mbit/s instead of 2.09, and 0.21 with a tenth of them moving. With all of them moving, a client's frame takes 0.90 ms instead of 3.66, and the host's 1.33 instead of 1.19.
+
+#### Kits, Studio and the command line
+- **Breaking: `PackMember.dog_id` is `member_id`** (#624), and so is the parameter of `assign_flanker_vector()` and `flanker_vector_for()`.
+- **Breaking: `generate_wfc()` gives a different grid for the same seed** (#624). It propagates further and does not break ties in reading order.
+- **Breaking: `kits.progression.take()` raises `ValueError`** for an upgrade that is not eligible, and `mitigation_from_defense()` for a `scaling` that is not positive (#624).
+- `PlatformerController.acceleration` and `EXTERNAL_VELOCITY_DECAY` are per sixtieth of a second. At 60 Hz nothing changes. An attack never hits its `attacker` or the entity that owns it (#624).
+- **Studio limits what an agent can do** (#619). Outside `auto` it cannot run frames, write files or rewind the history, and in no mode can it approve an edit. Files are reached inside the project only, and `run_frames` is limited to 3600 frames a call.
+- `pyguara build --dry-run` writes nothing, and a build's scratch files are in `<output>/.pyguara-build` (#619).
+
+#### Speed
+
+Every number is in `docs/guides/performance.md`.
+
+- **Text comes from a glyph atlas, and the wgpu frame keeps its buffers** (#626). A frame of 200 new labels takes 2.8 ms instead of 426, one of 20,000 sprites with 8 textures mixed takes 50.9 instead of 147.7, and one of 50 shadowed lights takes 4.2 instead of 14.7. Building 200 labels that never change takes 0.6 ms instead of 0.3.
+- **Work repeated every tick is done once** (#627). Drawing 5,000 sparks takes 0.18 ms instead of 4.2, a hundred raycasts through 50 bodies take 0.18 instead of 4.9, and a hundred one-shot handlers fire in 0.04 instead of 10.9. Table removals, `ease()` and `render_pose` are faster too.
+- **`CoroutineManager.update` is linear** in the number of sequences (#623): 1,000 waiting take 0.46 ms instead of 9.7.
+
+### Deprecated
+- `StrictComponent` (#625). Derive from `BaseComponent`.
+
+### Removed
+- **Breaking:** `NativeMixer.play_music_bytes` and `play_music_layers_bytes`, and `ComponentSchema.apply`, `write_blended` and `ReplicationSchema.payload_size` (#628).
+- The network test hook is no longer in the published wheels (#625).
+
+### Fixed
+- **Saves** (#611): a short write could replace a good save with a truncated one, and a damaged save was set aside for a backup that could not be used either. `QuickSaver` used a whole core while a write kept failing with `min_interval=0`, lost a value whose flush failed, and could leave one of two simultaneous flushes waiting.
+- **The native extension** (#612): a negative or NaN flow-field weight hung the game and filled memory. A malformed Steam message or error could be read past its end, and opening Steam again after a shutdown could crash. The extension could be reported missing to a thread that asked while another was loading it, and was not found in a source tree on macOS and Windows.
+- **Lighting and post-processing** (#613): effects showed the previous frame through translucent pixels, and wide lights had a dark middle on some GPUs. A scene without a light map was drawn darker than it is, a removed `AmbientLight` went on lighting its scene, and `use_lighting()` did nothing in a game with a post-processing chain on the world.
+- **Scenes and the ECS** (#614, #625): entities and components can be created and removed inside a query. A long frame could skip a scene change, a malformed scene file emptied the world, and closing a DI scope could deadlock. Dictionaries keyed by integers or enums keep their keys through a scene file, and a component needs no `__post_init__` for its `entity` to be readable. Two applications in one process no longer load each other's textures and sounds.
+- **Input and replays** (#615): gamepad input was never recorded, and live pads played into replays. Holds and sticks stuck after a context change or an unplugged pad.
+- **Physics and animation** (#616): joints let their bodies fall for a tick before they held, and what `on_complete` set on a tweened property was written over.
+- **Rendering** (#617): GPU errors and a lost device raise `RuntimeError` instead of panicking. Compiled shaders, fonts, glyphs and unreleased buffers no longer accumulate, and a frame that drew an image is freed without the garbage collector. An editor's view override no longer changes where the game's camera goes, the pygame renderer no longer shears an unevenly scaled, turned sprite, and minimising a window no longer resizes the render targets to zero.
+- **Text and particles** (#591, #627): letters that reach below the line, such as g and y, lost their lowest row at some sizes. The fire, smoke and sparks presets rise and the rain preset falls; they drifted sideways. `Sparks(0)` and `ParticleSystem(0)` stopped the game at the first burst.
+- **Networking** (#618, #632): a client that ran far ahead of the host jumped to the wrong place when it came back, and joining a Steam game again after a crash hung or lost messages. A game using `UdpTransport` on Windows could crash with an access violation when a datagram arrived as the network thread's wait ran out.
+- **Studio** (#619, #630): undo, save and open are refused while playing, Pause and Step no longer run the game with no copy to restore, and Stop returns to the scene that was played. Panels and gizmo follow a scene switch, and Open, Add Component and the Inspector's `Transform` and enum fields work. The servers can run frames, capture, save scenes and read resources. On macOS the menus name the Cmd key, the one that works there.
+- **The command line** (#619): `pyguara` starts without Pillow. In `pyguara atlas`, half-transparent pixels keep their alpha, and `--incremental` and `--watch` respect `--flat`. `pyguara dist` quotes values in the scripts it generates.
+- **Audio** (#620): the audio thread no longer waits for the game or for music being decoded, and never allocates or frees memory. ALSA's error handler was called with the wrong calling convention, and devices and threads leaked when a mixer was dropped. Music stuck quiet after a duck of depth 0, loops overran at a high pitch, and music could start at an old volume. On the pygame backend, moving a sound lost its import gain and counted the distance twice.
+- **Resources and prefabs** (#621): textures leaked when one was loaded twice at once or was not of the type asked for. The cache budget could not evict the pages of an atlas, and could evict a part of a resource still being built. Packed files can be read from several threads while packs are mounted or unmounted, and a failed `PrefabFactory.spawn` leaves nothing behind.
+- **UI** (#622): Shift and Ctrl did nothing in a text field, and Shift+Tab went forward. Widgets scrolled out of view, hidden, disabled or behind a modal took input, and a stick that moved a menu's focus drove the game as well. Boxes ignored `padding`, and a slider with a readout was off from the pointer and stepped from 0 rather than its least value.
+- **Pathfinding and AI** (#623): navmesh paths, A\*, smoothed paths and flow fields are the shortest ones and cut no corner. A `CooldownNode` lost its cooldown whenever the tree finished a run, an event posted from a transition predicate was matched twice, and `SteeringSystem` kept wander state for dead entities.
+- **Coroutines** (#623): `stop()` closes the sequence even if a subscriber raises, and `stop_all()` no longer stops half-way. An instruction yielded twice waits twice, and `WaitForSeconds(nan)` raises.
+- **Tilemaps** (#623): a layer's `material` and `collision_layer` reach its collision, a Tiled group's offset and visibility reach its objects, and `load_ldtk_level` reads only the level's own file. A tile larger than its cell shows through its neighbour's transparent pixels, and turning a non-square tile while playing no longer crashes.
+- **Settings and shutdown** (#624): environment overrides and the software fallback are no longer saved as the player's settings. Shutdown ends scenes and the run before what they use is released. The sandbox handles resizes, focus, the editor and letterboxing as the game does.
+- **Kits** (#624): shots, spawn schedules, platformer acceleration and knockback do not depend on the tick rate. Kit systems and effects unsubscribe when they are removed, separation stops at walls, and large Delaunay clouds are fully triangulated.
+- **Hot reload** (#624): file watchers stop at once, and asset reload survives a file that is still being saved.
+- **The spatial index and tables** (#627): an entity that lost `SpatialTracked`, or was returned to a pool, stayed in the spatial index. A component that is not a dataclass and has `__slots__` was saved empty. Table rows and swarm agents were culled by the camera's own size when drawn into a larger viewport.
+
+### Security
+- A hostile host could make a client hold gigabytes before it was admitted, and one player could fill the host's inbox for everyone (#618).
+- A crafted save cannot fill memory: one over the size limit is refused (#611).
+
 ## [0.9.0] - 2026-12-24
 
 ### Added
