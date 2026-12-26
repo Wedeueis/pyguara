@@ -105,7 +105,7 @@ from pyguara.dev import PollingFileWatcher
 
 watcher = PollingFileWatcher(poll_interval=0.5)
 watcher.watch("assets/levels/1.json", on_level_changed)
-watcher.watch_directory("assets/shaders", rebuild_shader, pattern="*.glsl")
+watcher.watch_directory("assets/shaders", rebuild_shader, pattern="*.wgsl")
 watcher.start()
 ...
 watcher.stop()

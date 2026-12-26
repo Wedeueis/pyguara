@@ -263,12 +263,12 @@ one used to go around `ResourceManager` entirely, losing the index, the cache,
 the reference counting and the hot reload with it.
 
 ```python
-shader = manager.load("sprite.vert", TextResource).text
+shader = manager.load("flash.wgsl", TextResource).text
 table = manager.load("loot.bin", BlobResource).data
 ```
 
-Both are registered by bootstrap. `TextLoader` claims the shader stages
-(`.vert`, `.frag`, `.geom`, `.comp`, `.glsl`); `BlobLoader` claims `.bin`
+Both are registered by bootstrap. `TextLoader` claims shaders
+(`.wgsl`, `.vert`, `.frag`, `.geom`, `.comp`, `.glsl`); `BlobLoader` claims `.bin`
 and `.dat`. Neither claims `.txt` or `.md` — a game's prose is
 content a game loads on purpose, and claiming those engine-wide would make the
 choice for it:
