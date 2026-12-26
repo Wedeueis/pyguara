@@ -68,8 +68,6 @@ class _Art:
         self._sheets: dict[str, Pixels] = {}
         self._tiles: dict[tuple[int, int], Pixels | None] = {}
 
-        # A tile taller or wider than a cell stands on the cell's bottom left
-        # and reaches over its neighbours, past the edge of its chunk.
         tallest, widest = tilemap.tile_height, tilemap.tile_width
         for tileset in tilemap.tilesets:
             if tileset.image is not None:
@@ -79,11 +77,21 @@ class _Art:
                 texture = self.textures[path]
                 widest = max(widest, part.width if part else texture.width)
                 tallest = max(tallest, part.height if part else texture.height)
-        # A tile turned on its side is as wide as it was tall.
-        if any(layer._orientations for layer in tilemap.layers.values()):
+        self._widest, self._tallest = widest, tallest
+
+    def reach(self, layer: TileLayer) -> tuple[int, int]:
+        """Return how far a layer's tiles reach past their cells, in pixels.
+
+        A tile larger than a cell stands on the cell's bottom left and
+        reaches over its neighbours, past the edge of its chunk.
+
+        Returns:
+            How far above, and how far to the right.
+        """
+        widest, tallest = self._widest, self._tallest
+        if layer.has_turned:
             widest = tallest = max(widest, tallest)
-        self.over = tallest - tilemap.tile_height
-        self.beside = widest - tilemap.tile_width
+        return tallest - self.tilemap.tile_height, widest - self.tilemap.tile_width
 
     def is_current(self, resources: ResourceManager) -> bool:
         """Whether no image has been reloaded since these were read."""
@@ -148,13 +156,19 @@ class _Art:
 class _Chunk:
     """One baked square of a layer: its picture, and the tiles that move."""
 
-    __slots__ = ("animated", "revision", "texture")
+    __slots__ = ("animated", "over", "revision", "texture")
 
     def __init__(
-        self, revision: int, texture: Texture | None, animated: list[tuple[Cell, int]]
+        self,
+        revision: int,
+        texture: Texture | None,
+        over: int,
+        animated: list[tuple[Cell, int]],
     ) -> None:
         self.revision = revision
         self.texture = texture
+        # Pixels of the picture above the chunk's first row of cells.
+        self.over = over
         self.animated = animated
 
 
@@ -229,7 +243,11 @@ class TilemapRenderer:
         camera: Camera2D,
         viewport: Viewport,
     ) -> Iterable[RenderBatch]:
-        """Build the frame's batches for one layer."""
+        """Build the frame's batches for one layer.
+
+        They are placed for a camera that is not turned; the render system
+        turns them with the rest of the frame.
+        """
         tilemap = art.tilemap
         eye, view = camera.position, camera.get_view_bounds(viewport)
         zoom, screen = camera.zoom, camera.screen_offset(viewport)
@@ -247,15 +265,16 @@ class TilemapRenderer:
         # A pixel of slack: the bounds are whole pixels, the camera is not.
         left, top = view.x - 1 - base.x, view.y - 1 - base.y
         right, bottom = left + view.width + 2, top + view.height + 2
+        over, beside = art.reach(layer)
         columns = range(
-            max(0, math.floor((left - art.beside) / wide)),
+            max(0, math.floor((left - beside) / wide)),
             min(math.ceil(layer.width / CHUNK_TILES), math.floor(right / wide) + 1),
         )
         rows = range(
             max(0, math.floor(top / high)),
             min(
                 math.ceil(layer.height / CHUNK_TILES),
-                math.floor((bottom + art.over) / high) + 1,
+                math.floor((bottom + over) / high) + 1,
             ),
         )
 
@@ -269,7 +288,7 @@ class TilemapRenderer:
                 if chunk.texture is not None:
                     texture = chunk.texture
                     x = base.x + column * wide + texture.width / 2
-                    y = base.y + row * high - art.over + texture.height / 2
+                    y = base.y + row * high - chunk.over + texture.height / 2
                     batches.append(
                         RenderBatch(
                             texture=texture,
@@ -362,6 +381,7 @@ class TilemapRenderer:
         """Copy a chunk's still tiles into one picture, and list the others."""
         tilemap = art.tilemap
         cell_w, cell_h = tilemap.tile_width, tilemap.tile_height
+        over, beside = art.reach(layer)
         first_x, first_y = at[0] * CHUNK_TILES, at[1] * CHUNK_TILES
         across = min(CHUNK_TILES, layer.width - first_x)
         down = min(CHUNK_TILES, layer.height - first_y)
@@ -385,15 +405,16 @@ class TilemapRenderer:
                     continue
                 if picture is None:
                     picture = np.zeros(
-                        (down * cell_h + art.over, across * cell_w + art.beside, 4),
+                        (down * cell_h + over, across * cell_w + beside, 4),
                         np.uint8,
                     )
                 height, width = tile.shape[:2]
-                bottom = art.over + (y + 1) * cell_h
+                bottom = over + (y + 1) * cell_h
                 target = picture[
                     bottom - height : bottom, x * cell_w : x * cell_w + width
                 ]
-                if height > cell_h or width > cell_w:
+                # A larger tile may have reached into this cell already.
+                if (over or beside) and target[..., 3].any():
                     _draw_over(target, tile)
                 else:
                     target[:] = tile
@@ -408,7 +429,7 @@ class TilemapRenderer:
             if art.smooth:
                 made: Any = texture
                 made.smooth = True
-        return _Chunk(revision, texture, animated)
+        return _Chunk(revision, texture, over, animated)
 
 
 def _tint(layer: TileLayer) -> tuple[int, int, int, int] | None:

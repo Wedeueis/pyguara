@@ -252,8 +252,8 @@ the ECS.
 | An object whose `type` has no prefab raises | A silently unspawned enemy is found by noticing a room is empty. Use `ignore_types` for what the game handles itself |
 | An object with no `type` is skipped | It names nothing |
 | `Transform` goes at the object's **centre** | A collider is centred on its transform. Tile objects, whose corner is the bottom left, and rotated objects are handled |
-| A sized rectangle or a circle shapes any `Collider` or `TriggerVolume` in the prefab | So a door is the size it was drawn |
-| A polygon or polyline on a prefab with a collider raises | `Collider.dimensions` cannot carry vertices, and a bounding box would collide where nothing is drawn |
+| A sized rectangle, a circle, a polygon or a polyline shapes any `Collider` or `TriggerVolume` in the prefab | So a door is the size it was drawn |
+| An ellipse that is not a circle raises on a prefab with a collider | Only a circle can collide, and a bounding box would collide where nothing is drawn |
 | Objects and layers hidden in the editor are skipped | `include_hidden=True` to spawn them |
 
 **Properties.** A custom property named `Component.field` overrides that field,

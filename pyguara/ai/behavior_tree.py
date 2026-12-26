@@ -7,7 +7,7 @@ Nodes return SUCCESS, FAILURE, or RUNNING status.
 import operator
 import random
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import Any, ClassVar
@@ -56,7 +56,11 @@ class BehaviorNode(ABC):
         pass
 
     def reset(self) -> None:
-        """Reset the node to initial state."""
+        """Make the node ready to run from its start again.
+
+        Called whenever a run ends, and when another branch cuts it short.
+        What outlasts a run, as a cooldown does, is not touched.
+        """
         self._status = NodeStatus.FAILURE
 
     @property
@@ -719,8 +723,9 @@ class CooldownNode(DecoratorNode):
     long-running action is not cut short. A child that returns RUNNING is
     left alone.
 
-    Reads `context.dt`, as `WaitNode` does, so time spent paused does not
-    count.
+    The cooldown outlasts the run it follows: `reset()` keeps it, and
+    `clear()` or `BehaviorTree.reset()` ends it early. It reads `context.dt`,
+    as `WaitNode` does, on the ticks that reach this node.
 
     Example:
         >>> CooldownNode(5.0, ActionNode(cast_fireball))
@@ -743,14 +748,18 @@ class CooldownNode(DecoratorNode):
         self.seconds = seconds
         self._remaining = 0.0
 
-    def reset(self) -> None:
-        """Reset this node and its child, clearing any pending cooldown."""
-        super().reset()
+    @property
+    def remaining(self) -> float:
+        """Seconds until the child may run again; 0 when it may now."""
+        return self._remaining
+
+    def clear(self) -> None:
+        """Let the child run at once."""
         self._remaining = 0.0
 
     def tick(self, context: Any) -> NodeStatus:
         """Tick the child unless the cooldown is still running."""
-        dt = getattr(context, "dt", 1.0 / 60.0)
+        dt = getattr(context, "dt", _WAIT_FALLBACK_DT)
 
         if self._remaining > 0.0:
             self._remaining = max(0.0, self._remaining - dt)
@@ -918,6 +927,16 @@ class UntilFailNode(DecoratorNode):
         return self._status
 
 
+def _walk(node: BehaviorNode) -> Iterator[BehaviorNode]:
+    """Yield a node and everything under it."""
+    yield node
+    if isinstance(node, CompositeNode):
+        for child in node.children:
+            yield from _walk(child)
+    elif isinstance(node, DecoratorNode):
+        yield from _walk(node.child)
+
+
 @dataclass
 class BehaviorTree:
     """Manages execution of a behavior tree.
@@ -958,9 +977,15 @@ class BehaviorTree:
         return status
 
     def reset(self) -> None:
-        """Reset the entire tree."""
+        """Put the tree back as it was built, cooldowns included.
+
+        For an agent that starts over, such as one taken from a pool.
+        """
         self.root.reset()
         self._running = False
+        for node in _walk(self.root):
+            if isinstance(node, CooldownNode):
+                node.clear()
 
     @property
     def is_running(self) -> bool:

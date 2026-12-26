@@ -26,6 +26,17 @@ class Blackboard:
         """Check if a key exists."""
         return key in self._data
 
+    def delete(self, key: str) -> bool:
+        """Forget a key, so that `has()` is False again.
+
+        Returns:
+            True if it was there.
+        """
+        if key not in self._data:
+            return False
+        del self._data[key]
+        return True
+
     def clear(self) -> None:
         """Clear all data."""
         self._data.clear()

@@ -162,7 +162,9 @@ def _collect_layers(
                 _parse_layer(element, group.with_layer(element)),
             )
         elif element.tag == "objectgroup":
-            tilemap.add_object_layer(_parse_object_layer(element))
+            tilemap.add_object_layer(
+                _parse_object_layer(element, group.with_layer(element))
+            )
         elif element.tag == "group":
             _collect_layers(element, tilemap, group.with_layer(element))
 
@@ -485,28 +487,35 @@ def _decode_base64(text: str, compression: str | None, layer_name: str) -> list[
     return list(struct.unpack(f"<{len(payload) // 4}I", payload))
 
 
-def _parse_object_layer(element: ElementTree.Element) -> ObjectLayer:
+def _parse_object_layer(element: ElementTree.Element, look: _Group) -> ObjectLayer:
     """Build an `ObjectLayer` from an `<objectgroup>`.
 
     Args:
         element: The `<objectgroup>` element.
+        look: Its groups' settings and its own. Its offset is added to the
+            objects' positions, which are the map's.
 
     Returns:
         The layer, objects in file order.
     """
     return ObjectLayer(
         name=element.attrib.get("name", ""),
-        objects=tuple(_parse_object(el) for el in element.findall("object")),
-        visible=element.attrib.get("visible", "1") != "0",
+        objects=tuple(
+            _parse_object(el, look.offset) for el in element.findall("object")
+        ),
+        visible=look.visible,
         properties=_parse_properties(element),
     )
 
 
-def _parse_object(element: ElementTree.Element) -> MapObject:
+def _parse_object(
+    element: ElementTree.Element, offset: Vector2 = Vector2(0, 0)
+) -> MapObject:
     """Build a `MapObject` from an `<object>`.
 
     Args:
         element: The `<object>` element.
+        offset: Added to its position.
 
     Returns:
         The object, with its shape resolved from the child element that
@@ -540,8 +549,8 @@ def _parse_object(element: ElementTree.Element) -> MapObject:
         # and a file written by either should mean the same thing here.
         name=element.attrib.get("name", ""),
         type=element.attrib.get("type", element.attrib.get("class", "")),
-        x=float(element.attrib.get("x", 0.0)),
-        y=float(element.attrib.get("y", 0.0)),
+        x=float(element.attrib.get("x", 0.0)) + offset.x,
+        y=float(element.attrib.get("y", 0.0)) + offset.y,
         width=float(element.attrib.get("width", 0.0)),
         height=float(element.attrib.get("height", 0.0)),
         rotation=float(element.attrib.get("rotation", 0.0)),

@@ -77,9 +77,9 @@ def spawn_objects(
     `ignore_types`.
 
     The entity's `Transform` is placed at the object's centre. A sized
-    rectangle or a circle also sets the shape of any `Collider` or
-    `TriggerVolume` in the prefab, unless a `Component.field` property
-    states it. A polygon or polyline cannot be a collider and raises.
+    rectangle, a circle, a polygon or a polyline also sets the shape of any
+    `Collider` or `TriggerVolume` in the prefab, unless a `Component.field`
+    property states it.
 
     Args:
         tilemap: The map to read.
@@ -211,18 +211,25 @@ def _collider_shape(obj: MapObject) -> dict[str, Any] | None:
     """Return a collider's shape fields for an object, if it has a shape.
 
     Returns:
-        `shape_type` and `dimensions`, or None for an object with no extent, whose
-        collider keeps what the prefab says.
+        `shape_type`, with `dimensions` or `points`, or None for an object with
+        no extent, whose collider keeps what the prefab says.
 
     Raises:
         MapSpawnError: For a shape a `Collider` cannot express.
     """
     if obj.shape in (ObjectShape.POLYGON, ObjectShape.POLYLINE):
-        raise MapSpawnError(
-            f"{_describe(obj)} is a {obj.shape.name.lower()} on a prefab with a "
-            "collider, and a collider cannot carry vertices. Use a rectangle or a "
-            "circle, or give it a prefab without one"
-        )
+        closed = obj.shape is ObjectShape.POLYGON
+        if len(set(obj.points)) < (3 if closed else 2):
+            raise MapSpawnError(
+                f"{_describe(obj)} is a {obj.shape.value} of {len(obj.points)} "
+                f"points on a prefab with a collider, which is no shape to "
+                f"collide with"
+            )
+        # Around the object's position, which is where its entity goes.
+        return {
+            "shape_type": "POLYGON" if closed else "SEGMENT",
+            "points": [{"x": x, "y": y} for x, y in obj.points],
+        }
     if not obj.width or not obj.height:
         return None
     if obj.shape is ObjectShape.RECTANGLE:

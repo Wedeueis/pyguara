@@ -16,6 +16,7 @@ from pyguara.input.manager import InputManager
 from pyguara.log.manager import LogManager
 from pyguara.prefabs.loader import PrefabCache
 from pyguara.prefabs.registry import ComponentRegistry
+from pyguara.random.service import RandomService
 from pyguara.resources.manager import ResourceManager
 from pyguara.scene.base import Scene
 from pyguara.scene.manager import SceneManager
@@ -87,6 +88,7 @@ def app_container() -> DIContainer:
     c.register_instance(ResourceManager, MagicMock())
     c.register_instance(ComponentRegistry, MagicMock())
     c.register_instance(PrefabCache, MagicMock())
+    c.register_instance(RandomService, RandomService(0))
 
     return c
 

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import math
+import random
+
 from pyguara.ai.pathfinding.flow_field import dijkstra_map, flow_field
 from pyguara.ai.pathfinding.grid import GridGraph
 
@@ -119,3 +122,25 @@ def test_flow_field_only_covers_nodes_the_cost_map_reached() -> None:
 
     assert set(field.keys()) == {(0, 0), (1, 0), (2, 0)}
     assert (3, 0) not in field
+
+
+def test_following_the_field_costs_what_the_map_says() -> None:
+    """The step between two cells counts, not the next cell's cost alone."""
+    rng = random.Random(3)
+    graph = GridGraph(12, 12)
+    for x in range(12):
+        for y in range(12):
+            if rng.random() < 0.15 and (x, y) != (6, 6):
+                graph.walls.add((x, y))
+            elif rng.random() < 0.4:
+                graph.weights[x, y] = rng.choice([0.5, 2.0, 3.0, 9.0])
+    costs = dijkstra_map(graph, goals=[(6, 6)])
+    field = flow_field(graph, costs)
+
+    for start in costs:
+        walked, cell = 0.0, start
+        while (step := field[cell]) is not None:
+            walked += graph.cost(step, cell)
+            cell = step
+        assert cell == (6, 6)
+        assert math.isclose(walked, costs[start], abs_tol=1e-6)

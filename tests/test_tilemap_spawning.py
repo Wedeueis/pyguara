@@ -151,13 +151,47 @@ class TestShapes:
 
         assert spawned.entity.get_component(Collider).dimensions == [30.0, 40.0]
 
-    @pytest.mark.parametrize("shape", [ObjectShape.POLYGON, ObjectShape.POLYLINE])
-    def test_vertices_on_a_collider_are_refused(
-        self, factory: PrefabFactory, shape: ObjectShape
+    @pytest.mark.parametrize(
+        ("drawn", "made"),
+        [
+            (ObjectShape.POLYGON, ShapeType.POLYGON),
+            (ObjectShape.POLYLINE, ShapeType.SEGMENT),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("prefab", "component"), [(WALL, Collider), (DOOR, TriggerVolume)]
+    )
+    def test_a_drawn_outline_becomes_the_shape(
+        self,
+        factory: PrefabFactory,
+        drawn: ObjectShape,
+        made: ShapeType,
+        prefab: PrefabData,
+        component: type[Collider] | type[TriggerVolume],
     ) -> None:
-        obj = _rect(type_="Wall", shape=shape, points=((0.0, 0.0), (5.0, 5.0)))
+        points = ((0.0, 0.0), (20.0, 0.0), (20.0, 10.0))
+        obj = MapObject(1, type="Wall", x=5.0, y=6.0, shape=drawn, points=points)
 
-        with pytest.raises(MapSpawnError, match="cannot carry vertices"):
+        [spawned] = spawn_objects(_map(obj), factory, {"Wall": prefab})
+
+        shape = spawned.entity.get_component(component)
+        assert shape.shape_type is made
+        assert shape.points == [Vector2(x, y) for x, y in points]
+        assert spawned.entity.get_component(Transform).position == Vector2(5, 6)
+
+    @pytest.mark.parametrize(
+        ("shape", "points"),
+        [
+            (ObjectShape.POLYGON, ((0.0, 0.0), (5.0, 5.0), (0.0, 0.0))),
+            (ObjectShape.POLYLINE, ((3.0, 3.0), (3.0, 3.0))),
+        ],
+    )
+    def test_an_outline_of_nothing_is_refused_on_a_collider(
+        self, factory: PrefabFactory, shape: ObjectShape, points: tuple
+    ) -> None:
+        obj = MapObject(1, type="Wall", shape=shape, points=points)
+
+        with pytest.raises(MapSpawnError, match="no shape to collide with"):
             spawn_objects(_map(obj), factory, {"Wall": WALL})
 
     def test_a_polygon_without_a_collider_is_fine(self, factory: PrefabFactory) -> None:

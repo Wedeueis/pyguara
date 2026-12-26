@@ -29,6 +29,7 @@ Usage:
 
 from dataclasses import dataclass, field
 
+from pyguara.common.types import Vector2
 from pyguara.ecs.component import StrictComponent, pure_query
 from pyguara.physics.types import ShapeType
 
@@ -45,6 +46,8 @@ class TriggerVolume(StrictComponent):
     Attributes:
         shape_type: Geometric shape of the trigger zone.
         dimensions: Size parameters [radius] for circle, [width, height] for box.
+        points: The outline of a `POLYGON` or the line of a `SEGMENT`, around
+            the entity's position. Unused by the other shapes.
         tags: Set of tags that can trigger this volume (empty = all entities trigger).
         entities_inside: Set of entity IDs currently inside the trigger.
         active: Whether it lets anything in. Set it at any time: switched on,
@@ -65,6 +68,8 @@ class TriggerVolume(StrictComponent):
     # Behavior
     active: bool = True
     one_shot: bool = False
+
+    points: list[Vector2] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         """Initialize base component state."""

@@ -14,10 +14,18 @@ the common case, but nothing here assumes one.
 from __future__ import annotations
 
 import heapq
+import math
 from collections.abc import Iterable
 from itertools import count
 
 from pyguara.ai.pathfinding.core import Graph, Node
+
+_SAME_COST = 1e-9
+"""How far apart two routes of the same cost may come out.
+
+The same steps added up in another order differ in the last bits, which must
+not decide which way a crowd walks.
+"""
 
 
 def dijkstra_map(
@@ -69,27 +77,36 @@ def dijkstra_map(
 def flow_field(
     graph: Graph[Node], cost_map: dict[Node, float]
 ) -> dict[Node, Node | None]:
-    """Return each node's steepest-descent neighbor toward its nearest goal.
+    """Return each node's next step along a shortest path to its nearest goal.
 
     Args:
         graph: The same graph `cost_map` was computed over.
         cost_map: A `dijkstra_map()` result.
 
     Returns:
-        For every node in `cost_map`, the neighbor with the lowest cost, if
-        any neighbor is cheaper than the node itself -- following it one
-        step at a time reaches a goal along a shortest path. `None` when no
-        neighbor is cheaper: the node is already a goal, or is a local
-        minimum a `max_cost` cutoff left stranded short of a true goal.
+        For every node in `cost_map`, the cheaper neighbor its own cost came
+        through: the one whose cost plus the step between them is least.
+        Of several equal routes the steepest step wins, then the first.
+        `None` when no neighbor is cheaper: the node is already a goal, or
+        is a local minimum a `max_cost` cutoff left stranded short of a true
+        goal.
     """
     result: dict[Node, Node | None] = {}
     for node, node_cost in cost_map.items():
         best_neighbor: Node | None = None
-        best_cost = node_cost
+        best_cost = best_through = math.inf
         for neighbor in graph.get_neighbors(node):
             neighbor_cost = cost_map.get(neighbor)
-            if neighbor_cost is not None and neighbor_cost < best_cost:
-                best_cost = neighbor_cost
+            if neighbor_cost is None or neighbor_cost >= node_cost:
+                continue
+            # As `dijkstra_map` added it up: outwards, from the goal.
+            through = neighbor_cost + graph.cost(neighbor, node)
+            if (
+                best_neighbor is None
+                or through < best_through - _SAME_COST
+                or (through <= best_through + _SAME_COST and neighbor_cost < best_cost)
+            ):
+                best_cost, best_through = neighbor_cost, through
                 best_neighbor = neighbor
         result[node] = best_neighbor
     return result

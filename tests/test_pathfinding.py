@@ -1,6 +1,9 @@
 """Tests for the generic A* pathfinding package."""
 
+import itertools
+import math
 import random
+from collections import Counter
 
 import pytest
 
@@ -15,6 +18,7 @@ from pyguara.ai.pathfinding import (
     smooth_path,
     world_to_grid_coords,
 )
+from pyguara.ai.pathfinding.flow_field import dijkstra_map
 from pyguara.common.grid import neighbors4, neighbors8
 from pyguara.common.types import Vector2
 
@@ -30,9 +34,9 @@ class TestHeuristicFunctions:
         assert h.estimate((0, 0), (10, 0)) == 10
 
     def test_euclidean_distance(self):
-        """Euclidean distance should be straight-line distance."""
+        """Straight-line distance, in what a diagonal step costs."""
         h = EuclideanDistance()
-        assert h.estimate((0, 0), (3, 4)) == pytest.approx(5.0)
+        assert h.estimate((0, 0), (3, 4)) == pytest.approx(5.0, rel=0.001)
         assert h.estimate((0, 0), (0, 0)) == 0.0
         assert h.estimate((0, 0), (1, 1)) == pytest.approx(1.414, rel=0.01)
 
@@ -742,3 +746,91 @@ class TestGridNeighborsMatchTheirDefinition:
                 assert list(grid.get_neighbors((x, y))) == self._by_definition(
                     grid, (x, y)
                 ), (x, y)
+
+
+def _walk_cost(graph: GridGraph, path: list[tuple[int, int]]) -> float:
+    return sum(graph.cost(a, b) for a, b in itertools.pairwise(path))
+
+
+def _rough_ground(seed: int, size: int = 14) -> GridGraph:
+    rng = random.Random(seed)
+    graph = GridGraph(size, size)
+    for x in range(size):
+        for y in range(size):
+            if (x, y) in ((0, 0), (size - 1, size - 1)):
+                continue
+            if rng.random() < 0.2:
+                graph.walls.add((x, y))
+            elif rng.random() < 0.3:
+                graph.weights[x, y] = rng.choice([1.5, 2.0, 5.0])
+    return graph
+
+
+class TestThePathIsTheShortest:
+    @pytest.mark.parametrize("heuristic", [OctileDistance(), EuclideanDistance()])
+    def test_it_costs_what_an_exhaustive_search_finds(self, heuristic) -> None:
+        compared = 0
+        for seed in range(150):
+            graph = _rough_ground(seed)
+            goal = (graph.width - 1, graph.height - 1)
+            costs = dijkstra_map(graph, [(0, 0)])
+            path = AStarPathfinder().find_path(graph, (0, 0), goal, heuristic)
+            if goal not in costs:
+                assert path is None
+                continue
+            assert path is not None
+            compared += 1
+            assert _walk_cost(graph, path) == pytest.approx(costs[goal], abs=1e-9)
+        assert compared > 50
+
+    @pytest.mark.parametrize("heuristic", [OctileDistance(), EuclideanDistance()])
+    def test_the_estimate_never_exceeds_the_cost(self, heuristic) -> None:
+        """What makes the path the shortest, over open ground."""
+        costs = dijkstra_map(GridGraph(30, 30), [(0, 0)])
+
+        for cell, cost in costs.items():
+            assert heuristic.estimate((0, 0), cell) <= cost + 1e-9
+
+    def test_no_cell_is_expanded_twice(self) -> None:
+        class Counting(GridGraph):
+            expanded: Counter[tuple[int, int]] = Counter()
+
+            def get_neighbors(self, node):
+                self.expanded[node] += 1
+                return super().get_neighbors(node)
+
+        for seed in range(30):
+            rough = _rough_ground(seed)
+            graph = Counting(rough.width, rough.height)
+            graph.walls, graph.weights = rough.walls, rough.weights
+            graph.expanded = Counter()
+            AStarPathfinder().find_path(graph, (0, 0), (13, 13), OctileDistance())
+            assert max(graph.expanded.values(), default=0) <= 1
+
+
+class TestSmoothingKeepsOffCorners:
+    def test_a_line_past_a_solid_corner_keeps_its_waypoint(self) -> None:
+        graph = GridGraph(4, 4)
+        graph.walls.add((1, 0))
+        path = [(0, 0), (0, 1), (1, 1)]
+
+        assert smooth_path(path, graph) == path
+
+    def test_a_smoothed_path_never_touches_a_wall(self) -> None:
+        for seed in range(60):
+            graph = _rough_ground(seed)
+            graph.weights.clear()
+            path = AStarPathfinder().find_path(
+                graph, (0, 0), (13, 13), OctileDistance()
+            )
+            if path is None:
+                continue
+            for a, b in itertools.pairwise(smooth_path(path, graph)):
+                for step in range(201):
+                    x = a[0] + (b[0] - a[0]) * step / 200
+                    y = a[1] + (b[1] - a[1]) * step / 200
+                    # Off the very border, where the line belongs to both.
+                    fx, fy = (x + 0.5) % 1.0, (y + 0.5) % 1.0
+                    if min(fx, fy, 1 - fx, 1 - fy) > 0.02:
+                        cell = (math.floor(x + 0.5), math.floor(y + 0.5))
+                        assert graph.is_passable(cell), (seed, a, b, cell)

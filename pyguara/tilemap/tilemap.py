@@ -167,6 +167,8 @@ class Tilemap(Resource):
     def collision_rects(self, layer_name: str) -> list[Rect]:
         """Return merged collision rectangles for the named layer's solid tiles.
 
+        They are where the cells are: the layer's `offset` is not added.
+
         Args:
             layer_name: A key in `self.layers`.
 

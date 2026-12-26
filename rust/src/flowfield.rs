@@ -22,7 +22,8 @@
 //!
 //! 1. `GridGraph.get_neighbors`' order is replicated exactly, including
 //!    its refusal to cut a solid corner. The descent pass takes the
-//!    *first* strictly-cheaper neighbour, so the order is the tie-break.
+//!    *first* of the neighbours a cell is cheapest through, so the order is
+//!    the tie-break.
 //! 2. The frontier carries the same `(cost, insertion)` total order as
 //!    `heapq` with `dijkstra_map`'s counter, so the pop sequence is
 //!    identical rather than merely equivalent.
@@ -42,9 +43,9 @@ use pyo3::prelude::*;
 
 /// Neighbour offsets, in `pyguara.common.grid._NEIGHBORS_8` order.
 ///
-/// The order is load-bearing: `flow_field` keeps the first neighbour that
-/// is strictly cheaper than the running best, so two equal-cost neighbours
-/// are decided by which comes first here. The orthogonal four lead, which
+/// The order is load-bearing: `flow_field` keeps the first of the neighbours
+/// a cell is cheapest through, so two equal routes are decided by which comes
+/// first here. The orthogonal four lead, which
 /// is also what `_NEIGHBORS_4` is a prefix of.
 const NEIGHBORS: [(i32, i32); 8] = [
     (1, 0),
@@ -63,6 +64,11 @@ const NEIGHBORS: [(i32, i32); 8] = [
 /// uses the rounded constant, and "more accurate" here would mean
 /// "different field".
 const DIAGONAL: f64 = 1.414;
+
+/// How far apart two routes of the same cost may come out, as in
+/// `pathfinding/flow_field.py`: the order they are added up in shows in the
+/// last bits.
+const SAME_COST: f64 = 1e-9;
 
 /// The largest grid this will configure, in cells.
 ///
@@ -259,21 +265,31 @@ impl NativeFlowField {
             }
         }
 
-        // `flow_field`: the steepest-descent neighbour of every reached
-        // cell, first-cheapest-wins so the neighbour order decides a tie.
+        // `flow_field`: the cheaper neighbour every reached cell's own cost
+        // came through, the step between them included. Of several equal
+        // routes the steepest step wins, then the first in order.
         for y in 0..self.height {
             for x in 0..self.width {
                 let i = self.index(x, y);
                 if !self.reached[i] {
                     continue;
                 }
-                let mut best = self.cost[i];
+                let mut best = f64::INFINITY;
+                let mut best_through = f64::INFINITY;
                 let mut chosen: i32 = -1;
                 self.neighbors(x, y, &mut out);
                 for &neighbor in &out {
                     let j = self.index(neighbor.0, neighbor.1);
-                    if self.reached[j] && self.cost[j] < best {
+                    if !self.reached[j] || self.cost[j] >= self.cost[i] {
+                        continue;
+                    }
+                    let through = self.cost[j] + self.step_cost(neighbor, (x, y));
+                    if chosen < 0
+                        || through < best_through - SAME_COST
+                        || (through <= best_through + SAME_COST && self.cost[j] < best)
+                    {
                         best = self.cost[j];
+                        best_through = through;
                         chosen = j as i32;
                     }
                 }

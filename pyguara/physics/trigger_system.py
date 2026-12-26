@@ -143,6 +143,7 @@ class TriggerSystem:
         collider = Collider(
             shape_type=trigger_volume.shape_type,
             dimensions=trigger_volume.dimensions.copy(),
+            points=list(trigger_volume.points),
             is_sensor=True,  # Critical: must be a sensor
         )
 

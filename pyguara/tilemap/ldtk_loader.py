@@ -66,30 +66,8 @@ def load_ldtk(
             disagree about grid size, or a level references a separate
             file that is not there.
     """
-    project_path = Path(path)
-    project = _read_json(project_path)
-    if "levels" not in project and "worlds" not in project:
-        raise ValueError(
-            f"{project_path} does not look like an LDtk project: it has "
-            f"neither a 'levels' nor a 'worlds' key"
-        )
-
-    tilesets, tileset_gids = _build_tilesets(project, project_path.parent)
-    int_grid_names = _int_grid_definitions(project)
-    solid = set(solid_int_grid_values)
-
-    maps: dict[str, Tilemap] = {}
-    for level in _levels(project, project_path):
-        identifier = level.get("identifier", f"Level_{len(maps)}")
-        maps[identifier] = _build_level(
-            level,
-            tilesets,
-            tileset_gids,
-            int_grid_names,
-            solid,
-            f"{path}#{identifier}",
-        )
-    return maps
+    project = _Project(path, solid_int_grid_values)
+    return {name: project.build(name) for name in project.levels}
 
 
 def load_ldtk_level(
@@ -100,6 +78,8 @@ def load_ldtk_level(
 ) -> Tilemap:
     """Parse one named level out of an `.ldtk` project.
 
+    Of levels saved to separate files, only the one asked for is read.
+
     Args:
         path: Path to the `.ldtk` file.
         identifier: The level's LDtk identifier.
@@ -109,17 +89,57 @@ def load_ldtk_level(
         That level's `Tilemap`.
 
     Raises:
-        KeyError: No level of that name, with the available names listed
-            -- a typo'd level name is the most likely way to call this
-            wrongly, and "KeyError: 'Levl_0'" alone would not help.
+        KeyError: No level of that name, with the available names listed.
+        ValueError: As `load_ldtk`, of this level.
     """
-    maps = load_ldtk(path, solid_int_grid_values=solid_int_grid_values)
-    if identifier not in maps:
+    project = _Project(path, solid_int_grid_values)
+    if identifier not in project.levels:
         raise KeyError(
             f"no level '{identifier}' in {path}; it has: "
-            f"{', '.join(sorted(maps)) or '(none)'}"
+            f"{', '.join(sorted(project.levels)) or '(none)'}"
         )
-    return maps[identifier]
+    return project.build(identifier)
+
+
+class _Project:
+    """An `.ldtk` file, and what every level in it is built from."""
+
+    def __init__(self, path: str | Path, solid_int_grid_values: Iterable[str]) -> None:
+        """Read the project, and none of the levels saved beside it.
+
+        Raises:
+            ValueError: The file is not an LDtk project.
+        """
+        self.path = path
+        self.file = Path(path)
+        project = _read_json(self.file)
+        if "levels" not in project and "worlds" not in project:
+            raise ValueError(
+                f"{self.file} does not look like an LDtk project: it has "
+                f"neither a 'levels' nor a 'worlds' key"
+            )
+        # A project with several worlds keeps its levels in them.
+        listed = list(project.get("levels", []))
+        for world in project.get("worlds", []):
+            listed.extend(world.get("levels", []))
+        self.levels: dict[str, Mapping[str, Any]] = {
+            level.get("identifier", f"Level_{index}"): level
+            for index, level in enumerate(listed)
+        }
+        self.tilesets, self.tileset_gids = _build_tilesets(project, self.file.parent)
+        self.int_grid_names = _int_grid_definitions(project)
+        self.solid = set(solid_int_grid_values)
+
+    def build(self, identifier: str) -> Tilemap:
+        """Build one of `levels`."""
+        return _build_level(
+            _read_level(self.levels[identifier], self.file),
+            self.tilesets,
+            self.tileset_gids,
+            self.int_grid_names,
+            self.solid,
+            f"{self.path}#{identifier}",
+        )
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -140,43 +160,29 @@ def _read_json(path: Path) -> dict[str, Any]:
     return data
 
 
-def _levels(project: Mapping[str, Any], project_path: Path) -> list[dict[str, Any]]:
-    """Return every level in the project, loading external ones.
-
-    LDtk's "Save levels to separate files" replaces each level's contents
-    with an `externalRelPath`, and multi-world projects move the levels
-    under a `worlds` array. Both are ordinary save options rather than
-    exotica, and a loader that handled neither would fail on a project
-    the moment it grew.
+def _read_level(level: Mapping[str, Any], project_path: Path) -> Mapping[str, Any]:
+    """Return a level's contents, from its own file if it is saved to one.
 
     Args:
-        project: The parsed `.ldtk` contents.
-        project_path: Used to resolve `externalRelPath`.
+        level: The level as the project lists it.
+        project_path: What the level's file is named relative to.
 
     Returns:
-        Level dictionaries, worlds flattened in order.
+        The level dictionary.
 
     Raises:
-        ValueError: An external level file is missing.
+        ValueError: The level's file is missing.
     """
-    raw: list[dict[str, Any]] = list(project.get("levels", []))
-    for world in project.get("worlds", []):
-        raw.extend(world.get("levels", []))
-
-    levels: list[dict[str, Any]] = []
-    for level in raw:
-        external = level.get("externalRelPath")
-        if not external:
-            levels.append(level)
-            continue
-        external_path = Path(os.path.normpath(project_path.parent / external))
-        if not assets.is_file(external_path):
-            raise ValueError(
-                f"level '{level.get('identifier')}' is saved to a separate file "
-                f"'{external}', which does not exist at {external_path}"
-            )
-        levels.append(_read_json(external_path))
-    return levels
+    external = level.get("externalRelPath")
+    if not external:
+        return level
+    external_path = Path(os.path.normpath(project_path.parent / external))
+    if not assets.is_file(external_path):
+        raise ValueError(
+            f"level '{level.get('identifier')}' is saved to a separate file "
+            f"'{external}', which does not exist at {external_path}"
+        )
+    return _read_json(external_path)
 
 
 def _build_tilesets(
@@ -431,7 +437,24 @@ def _int_grid_layer(
         x, y = index % width, index // width
         if value and y < height:
             tiles[y][x] = synthetic.first_gid + int(value)
-    return TileLayer(width, height, tiles), synthetic
+    return TileLayer(width, height, tiles, **_look(instance)), synthetic
+
+
+def _look(instance: Mapping[str, Any]) -> dict[str, Any]:
+    """Read how a layer instance is drawn, as `TileLayer` arguments."""
+    return {
+        "visible": bool(instance.get("visible", True)),
+        "opacity": float(instance.get("__opacity", 1.0)),
+        "offset": _offset(instance),
+    }
+
+
+def _offset(instance: Mapping[str, Any]) -> Vector2:
+    """Return where a layer instance is from the level's corner, in pixels."""
+    return Vector2(
+        int(instance.get("__pxTotalOffsetX", 0)),
+        int(instance.get("__pxTotalOffsetY", 0)),
+    )
 
 
 def _tile_layers(
@@ -489,12 +512,7 @@ def _tile_layers(
             height,
             tiles,
             orientations=orientations,
-            visible=bool(instance.get("visible", True)),
-            opacity=float(instance.get("__opacity", 1.0)),
-            offset=Vector2(
-                int(instance.get("__pxTotalOffsetX", 0)),
-                int(instance.get("__pxTotalOffsetY", 0)),
-            ),
+            **_look(instance),
         )
         for tiles, orientations in grids
     ]
@@ -558,40 +576,43 @@ def _entity_layer(instance: Mapping[str, Any]) -> ObjectLayer:
     Returns:
         The layer, entities in file order.
     """
+    offset = _offset(instance)
     return ObjectLayer(
         name=instance.get("__identifier", ""),
         objects=tuple(
-            _entity(entity, index)
+            _entity(entity, index, offset)
             for index, entity in enumerate(instance.get("entityInstances") or [])
         ),
         visible=bool(instance.get("visible", True)),
     )
 
 
-def _entity(entity: Mapping[str, Any], index: int) -> MapObject:
+def _entity(entity: Mapping[str, Any], index: int, offset: Vector2) -> MapObject:
     """Build a `MapObject` from one LDtk entity instance.
 
-    LDtk positions an entity by its pivot and reports the resulting
-    top-left in `px`. `px` is used, so `MapObject.x` and `y` mean what
-    they do for a Tiled object.
+    `px` is where the entity's pivot is, and `__pivot` where that is in its
+    box, from 0 to 1. `MapObject.x` and `y` are the box's top left, as they
+    are for a Tiled object.
 
     Args:
         entity: The entity instance.
         index: Position in the layer, used as an id when LDtk's `iid` is
             a string uuid rather than a number.
+        offset: Where its layer is from the level's corner.
 
     Returns:
         The object.
     """
     px = entity.get("px", (0, 0))
+    pivot = entity.get("__pivot", (0, 0))
     width = float(entity.get("width", 0))
     height = float(entity.get("height", 0))
     return MapObject(
         id=index,
         name=entity.get("__identifier", ""),
         type=entity.get("__identifier", ""),
-        x=float(px[0]),
-        y=float(px[1]),
+        x=px[0] - pivot[0] * width + offset.x,
+        y=px[1] - pivot[1] * height + offset.y,
         width=width,
         height=height,
         shape=ObjectShape.POINT if not width and not height else ObjectShape.RECTANGLE,

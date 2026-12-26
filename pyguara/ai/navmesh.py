@@ -352,7 +352,9 @@ class NavMeshPathfinder:
         # comparing polygon ids, keeping the pop order stable and independent
         # of id values.
         counter = count()
-        open_set: list[tuple[float, int, int]] = [(0.0, next(counter), start_id)]
+        open_set: list[tuple[float, int, int, float]] = [
+            (0.0, next(counter), start_id, 0.0)
+        ]
         came_from: dict[int, int] = {}
         g_score: dict[int, float] = {start_id: 0.0}
 
@@ -363,7 +365,9 @@ class NavMeshPathfinder:
             return None
 
         while open_set:
-            _, _, current_id = heapq.heappop(open_set)
+            _, _, current_id, current_g = heapq.heappop(open_set)
+            if current_g > g_score[current_id]:
+                continue  # a cheaper route to it was already followed
 
             if current_id == goal_id:
                 # Reconstruct path
@@ -377,8 +381,6 @@ class NavMeshPathfinder:
             current_poly = self.navmesh.get_polygon(current_id)
             if not current_poly:
                 continue
-
-            current_g = g_score[current_id]
 
             for neighbor_id in current_poly.neighbors:
                 neighbor_poly = self.navmesh.get_polygon(neighbor_id)
@@ -402,7 +404,9 @@ class NavMeshPathfinder:
                     h = (dx * dx + dy * dy) ** 0.5
 
                     f = tentative_g + h
-                    heapq.heappush(open_set, (f, next(counter), neighbor_id))
+                    heapq.heappush(
+                        open_set, (f, next(counter), neighbor_id, tentative_g)
+                    )
 
         return None
 
@@ -441,10 +445,7 @@ class NavMeshPathfinder:
 
         Each portal is the edge shared by two consecutive polygons, with
         its endpoints ordered left-then-right **relative to the direction
-        of travel**. `NavMeshEdge` stores its endpoints in whatever order
-        the two polygons happened to be compared in, which carries no
-        orientation at all, so the ordering is decided here from the sign
-        of the cross product with the step direction.
+        of travel**, which is into the second of the two.
 
         Args:
             start: Starting position; becomes a degenerate first portal.
@@ -457,14 +458,12 @@ class NavMeshPathfinder:
             it.
         """
         portals: list[tuple[Vector2, Vector2]] = [(start, start)]
-        previous = start
         for first_id, second_id in zip(polygon_path, polygon_path[1:], strict=False):
             edge = self.navmesh.get_edge_between(first_id, second_id)
             second = self.navmesh.get_polygon(second_id)
             if edge is None or second is None:
                 return None
-            portals.append(_orient_portal(edge, previous, second.center))
-            previous = second.center
+            portals.append(_orient_portal(edge, second.center))
         portals.append((goal, goal))
         return portals
 
@@ -540,34 +539,22 @@ def _triangle_area_2(a: Vector2, b: Vector2, c: Vector2) -> float:
     return (c.x - a.x) * (b.y - a.y) - (b.x - a.x) * (c.y - a.y)
 
 
-def _orient_portal(
-    edge: "NavMeshEdge", from_point: Vector2, to_point: Vector2
-) -> tuple[Vector2, Vector2]:
+def _orient_portal(edge: "NavMeshEdge", into: Vector2) -> tuple[Vector2, Vector2]:
     """Order a portal's endpoints left-then-right for the direction crossed.
 
-    `NavMeshEdge` records its endpoints in whichever order the two
-    polygons were compared in, so it carries no orientation. The funnel
-    needs one: its whole method is comparing "has the left bound crossed
-    the right", and a portal handed over the wrong way round turns a
-    corner the wrong way.
+    `NavMeshEdge` records its endpoints in whichever order the two polygons
+    were compared in, so it carries no orientation. The side of the edge
+    that the polygon entered lies on gives it one: a polygon is convex, so
+    all of it is on that side, whichever way the route slants towards it.
 
     Args:
         edge: The shared edge.
-        from_point: Where the step is coming from.
-        to_point: Where it is going.
+        into: A point inside the polygon being entered.
 
     Returns:
-        `(left, right)` for that direction of travel. A portal exactly
-        collinear with the step is returned unchanged -- it has no left
-        and right, and the funnel treats a zero area as "on the bound",
-        which is correct for one.
+        `(left, right)` for that direction of travel.
     """
-    step_x = to_point.x - from_point.x
-    step_y = to_point.y - from_point.y
-    side = step_x * (edge.start.y - from_point.y) - step_y * (
-        edge.start.x - from_point.x
-    )
-    if side > 0:
+    if _triangle_area_2(edge.start, edge.end, into) < 0:
         return (edge.start, edge.end)
     return (edge.end, edge.start)
 
