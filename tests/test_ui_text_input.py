@@ -18,6 +18,7 @@ from pyguara.input import keys
 from pyguara.input.manager import InputManager
 from pyguara.ui.base import KeyboardEditable, TextInsertable
 from pyguara.ui.clipboard import InMemoryClipboard
+from pyguara.ui.components import text_input
 from pyguara.ui.components.button import Button
 from pyguara.ui.components.text_input import TextInput
 from pyguara.ui.manager import UIManager
@@ -268,6 +269,12 @@ SHIFT = frozenset({keys.MOD_SHIFT})
 CTRL = frozenset({keys.MOD_CTRL})
 
 
+@pytest.fixture(autouse=True)
+def not_macos(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Shortcuts are on Ctrl here, whatever this machine is."""
+    monkeypatch.setattr(text_input, "_SHORTCUT", keys.MOD_CTRL)
+
+
 def _field(text: str = "", cursor: int | None = None, **kwargs: object) -> TextInput:
     """An active field holding `text`, caret at the end unless told otherwise."""
     field = TextInput(Vector2(0, 0), **kwargs)  # type: ignore[arg-type]
@@ -392,6 +399,17 @@ class TestSelection:
 
         field.handle_key(keys.A, CTRL)
 
+        assert field.selected_text == "abcdef"
+
+    def test_on_macos_command_is_the_shortcut_and_ctrl_is_not(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(text_input, "_SHORTCUT", keys.MOD_GUI)
+        field = _field("abcdef")
+
+        field.handle_key(keys.A, CTRL)
+        assert field.selected_text == ""
+        field.handle_key(keys.A, frozenset({keys.MOD_GUI}))
         assert field.selected_text == "abcdef"
 
     def test_typing_replaces_the_selection(self) -> None:

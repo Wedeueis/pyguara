@@ -220,28 +220,38 @@ class TestShortcuts:
 
         return press
 
+    @pytest.mark.parametrize(
+        ("on_macos", "command"),
+        [(False, keys.L_CTRL), (True, keys.L_GUI)],
+        ids=["ctrl", "cmd"],
+    )
     def test_the_edit_menus_keys_do_what_they_say(
-        self, editor: Editor, press: Callable[..., None]
+        self,
+        editor: Editor,
+        press: Callable[..., None],
+        on_macos: bool,
+        command: int,
     ) -> None:
+        imgui.get_io().config_mac_osx_behaviors = on_macos
         session = editor.session
         assert session is not None
         world = session.world
         session.apply(SetEnabled("root", False))
 
-        press(keys.Z, keys.L_CTRL)
+        press(keys.Z, command)
         assert world.is_entity_enabled("root") is True
-        press(keys.Y, keys.L_CTRL)
+        press(keys.Y, command)
         assert world.is_entity_enabled("root") is False
 
         editor.layer.selection.select("loose")
-        press(keys.D, keys.L_CTRL)
+        press(keys.D, command)
         assert world.get_entity("loose_copy") is not None
         press(keys.DELETE)
         assert world.get_entity("loose") is None
         editor.layer.selection.select("root")
         press(keys.ESCAPE)
         assert editor.layer.selection.entity_id is None
-        press(keys.S, keys.L_CTRL)
+        press(keys.S, command)
         assert session.scene_io.saved == ["level"]
         assert editor.toasts == []
 

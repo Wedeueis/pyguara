@@ -84,7 +84,9 @@ def test_settling_freezes_what_is_alive() -> None:
 
     frozen = settle_memory()
 
-    assert frozen == gc.get_freeze_count() > 0
+    # Something frozen may have died since, on another thread or in between.
+    assert 0 < gc.get_freeze_count() <= frozen
+    assert frozen - gc.get_freeze_count() < 1000
     assert gc.is_tracked(kept)
 
 
