@@ -13,9 +13,19 @@
 //! crossing per burst), and the decision of what to do with the packed
 //! rows.
 
+use pyo3::exceptions::{PyIndexError, PyValueError};
 use pyo3::prelude::*;
 
+use crate::drag::Drag;
 use crate::Rgba;
+
+/// Reject a share of its speed that nothing could keep.
+pub(crate) fn check_share(what: &str, share: f32) -> PyResult<()> {
+    if share.is_finite() && share >= 0.0 {
+        return Ok(());
+    }
+    Err(PyValueError::new_err(format!("{what} must be finite and 0 or more, got {share}")))
+}
 
 /// One packed primitive: centre, half-extents, rotation, colour, stroke.
 ///
@@ -30,6 +40,28 @@ const KIND_LINE: f32 = 2.0;
 
 /// How far back along its velocity a streak's tail sits, in seconds.
 const STREAK_SECONDS: f32 = 0.03;
+
+/// Primitives of one kind, packed. A sequence of rows of eleven floats to
+/// Python, and the bytes of them to the GPU.
+#[pyclass(module = "pyguara.pyguara_core_rs", frozen, sequence)]
+pub struct NativeShapeRows {
+    pub(crate) rows: Vec<ShapeRow>,
+}
+
+#[pymethods]
+impl NativeShapeRows {
+    fn __len__(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn __getitem__(&self, index: isize) -> PyResult<ShapeRow> {
+        usize::try_from(index)
+            .ok()
+            .and_then(|index| self.rows.get(index))
+            .copied()
+            .ok_or_else(|| PyIndexError::new_err(format!("no row {index}; there are {}", self.rows.len())))
+    }
+}
 
 /// A fixed-capacity spark pool, one column per field.
 #[pyclass]
@@ -167,6 +199,9 @@ impl NativeSparkPool {
     /// seeded stream; the shortest of them sets how many to spawn. Free
     /// slots are searched for rather than overwritten, and the burst stops
     /// when the pool is full -- `Sparks.burst`'s own contract.
+    ///
+    /// Raises:
+    ///     ValueError: If `drag` is negative or not finite.
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (x, y, vel_x, vel_y, life, radius, color, gravity, drag, streak))]
     fn burst(
@@ -181,7 +216,11 @@ impl NativeSparkPool {
         gravity: f32,
         drag: f32,
         streak: bool,
-    ) -> usize {
+    ) -> PyResult<usize> {
+        check_share("drag", drag)?;
+        if self.capacity == 0 {
+            return Ok(0);
+        }
         let wanted = vel_x.len().min(vel_y.len()).min(life.len());
 
         let mut spawned = 0usize;
@@ -208,19 +247,16 @@ impl NativeSparkPool {
                 break; // wrapped: the pool is full
             }
         }
-        spawned
+        Ok(spawned)
     }
 
     /// Advance every live spark by `dt`.
     ///
-    /// The same arithmetic in the same order as the Python loop: expire,
-    /// drag the horizontal, drag the vertical and add gravity, integrate.
-    /// Note that drag is applied per frame rather than per second, which is
-    /// framerate-dependent and faithfully reproduced -- parity with the
-    /// Python pool is worth more than a correction that changes how every
-    /// existing burst looks.
+    /// Expire, drag, pull down, integrate. `drag` is the speed kept over a
+    /// sixtieth of a second, whatever `dt` is.
     fn update(&mut self, py: Python<'_>, dt: f32) {
         py.detach(|| {
+            let mut drag = Drag::over(1.0, dt);
             for i in 0..self.capacity {
                 if !self.active[i] {
                     continue;
@@ -230,10 +266,9 @@ impl NativeSparkPool {
                     self.active[i] = false;
                     continue;
                 }
-                self.vel_x[i] *= self.drag[i];
-                self.vel_y[i] = self.vel_y[i] * self.drag[i] + self.gravity[i] * dt;
-                self.pos_x[i] += self.vel_x[i] * dt;
-                self.pos_y[i] += self.vel_y[i] * dt;
+                drag = drag.of(self.drag[i], dt);
+                drag.step(&mut self.pos_x[i], &mut self.vel_x[i], 0.0);
+                drag.step(&mut self.pos_y[i], &mut self.vel_y[i], self.gravity[i]);
             }
         });
     }
@@ -242,15 +277,12 @@ impl NativeSparkPool {
     ///
     /// Returns `(circles, lines)` -- dots and streaks separately, because
     /// they are different primitives and batch independently.
-    ///
-    /// This is the candidate that lets the caller hand the rows straight to
-    /// a renderer's instance bucket, doing no per-spark work in Python.
     fn pack_rows(
         &self,
         py: Python<'_>,
         offset_x: f32,
         offset_y: f32,
-    ) -> (Vec<ShapeRow>, Vec<ShapeRow>) {
+    ) -> (NativeShapeRows, NativeShapeRows) {
         py.detach(|| {
             let mut circles: Vec<ShapeRow> = Vec::new();
             let mut lines: Vec<ShapeRow> = Vec::new();
@@ -264,16 +296,14 @@ impl NativeSparkPool {
                     circles.push(self.circle_row(i, offset_x, offset_y));
                 }
             }
-            (circles, lines)
+            (NativeShapeRows { rows: circles }, NativeShapeRows { rows: lines })
         })
     }
 
     /// Pack every live spark as the arguments its draw call would take.
     ///
-    /// The semantic candidate: `(centre, radius, rgba)` per dot and
-    /// `(start, end, width, rgba)` per streak, leaving the instance layout
-    /// to the renderer. Measured against `pack_rows` to decide which shape
-    /// the batch handoff should take; see `tools/bench_native_sparks.py`.
+    /// `(centre, radius, rgba)` per dot and `(start, end, width, rgba)` per
+    /// streak, for a renderer that cannot take `pack_rows`.
     #[allow(clippy::type_complexity)]
     fn pack_draw_calls(
         &self,

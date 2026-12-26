@@ -42,7 +42,12 @@ from pyguara.physics.solid_mover import SolidMover
 from pyguara.physics.solid_system import SolidSystem
 from pyguara.physics.trigger_system import TriggerSystem
 from pyguara.physics.trigger_volume import TriggerVolume
-from pyguara.physics.types import BodyType, CollisionLayer, ShapeType
+from pyguara.physics.types import (
+    BodyType,
+    CollisionLayer,
+    PhysicsMaterial,
+    ShapeType,
+)
 
 DT = 1.0 / 60.0
 HALF = Vector2(10, 10)
@@ -494,3 +499,58 @@ def test_a_box_without_a_size_is_refused(world: World, size: Any) -> None:
     world.body(Vector2(0, 0), size)
     with pytest.raises(ValueError, match="must be above 0"):
         world.tick()
+
+
+def test_a_body_that_cannot_move_is_drawn_where_it_is(world: World) -> None:
+    wall = world.body(Vector2(0, 0), (10, 10))
+    crate = world.body(Vector2(50, 0), (10, 10), BodyType.DYNAMIC)
+    world.tick()
+    assert not wall.get_component(Transform).interpolate
+    assert crate.get_component(Transform).interpolate
+
+    wall.get_component(RigidBody).body_type = BodyType.KINEMATIC
+    world.entities.notify_component_changed(wall.id, RigidBody)
+    transform = wall.get_component(Transform)
+    transform.previous_position = Vector2(-900, 0)
+    world.tick()
+    assert transform.interpolate
+    assert transform.previous_position == transform.position
+
+
+def test_the_nearest_hit_is_the_first_of_all_of_them() -> None:
+    import random
+
+    engine, chance = RapierEngine(), random.Random(6)
+    engine.initialize(Vector2(0, 0))
+    for index in range(60):
+        at = Vector2(chance.uniform(0, 400), chance.uniform(0, 400))
+        body = engine.create_body(f"body{index}", BodyType.STATIC, at)
+        layer = CollisionLayer(category=1 << (index % 3))
+        for offset in (Vector2(0, 0), Vector2(15, 0)):
+            engine.add_shape(
+                body, ShapeType.BOX, [20.0, 20.0], offset, PhysicsMaterial(), layer,
+                is_sensor=index % 7 == 0,
+            )  # fmt: skip
+    hits = 0
+    for _ in range(300):
+        start = Vector2(chance.uniform(0, 400), chance.uniform(0, 400))
+        end = Vector2(chance.uniform(0, 400), chance.uniform(0, 400))
+        mask = chance.choice([1, 2, 5, 0xFFFFFFFF])
+        every = engine.raycast_all(start, end, mask)
+        ignored = every[0].entity_id if every and chance.random() < 0.5 else None
+        every = engine.raycast_all(start, end, mask, ignored)
+
+        nearest = engine.raycast(start, end, mask, ignored)
+
+        if not every:
+            assert nearest is None
+            continue
+        hits += 1
+        assert nearest is not None
+        assert nearest.distance == pytest.approx(every[0].distance, abs=1e-9)
+        tied = [hit for hit in every if hit.distance - every[0].distance < 1e-9]
+        assert nearest.entity_id in [hit.entity_id for hit in tied]
+        if len(tied) == 1:
+            assert nearest.normal == every[0].normal
+    assert hits > 100
+    assert engine.raycast(Vector2(1, 1), Vector2(1, 1)) is None

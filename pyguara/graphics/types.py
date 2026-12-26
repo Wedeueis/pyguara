@@ -12,6 +12,7 @@ from pyguara.resources.types import Texture
 
 if TYPE_CHECKING:
     from pyguara.graphics.materials.material import Material
+    from pyguara.pyguara_core_rs import NativeShapeRows
 
 
 class Layer(IntEnum):
@@ -132,7 +133,7 @@ class RenderBatch:
 
 @dataclass(slots=True)
 class RowBatch:
-    """One texture's rows of a columnar table, placed natively.
+    """One texture's sprites, placed natively: a table's rows, or particles.
 
     What a `RenderBatch` is, without a Python value for each sprite. It is
     placed for the frame's camera already, turn included. A renderer that is
@@ -160,14 +161,16 @@ class RowBatch:
         """
         destinations, regions, rotations, scales, colors = self.rows.columns(self.run)
         cut = any(region is not None for region in regions)
+        moved = any(rotations) or any(scale != (1.0, 1.0) for scale in scales)
+        tinted = any(color != (255, 255, 255, 255) for color in colors)
         return RenderBatch(
             texture=self.texture,
             destinations=destinations,
-            rotations=rotations,
-            scales=scales,
-            transforms_enabled=True,
-            colors=colors,
-            colors_enabled=True,
+            rotations=rotations if moved else [],
+            scales=scales if moved else [],
+            transforms_enabled=moved,
+            colors=colors if tinted else [],
+            colors_enabled=tinted,
             source_rects=[
                 None if region is None else Rect(*(int(side) for side in region))
                 for region in regions
@@ -230,8 +233,9 @@ class ShapeBatch:
     Attributes:
         kind: The primitive every row describes.
         instances: One row of `SHAPE_INSTANCE_FLOATS` floats per primitive,
-            in the layout documented above.
+            in the layout documented above. `NativeShapeRows` reach the GPU
+            without a Python value for each.
     """
 
     kind: ShapeKind
-    instances: Sequence[Sequence[float]]
+    instances: Sequence[Sequence[float]] | NativeShapeRows

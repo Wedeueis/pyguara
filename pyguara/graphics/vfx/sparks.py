@@ -40,7 +40,7 @@ class Sparks:
         Args:
             capacity: Maximum particles alive at once. A burst that would
                 exceed it drops the excess rather than growing, the same
-                way `ParticleSystem` does.
+                way `ParticleSystem` does. A pool of 0 draws nothing.
             rng: Random stream driving spread and speed jitter.
 
         Raises:
@@ -86,9 +86,13 @@ class Sparks:
             life: Seconds each particle lives.
             radius: Particle radius in pixels.
             gravity: Downward acceleration in pixels per second squared.
-            drag: Per-frame velocity retention; below 1.0 slows them down.
+            drag: Speed kept over each sixtieth of a second, at any frame
+                rate; below 1.0 slows them down.
             streak: Draw each particle as a short line along its velocity
                 instead of a dot -- right for rain splashes and embers.
+
+        Raises:
+            ValueError: If `drag` is negative or not finite.
         """
         # The random draws stay in Python: a burst takes three per spark
         # from the engine's seeded stream, and a replay restores that seed.

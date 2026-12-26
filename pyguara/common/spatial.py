@@ -102,6 +102,10 @@ class SpatialHash[K]:
         The order of the result is not defined. A caller that wants a
         particular one of several results must pick it (by distance, by
         id), not take the first.
+
+        Raises:
+            ValueError: If `radius` is negative or not a number, or spans more
+                cells than one query may.
         """
         return cast("list[K]", self._native.query_radius(center, radius, mask))
 

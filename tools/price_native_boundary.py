@@ -84,7 +84,7 @@ from pyguara.graphics.components.sprite import Sprite  # noqa: E402
 from pyguara.graphics.pipeline.batch import Batcher  # noqa: E402
 from pyguara.graphics.pipeline.render_system import RenderSystem  # noqa: E402
 from pyguara.graphics.pipeline.viewport import Viewport  # noqa: E402
-from pyguara.graphics.types import ShapeBatch  # noqa: E402
+from pyguara.graphics.types import RowBatch, ShapeBatch  # noqa: E402
 from pyguara.graphics.vfx.sparks import Sparks  # noqa: E402
 from pyguara.kits.action_combat import Health, Hurtbox  # noqa: E402
 from pyguara.kits.procgen import AdjacencyRule, generate_wfc  # noqa: E402
@@ -162,6 +162,7 @@ class _Camera:
     """No zoom, no offset, so screen space is world space."""
 
     zoom = 1.0
+    rotation = 0.0
 
     def screen_offset(self, _viewport: object) -> Vector2:
         """No offset."""
@@ -194,6 +195,9 @@ class _Sink:
         """Walk a shape batch."""
         len(batch.instances)
 
+    def render_rows(self, batch: RowBatch) -> None:
+        """Discard the rows."""
+
 
 def price_particles(live: int) -> Row | None:
     """Landed. Calibration row: predicted ceiling against achieved speedup."""
@@ -220,7 +224,7 @@ def price_particles(live: int) -> Row | None:
         lambda: pools[False].render(sink, camera)  # type: ignore[arg-type]
     )
     # The native path's whole remaining cost *is* its boundary: `update` is
-    # native and `pack_for_render`'s output is Python lists.
+    # native, and so is all of a renderer's work on the rows it hands over.
     cross_ms = measure(lambda: pools[True].update(DT)) + measure(
         lambda: pools[True].render(sink, camera)  # type: ignore[arg-type]
     )

@@ -82,6 +82,17 @@ pub(crate) fn check_query_span(widest_radius: f64, cell_size: f64) -> PyResult<(
     Ok(())
 }
 
+/// The bucket of a slot that is in none.
+const NOWHERE: usize = usize::MAX;
+
+/// Reject a radius below zero, whose square would find what is that far.
+pub(crate) fn check_radius(radius: f64) -> PyResult<()> {
+    if radius >= 0.0 {
+        return Ok(());
+    }
+    Err(PyValueError::new_err(format!("a radius must be 0 or more, got {radius}")))
+}
+
 /// The buckets one `Grid::neighbours_shared` query has visited.
 #[derive(Default)]
 pub(crate) struct Seen {
@@ -114,7 +125,7 @@ pub(crate) struct Grid {
     cell_size: f64,
     /// `buckets - 1`, so a hash becomes an index with one `&`.
     mask: usize,
-    /// Which bucket each slot's cell hashes to.
+    /// Which bucket each slot's cell hashes to, or `NOWHERE`.
     bucket_of: Vec<usize>,
     /// CSR row starts, `buckets + 1` long.
     offsets: Vec<u32>,
@@ -160,13 +171,9 @@ impl Grid {
 
     /// Index `count` positions, discarding any previous contents.
     ///
-    /// A non-finite coordinate is tolerated here rather than rejected,
-    /// although `check_position` rejects one on the way in: a removed
-    /// key's slot is parked at NaN, and a NaN cast to `i64` saturates to
-    /// 0, so such a slot lands in cell (0, 0)'s bucket. It cannot be
-    /// returned by a query -- its mask is zeroed, and every NaN distance
-    /// comparison is false anyway -- so the only cost is a slightly
-    /// fuller bucket.
+    /// A slot at NaN is left out: that is where a removed key's slot and a
+    /// dead agent's are parked. Cast to `i64` it would be cell 0, and every
+    /// slot that was ever freed would be looked through near the origin.
     pub(crate) fn build(&mut self, snap_x: &[f64], snap_y: &[f64], cell_size: f64) {
         let count = snap_x.len();
         self.cell_size = cell_size;
@@ -176,17 +183,23 @@ impl Grid {
 
         self.bucket_of.clear();
         self.bucket_of.reserve(count);
+        let mut live = 0;
         for slot in 0..count {
+            if snap_x[slot].is_nan() || snap_y[slot].is_nan() {
+                self.bucket_of.push(NOWHERE);
+                continue;
+            }
             let cx = self.cell_of(snap_x[slot]);
             let cy = self.cell_of(snap_y[slot]);
             self.bucket_of.push(self.bucket(cx, cy));
+            live += 1;
         }
 
         // Counting sort into CSR. `offsets[b + 1]` counts first, then the
         // prefix sum turns it into the end of bucket `b`.
         self.offsets.clear();
         self.offsets.resize(buckets + 1, 0);
-        for &bucket in &self.bucket_of {
+        for &bucket in self.bucket_of.iter().filter(|&&bucket| bucket != NOWHERE) {
             self.offsets[bucket + 1] += 1;
         }
         for index in 0..buckets {
@@ -194,7 +207,7 @@ impl Grid {
         }
 
         self.items.clear();
-        self.items.resize(count, 0);
+        self.items.resize(live, 0);
         self.cursor.clear();
         self.cursor.extend_from_slice(&self.offsets[..buckets]);
         // Slots land in increasing order within a bucket. Nothing depends
@@ -203,6 +216,9 @@ impl Grid {
         // make a native sweep reproducible against itself, which replay
         // comparisons rely on.
         for (slot, &bucket) in self.bucket_of.iter().enumerate() {
+            if bucket == NOWHERE {
+                continue;
+            }
             let at = self.cursor[bucket] as usize;
             self.items[at] = slot as u32;
             self.cursor[bucket] += 1;
@@ -365,5 +381,21 @@ impl Grid {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Grid;
+
+    #[test]
+    fn a_dead_slot_is_in_no_bucket() {
+        let mut grid = Grid::default();
+        let xs = [1.0, f64::NAN, 2.0, f64::NAN];
+        grid.build(&xs, &[1.0, f64::NAN, 2.0, 0.0], 64.0);
+        let mut found = Vec::new();
+        grid.visit_bucket(0, 0, &mut found);
+        assert_eq!(found, [0, 2]);
+        assert_eq!(grid.items.len(), 2);
     }
 }

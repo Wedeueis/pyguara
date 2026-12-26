@@ -82,6 +82,10 @@ nothing about it is bit-exact.
 - Sabotage: gravity applied before drag in `rust/src/sparks.rs` fails 7
   golden tests and 3 reference tests.
 
+Both effect pools move by `rust/src/drag.rs`, which lands a step of any length
+where steps of a sixtieth of a second would. The recordings and the references
+step by a sixtieth; `tests/test_effect_pools.py` holds the other rates to them.
+
 **`ParticleSystem` is the third**, and the same shape as `Sparks`:
 `tests/golden/particles.json` (eight scenarios, compared to 0.001),
 `tests/reference/particles.py`, and `tests/test_particles_reference.py`.
@@ -153,10 +157,11 @@ each held to something other than itself:
 - `place_table_rows`: `tests/integration/test_table_scene.py` compares the
   frame with the same picture drawn as `Sprite`s, pixel for pixel, on both
   renderers.
-- `points_near`: `tests/test_near.py` compares it with measuring every pair.
+- `NativePoints`, behind `near` and `Points`: `tests/test_near.py` compares it
+  with measuring every pair.
 
-It reads the columns through the buffer protocol and keeps no reference to them
-after the call.
+Both read the columns through the buffer protocol and keep no reference to them
+after the call. `NativePoints` keeps a copy.
 
 **The mixer is in two halves (`mixer.rs`, `mixer/engine.rs`).** The `Engine`
 is moved into the audio callback, where nothing may lock, allocate, free or

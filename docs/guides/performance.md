@@ -1974,6 +1974,31 @@ sort. Compare these numbers process by process.
 
 ---
 
+## Work repeated every tick
+
+Medians of 30 to 200 runs on 12 cores, 2026-12-24. Milliseconds, for the whole
+row's work each time.
+
+| | Before | After | What changed |
+| --- | ---: | ---: | --- |
+| 100 `SpatialHash` queries by the origin, after 19,000 of 20,000 keys were removed | 2.09 | 0.04 | A freed slot is in no bucket. They were all in the origin's |
+| `SpatialIndexSystem`, 2,000 entities standing still, and one query | 0.89 | 0.71 | Only what changed is inserted, so the grid is not built again |
+| `Table` of 50,000: remove 1,000 and add 1,000 | 0.85 | 0.31 | Rows are gathered into a second set of arrays, and the room is kept |
+| `near`, 5 questions of 100 centres about 50,000 points | 5.9 | 1.5 | `Points` are read and indexed once |
+| Drawing 5,000 sparks | 4.2 | 0.18 | The rows go to the GPU without a Python value for each |
+| Drawing 5,000 particles | 2.4 | 0.35 | Likewise, as a table's rows do |
+| `RapierEngine.raycast` through 50 bodies, 100 times | 4.9 | 0.18 | The nearest hit is looked for, not all of them |
+| `render_pose` of 1,000 transforms at rest, two parents up | 1.37 | 0.19 | It is the cached world transform |
+| `render_pose` of the same, their root moving | 1.53 | 1.61 | |
+| `get_components` of a registered pair, 5,000 entities | 2.47 | 0.97 | It reads the cached query, and builds its tuples from lists |
+| `ease()`, 10,000 times | 49 | 4.8 | The table of curves is made once |
+| 100 one-shot handlers fired among 5,000 others | 10.9 | 0.04 | A handler knows what it was subscribed to |
+| Measuring and drawing 200 `Label`s | 2.36 | 1.78 | The renderer remembers a string's size |
+
+Updating 5,000 sparks went from 0.013 to 0.025 ms, and 5,000 particles from
+0.031 to 0.034: a step may be of any length now, and costs a little more.
+`Transform` takes 312 bytes instead of 336, and `Entity` 533 instead of 558.
+
 ## Smaller measurements
 
 Figures that used to live in docstrings and comments, kept here because each

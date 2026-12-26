@@ -40,6 +40,7 @@ use pyo3::exceptions::{PyKeyError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
+use crate::sparks::NativeShapeRows;
 use crate::table::NativeTableRows;
 use crate::text::NativeFont;
 
@@ -2541,6 +2542,20 @@ impl NativeGpu {
             };
         }
         self.shader_step(effect, target, &[], uniforms, blend, None, None, Some((data, count)), &images)
+    }
+
+    /// `instanced`, with rows packed natively.
+    #[pyo3(signature = (effect, target, rows, uniforms, blend = 0))]
+    fn shape_rows(
+        &mut self,
+        effect: u32,
+        target: u32,
+        rows: PyRef<'_, NativeShapeRows>,
+        uniforms: &[u8],
+        blend: u8,
+    ) -> PyResult<()> {
+        let count = rows.rows.len() as u32;
+        self.instanced(effect, target, bytemuck::cast_slice(&rows.rows), count, uniforms, blend, Vec::new())
     }
 
     /// A filled rectangle with its top-left corner at `(x, y)`.

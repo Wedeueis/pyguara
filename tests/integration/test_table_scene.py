@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import enum
 import logging
 import math
 from dataclasses import dataclass, field
@@ -12,6 +13,7 @@ import numpy as np
 import pytest
 
 from pyguara.columnar import Table, TableView, adopt, atlas_frames, promote
+from pyguara.columnar.view import _batches
 from pyguara.common.components import Transform
 from pyguara.common.types import Color, Rect, Vector2
 from pyguara.ecs.component import BaseComponent
@@ -358,3 +360,50 @@ def test_a_saved_scene_leaves_its_tables_out_and_says_so(
     with caplog.at_level(logging.WARNING):
         assert serializer.save_scene(world.scene, "slot")
     assert "TableView is not saved" in caplog.text
+
+
+class Pose(enum.IntEnum):
+    STAND = 0
+    RUN = 1
+
+
+@dataclass
+class Posed:
+    position: Vector2
+    frame: Pose = Pose.STAND
+
+
+def test_a_frame_can_be_an_enum(world: _World) -> None:
+    table = Table(Posed)
+    table.add(Posed(Vector2(20, 20), Pose.RUN))
+    small, large = world.sprite(2, 2), world.sprite(10, 10)
+    _show(world.scene, table, small, large)
+    assert world.shoot()[20, 23].any()
+
+    @dataclass
+    class Wrong:
+        position: Vector2
+        frame: bool = False
+
+    with pytest.raises(TypeError, match="must be a int or IntEnum"):
+        TableView(Table(Wrong), [small])
+
+
+@pytest.mark.parametrize("turn", [0.0, 0.9])
+def test_rows_are_left_out_by_the_viewport_drawn_into(turn: float) -> None:
+    from pyguara.graphics.components.camera import Camera2D
+    from pyguara.graphics.pipeline.viewport import Viewport
+
+    class _Image:
+        width = height = 10
+
+    table = Table(Plain)
+    table.spawn(3, position=[(0, 0), (240, 0), (0, 240)])
+    camera = Camera2D(100, 100)
+    camera.position, camera.rotation = Vector2(0, 0), turn
+    view = TableView(table, [_Image()])  # type: ignore[list-item]
+    drawn = [
+        sum(batch.rows.count() for batch in _batches(view, 1.0, camera, viewport))
+        for viewport in (Viewport(0, 0, 100, 100), Viewport(0, 0, 500, 500))
+    ]
+    assert drawn == [1, 3]

@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from pyguara.common.types import Color, Vector2
-from pyguara.ecs.component import Component
+from pyguara.ecs.component import Component, instance_attributes
 from pyguara.log import get_logger
 from pyguara.prefabs.registry import ComponentRegistry
 from pyguara.studio.model.values import encode
@@ -432,13 +432,9 @@ def _instance_attribute_fields(
     except Exception:
         return []
 
-    instance_dict = getattr(probe, "__dict__", None)
-    if not instance_dict:
-        return []
-
     fields: list[FieldSchema] = []
-    for name, value in sorted(instance_dict.items()):
-        if name.startswith("_") or name in _HIDDEN_FIELDS or name in seen:
+    for name, value in sorted(instance_attributes(probe).items()):
+        if name in _HIDDEN_FIELDS or name in seen:
             continue
         declared = type(value) if value is not None else None
         fields.append(

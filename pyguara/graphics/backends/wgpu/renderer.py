@@ -18,6 +18,7 @@ from pyguara.graphics.backends.wgpu.frame import GpuFrame
 from pyguara.graphics.owned_cache import OwnedCache
 from pyguara.graphics.types import RenderBatch, RowBatch, ShapeBatch
 from pyguara.log import get_logger
+from pyguara.native import require_extension
 from pyguara.resources.font import Font
 from pyguara.resources.types import Texture
 
@@ -70,6 +71,7 @@ class WgpuRenderer:
         """
         self._frame = frame
         self._gpu = frame.gpu
+        self._native_rows = require_extension("the renderer").NativeShapeRows
         # The size the world is drawn at. Not the window's: with
         # `keep_aspect` the game renders at its configured size and the
         # graph scales that into the window, whose size the graph gives the
@@ -305,20 +307,21 @@ class WgpuRenderer:
             self._shapes = self._gpu.create_effect(
                 SHAPES.wgsl_source(), 0, SHAPES.uniform_bytes, list(SHAPES.floats)
             )
-        rows = np.asarray(batch.instances, dtype="<f4")
         width, height = self._gpu.current_size
+        uniforms = SHAPES.pack(
+            {
+                "u_projection": projection(width, height),
+                "u_smooth": 1.0 if self._gpu.smooth_shapes else 0.0,
+            }
+        )
+        into, blend = self._gpu.current_target, 2  # alpha, as shapes are blended
+        rows = batch.instances
+        if isinstance(rows, self._native_rows):
+            self._gpu.shape_rows(self._shapes, into, rows, uniforms, blend)
+            return
+        packed = np.asarray(rows, dtype="<f4")
         self._gpu.instanced(
-            self._shapes,
-            self._gpu.current_target,
-            rows.tobytes(),
-            len(rows),
-            SHAPES.pack(
-                {
-                    "u_projection": projection(width, height),
-                    "u_smooth": 1.0 if self._gpu.smooth_shapes else 0.0,
-                }
-            ),
-            2,  # alpha, as every shape is blended
+            self._shapes, into, packed.tobytes(), len(packed), uniforms, blend
         )
 
     def resize(self, width: int, height: int) -> None:

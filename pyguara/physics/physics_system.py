@@ -8,6 +8,7 @@ from pyguara.ecs.manager import EntityManager
 from pyguara.events.dispatcher import EventDispatcher
 from pyguara.physics.components import Collider, ExtraColliders, RigidBody
 from pyguara.physics.protocols import IPhysicsBody, IPhysicsEngine
+from pyguara.physics.types import BodyType
 
 
 class _Mirror:
@@ -23,6 +24,13 @@ class _Mirror:
         self.transform = transform
         self.position = transform.world_position
         self.rotation = transform.world_rotation
+
+
+def _interpolate(transform: Transform) -> None:
+    """Have a transform drawn between ticks, starting from where it is."""
+    transform.interpolate = True
+    transform.previous_position = transform.position
+    transform.previous_rotation = transform.rotation
 
 
 class PhysicsSystem:
@@ -176,6 +184,9 @@ class PhysicsSystem:
                     body.continuous,
                 )
                 mirror.body_type = body.body_type
+                moves = body.body_type is not BodyType.STATIC
+                if moves and not mirror.transform.interpolate:
+                    _interpolate(mirror.transform)
                 # Its mass is applied along with its shapes.
                 self._stale_shapes.add(entity_id)
         for entity_id in self._stale_shapes:
@@ -245,9 +256,9 @@ class PhysicsSystem:
         # display not locked to that rate. Opt in here rather than asking
         # every game to remember: the system that makes a transform
         # fixed-stepped is the one that knows it needs interpolating.
-        transform.interpolate = True
-        transform.previous_position = transform.position
-        transform.previous_rotation = transform.rotation
+        # A static body does not move, so there is nothing to draw between.
+        if rb.body_type is not BodyType.STATIC:
+            _interpolate(transform)
 
         body_handle = self._engine.create_body(
             entity.id,

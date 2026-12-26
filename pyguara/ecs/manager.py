@@ -874,6 +874,9 @@ class EntityManager:
     ) -> Iterator[tuple[Component, ...]]:
         """Iterate component tuples for entities carrying all the given types.
 
+        A combination given to `register_cached_query()` is read from the
+        cache.
+
         Args:
             *component_types: Component classes the entity must all carry.
                 Overloads give precise tuple types for two to four arguments.
@@ -900,7 +903,10 @@ class EntityManager:
         # semantics of consulting `_disabled` as iteration proceeds rather
         # than snapshotting it up front. Measured in
         # `docs/guides/performance.md`; the eager difference was slower.
-        matching = self._matching_entity_ids(component_types)
+        cached = self._query_cache.get_cached(*component_types)
+        matching = (
+            self._matching_entity_ids(component_types) if cached is None else cached
+        )
         entity_ids: Iterable[str] = matching
         if self._disabled:
             entity_ids = filterfalse(self._disabled.__contains__, entity_ids)
@@ -914,7 +920,9 @@ class EntityManager:
                     detached != self._detached and not _carries(entity, component_types)
                 ):
                     continue
-                yield tuple(entity._components[c_type] for c_type in component_types)
+                held = entity._components
+                # A list first: a generator is started and stopped for each.
+                yield tuple([held[c_type] for c_type in component_types])
         finally:
             self._stop_reading(matching)
 
@@ -924,7 +932,8 @@ class EntityManager:
         """Iterate `(entity, components)` pairs for entities carrying all types.
 
         Use instead of `get_components()` when the loop body also needs the
-        entity — its id, its tags, or to attach and detach components.
+        entity — its id, its tags, or to attach and detach components. It reads
+        the same cache.
 
         Args:
             *component_types: Component classes the entity must all carry.
@@ -945,7 +954,10 @@ class EntityManager:
         # semantics of consulting `_disabled` as iteration proceeds rather
         # than snapshotting it up front. Measured in
         # `docs/guides/performance.md`; the eager difference was slower.
-        matching = self._matching_entity_ids(component_types)
+        cached = self._query_cache.get_cached(*component_types)
+        matching = (
+            self._matching_entity_ids(component_types) if cached is None else cached
+        )
         entity_ids: Iterable[str] = matching
         if self._disabled:
             entity_ids = filterfalse(self._disabled.__contains__, entity_ids)
@@ -959,10 +971,8 @@ class EntityManager:
                     detached != self._detached and not _carries(entity, component_types)
                 ):
                     continue
-                components = tuple(
-                    entity._components[c_type] for c_type in component_types
-                )
-                yield entity, components
+                held = entity._components
+                yield entity, tuple([held[c_type] for c_type in component_types])
         finally:
             self._stop_reading(matching)
 
