@@ -128,6 +128,29 @@ class DIContainer:
             interface, implementation=implementation, lifetime=ServiceLifetime.SCOPED
         )
 
+    def register_factory(
+        self,
+        interface: type[TInterface],
+        factory: Callable[..., TInterface],
+        lifetime: ServiceLifetime = ServiceLifetime.SINGLETON,
+    ) -> DIContainer:
+        """Register a function that builds the service.
+
+        For what a constructor cannot say by itself: a choice between two
+        implementations, an argument that is no service.
+
+        Args:
+            interface: The type callers will request.
+            factory: Builds it. Its annotated parameters are injected, as a
+                constructor's are.
+            lifetime: How often it is called. By default once, when the
+                service is first asked for.
+
+        Returns:
+            This container, for chaining.
+        """
+        return self._register_service(interface, factory=factory, lifetime=lifetime)
+
     def register_instance(
         self, interface: type[TInterface], instance: TInterface
     ) -> DIContainer:

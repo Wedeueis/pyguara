@@ -282,9 +282,6 @@ class TestSchemaPanel:
 
             value: int = 0
 
-            def __post_init__(self) -> None:
-                BaseComponent.__init__(self)
-
         panel = SchemaPanel(core_registry)
         panel._resolve_schemas()
         core_registry.register(Late)

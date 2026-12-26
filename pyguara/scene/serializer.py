@@ -14,13 +14,11 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Callable
-from enum import Enum
 from typing import Any
 
 from pyguara.columnar.view import TableView
+from pyguara.common.codec import encode
 from pyguara.common.components import Transform, set_parent
-from pyguara.common.modifiers import ModifiableValue
-from pyguara.common.types import Vector2
 from pyguara.ecs.component import Component
 from pyguara.ecs.entity import Entity
 from pyguara.ecs.manager import EntityManager
@@ -39,6 +37,16 @@ A dunder-ish key rather than a plain `"path"`: component fields are written
 under their own names, and a component with a genuine `path: str` field
 would otherwise be indistinguishable from a resource handle.
 """
+
+
+def resource_reference(value: Any) -> Any:
+    """Encode a resource as its path, for `pyguara.common.codec.encode`.
+
+    Not field by field, which would describe a backend's surface instead of
+    what is needed to load it again.
+    """
+    return {RESOURCE_KEY: value.path} if isinstance(value, Resource) else NotImplemented
+
 
 TextureResolver = Callable[[str], Resource | None]
 """Turns a stored resource path back into a live resource, or None."""
@@ -408,20 +416,13 @@ class SceneSerializer:
             return data
 
         if dataclasses.is_dataclass(component) and not isinstance(component, type):
-            result: dict[str, Any] = {}
-            for field in dataclasses.fields(component):
-                value = getattr(component, field.name)
-                # Skip private fields, and state a system keeps, which no
-                # constructor takes.
-                if field.name.startswith("_") or not field.init:
-                    continue
-                result[field.name] = self._serialize_value(value)
+            result: dict[str, Any] = encode(component, resource_reference)
             return result
 
         # Fallback: try to convert to dict
         if hasattr(component, "__dict__"):
             return {
-                k: self._serialize_value(v)
+                k: encode(v, resource_reference)
                 for k, v in component.__dict__.items()
                 if not k.startswith("_")
             }
@@ -457,44 +458,3 @@ class SceneSerializer:
             )
             return None
         return owner.id
-
-    def _serialize_value(self, value: Any) -> Any:
-        """Convert a value to a JSON-serializable form.
-
-        Args:
-            value: The value to encode.
-
-        Returns:
-            Its JSON-serializable form.
-        """
-        if isinstance(value, Vector2):
-            return {"x": value.x, "y": value.y}
-        # Every enum, not a list of the two the engine happened to ship
-        # first. A `LightType` -- or any enum a game declares -- took the
-        # dataclass arm below, came out as `{}`, and then failed the JSON
-        # encode outright: saving `guara_falcao` raised "Object of type
-        # LightType is not JSON serializable".
-        if isinstance(value, Enum):
-            return value.value
-        # Its base, which is the authored number. The modifiers stacked on
-        # top are runtime state -- a buff, a ring being worn -- put there
-        # by whatever applied them and re-applied the same way; writing
-        # them into a scene file would make a snapshot of one playthrough
-        # part of the level.
-        if isinstance(value, ModifiableValue):
-            return value.base
-        # Before the dataclass arm: a `Resource` subclass may well be one,
-        # and encoding a texture field by field would store a backend
-        # surface rather than the path needed to load it again.
-        if isinstance(value, Resource):
-            return {RESOURCE_KEY: value.path}
-        if isinstance(value, (list, tuple)):
-            return [self._serialize_value(v) for v in value]
-        if isinstance(value, (set, frozenset)):
-            # Sorted, so the same scene writes the same file.
-            return sorted((self._serialize_value(v) for v in value), key=repr)
-        if isinstance(value, dict):
-            return {k: self._serialize_value(v) for k, v in value.items()}
-        if dataclasses.is_dataclass(value) and not isinstance(value, type):
-            return self._serialize_component(value)
-        return value

@@ -22,7 +22,7 @@ import click
 from pyguara.cli import version_resource
 from pyguara.cli.pack import bake_pack
 from pyguara.log import get_logger
-from pyguara.native import _MODULE_NAME
+from pyguara.native import MODULE_NAME
 
 logger = get_logger(__name__)
 
@@ -89,7 +89,7 @@ def _icon_for_host(icon: Path, workdir: Path, *, platform: str | None = None) ->
     return converted
 
 
-def _find_assets_folder(project_path: Path) -> Path | None:
+def find_assets_folder(project_path: Path) -> Path | None:
     """Find the assets folder relative to the project."""
     candidates = ["assets", "Assets", "resources", "Resources", "data", "Data"]
     project_dir = project_path.parent if project_path.is_file() else project_path
@@ -182,7 +182,7 @@ def _build_pyinstaller_args(
         # and merely being slower, with a 1000-agent flock back to 16 ms a
         # tick. Taken from `native.py`'s own constant rather than spelled
         # again, because a third spelling is a third thing to keep in step.
-        _MODULE_NAME,
+        MODULE_NAME,
         "numpy",
         "PIL",
         "PIL.Image",
@@ -439,7 +439,7 @@ def build(
     # Auto-detect assets folder if none specified
     assets_list = list(assets_dirs)
     if not assets_list:
-        detected_assets = _find_assets_folder(entry_point)
+        detected_assets = find_assets_folder(entry_point)
         if detected_assets:
             click.echo(
                 f"Auto-detected assets folder: {click.style(str(detected_assets), fg='cyan')}"

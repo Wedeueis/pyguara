@@ -178,10 +178,6 @@ class SlottedBody(BaseComponent):
     mass: float = 1.0
     _handle: Handle | None = None
 
-    def __post_init__(self) -> None:
-        """Initialise the base."""
-        BaseComponent.__init__(self)
-
 
 def test_a_clone_leaves_a_handle_that_cannot_be_copied() -> None:
     """The handle is left out, not copied and then dropped."""

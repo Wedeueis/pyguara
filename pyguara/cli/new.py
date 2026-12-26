@@ -116,7 +116,7 @@ class MainScene(Scene):
         entity.add_component(Transform(position=position))
         entity.add_component(Sprite(texture=self.load(str(ASSETS / f"{{name}}.png"))))
         entity.add_component(RigidBody(linear_damping=damping, fixed_rotation=True))
-        entity.add_component(Collider(dimensions=[48, 48]))
+        entity.add_component(Collider.box(48, 48))
 
     def fixed_update(self, fixed_dt: float) -> None:
         """Move the hero the way the keys point."""

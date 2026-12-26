@@ -509,7 +509,7 @@ class PlatformerSystem:
             origin,
             half_extents,
             delta,
-            body._remainder,
+            body.remainder,
             entity_id,
             step_height,
             layer,
@@ -551,7 +551,7 @@ class PlatformerSystem:
                     origin,
                     half_extents,
                     delta,
-                    body._remainder,
+                    body.remainder,
                     entity_id,
                     step_height,
                     layer,
@@ -569,7 +569,7 @@ class PlatformerSystem:
 
         # Back to origin space: the mover swept the collider's centre.
         transform.world_position = result.position - collider_offset
-        body._remainder = result.remainder
+        body.remainder = result.remainder
 
     def _push_if_pushable(
         self,

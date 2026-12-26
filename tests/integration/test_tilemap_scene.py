@@ -141,7 +141,6 @@ def test_a_floor_has_no_seams_at_any_zoom(
 ) -> None:
     """Wide enough to be several chunks, so their edges are in view too."""
     _show(world.scene, _write(tmp_path, _layer([[1] * 80] * 60)), Vector2(-200, -150))
-    assert world.scene.camera is not None
     world.scene.camera.zoom = zoom
     world.scene.camera.position = Vector2(83.3, 57.7)
 
@@ -200,7 +199,6 @@ def test_a_layers_opacity_offset_and_parallax_are_honoured(
 ) -> None:
     attributes = 'opacity="0.5" offsetx="16" offsety="8" parallaxx="0.5" parallaxy="1"'
     _show(world.scene, _write(tmp_path, _layer([[1]], attributes)))
-    assert world.scene.camera is not None
     world.scene.camera.position = Vector2(WIDTH / 2 + 20, HEIGHT / 2)
     shot = world.shoot()
 
@@ -213,7 +211,6 @@ def test_a_layers_opacity_offset_and_parallax_are_honoured(
 
 def test_only_the_chunks_in_view_are_kept(world: _World, tmp_path: Path) -> None:
     _show(world.scene, _write(tmp_path, _layer([[1] * 400] * 100)))
-    assert world.scene.camera is not None
     for x in range(0, 3000, 100):
         world.scene.camera.position = Vector2(x, 60)
         world.shoot()

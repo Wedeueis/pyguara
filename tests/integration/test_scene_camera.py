@@ -26,7 +26,6 @@ def scene() -> Iterator[Scene]:
 
 
 def _camera(scene: Scene) -> Camera2D:
-    assert scene.camera is not None
     return scene.camera
 
 

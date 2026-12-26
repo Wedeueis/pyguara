@@ -444,8 +444,6 @@ class GameScene(Scene):
         # picking, and the transform gizmo. Left unassigned, those used the
         # base class's untouched camera at the origin and drew the gizmo
         # hundreds of pixels from the entity it belonged to.
-        if self.camera is None:  # pragma: no cover - no renderer in the container
-            self.camera = Camera2D(WINDOW_WIDTH, WINDOW_HEIGHT)
         self._camera = self.camera
         self._camera_follow.set_camera(self._camera)
 

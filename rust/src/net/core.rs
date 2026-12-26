@@ -787,6 +787,7 @@ impl ClientCore {
     /// Hand raw bytes straight to the encrypted layer, skipping `renet`. Only
     /// tests use this, over a simulated network: it is how the suite proves a hostile invited peer
     /// loses only its own connection.
+    #[cfg(feature = "test-hooks")]
     pub fn inject_payload(&mut self, payload: &[u8]) -> bool {
         match self.netcode.generate_payload_packet(payload) {
             Ok((_, wire)) => {
@@ -911,6 +912,7 @@ impl Core {
         }
     }
 
+    #[cfg(feature = "test-hooks")]
     pub fn inject_payload(&mut self, payload: &[u8]) -> bool {
         match self {
             Core::Host(_) => false,

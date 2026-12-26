@@ -18,7 +18,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from pyguara.common.types import Vector2
-from pyguara.ecs.component import StrictComponent
+from pyguara.ecs.component import BaseComponent
 
 # A ray that hits nothing still reveals the empty air it crossed, so the
 # sweep reports the full length rather than dropping the sample.
@@ -26,7 +26,7 @@ RayCaster = Callable[[Vector2, Vector2], "tuple[Vector2, str | None] | None"]
 
 
 @dataclass(slots=True)
-class PulseEmitter(StrictComponent):
+class PulseEmitter(BaseComponent):
     """Tuning for one creature's two calls.
 
     Attributes:
@@ -52,10 +52,6 @@ class PulseEmitter(StrictComponent):
     def is_ready(self) -> bool:
         """Whether another pulse may be emitted."""
         return self.cooldown_remaining <= 0.0
-
-    def __post_init__(self) -> None:
-        """Initialise the StrictComponent state the dataclass __init__ skips."""
-        StrictComponent.__init__(self)
 
 
 @dataclass(slots=True)

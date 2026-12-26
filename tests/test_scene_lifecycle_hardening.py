@@ -15,7 +15,7 @@ from pyguara.ecs.component import BaseComponent
 from pyguara.events.dispatcher import EventDispatcher
 from pyguara.prefabs.registry import ComponentRegistry
 from pyguara.resources.types import Resource
-from pyguara.scene.base import Scene
+from pyguara.scene.base import Scene, SceneNotReadyError
 from pyguara.scene.manager import SceneManager
 from pyguara.scene.serializer import SceneSerializer
 from pyguara.scene.transitions import FadeTransition, TransitionConfig
@@ -222,9 +222,6 @@ class Path_(BaseComponent):
     data: dict[str, Any] = field(default_factory=dict)
     speed: float = 1.0
 
-    def __post_init__(self) -> None:
-        BaseComponent.__init__(self)
-
 
 class Stored:
     """A persistence manager that hands back what it is given."""
@@ -329,3 +326,12 @@ class TestSceneFiles:
         said = caplog.text
         assert "Entity 'bad': component 'Path_' is skipped" in said
         assert "no field(s) ['velocity']" in said
+
+
+@pytest.mark.parametrize("name", ["camera", "render_system", "prefab_factory"])
+def test_what_a_scene_draws_with_says_when_it_is_there(name: str) -> None:
+    scene = Scene("early")
+
+    assert not scene.has_camera
+    with pytest.raises(SceneNotReadyError, match=r"'early'.*on_enter"):
+        getattr(scene, name)

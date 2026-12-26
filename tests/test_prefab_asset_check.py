@@ -12,7 +12,7 @@ from pyguara.common.components import Tag
 from pyguara.ecs.component import BaseComponent
 from pyguara.ecs.manager import EntityManager
 from pyguara.prefabs import ComponentRegistry, PrefabChild, PrefabData, PrefabFactory
-from pyguara.resources.types import AudioClip, Texture
+from pyguara.resources.types import Texture
 
 
 class _Texture(Texture):
@@ -34,10 +34,6 @@ class Look(BaseComponent):
     """Test data: one texture field, typed as `Sprite.texture` is."""
 
     texture: Texture
-
-    def __post_init__(self) -> None:
-        """Initialise the BaseComponent state the dataclass `__init__` skips."""
-        BaseComponent.__init__(self)
 
 
 class _Textures:
@@ -150,8 +146,6 @@ def test_the_application_loads_textures_and_sounds_named_in_prefabs() -> None:
 
     application = create_headless_application()
     registry = application.container.get(ComponentRegistry)
-    for kind in (Texture, AudioClip):
-        assert kind in registry._type_converters
 
     factory = PrefabFactory(EntityManager(), registry)
     if not registry.has("Sprite"):

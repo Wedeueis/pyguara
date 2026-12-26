@@ -33,13 +33,3 @@ class ChildOf(BaseComponent):
     """
 
     parent_id: str = ""
-
-    def __post_init__(self) -> None:
-        """Initialise the base-class state the dataclass `__init__` skips.
-
-        Calls the base explicitly rather than via `super()`: with
-        `slots=True` the decorator returns a *new* class, and a
-        zero-argument `super()` still resolves against the discarded
-        original, raising TypeError on every instantiation.
-        """
-        BaseComponent.__init__(self)

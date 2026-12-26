@@ -35,9 +35,6 @@ RED, GREEN, BLUE = (255, 0, 0), (0, 255, 0), (0, 0, 255)
 class Plain(BaseComponent):
     position: Vector2
 
-    def __post_init__(self) -> None:
-        super().__init__()
-
 
 @dataclass
 class Leaf(BaseComponent):
@@ -53,9 +50,6 @@ class Leaf(BaseComponent):
     flip_y: bool = False
     visible: bool = True
     weight: float = 1.0
-
-    def __post_init__(self) -> None:
-        super().__init__()
 
 
 def _show(scene: Scene, table: Table[Any], *frames: Any, **how: Any) -> TableView:
@@ -106,7 +100,6 @@ def test_it_draws_what_the_same_sprites_draw(
     world: _World, zoom: float, turn: float, how: dict[str, Any]
 ) -> None:
     scene = world.scene
-    assert scene.camera is not None
     scene.camera.zoom, scene.camera.rotation = zoom, turn
     scene.render_alpha = 1.0
     textures = (world.sprite(14, 10, half=True), world.sprite(9, 9))

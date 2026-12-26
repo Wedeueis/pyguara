@@ -367,7 +367,7 @@ For advanced simulation, PyGuara runs the **Rapier** rigid body engine, in its n
 ### 1. Attaching Physical Components
 ```python
 from pyguara.physics.components import RigidBody, Collider
-from pyguara.physics.types import BodyType, ShapeType
+from pyguara.physics.types import BodyType
 
 # Create a dynamic falling circle
 ball = self.entity_manager.create_entity("ball")
@@ -375,8 +375,8 @@ ball.add_component(Transform(position=Vector2(400, 100)))
 # RigidBody carries mass and body type; friction/restitution live on the
 # Collider's PhysicsMaterial.
 ball.add_component(RigidBody(body_type=BodyType.DYNAMIC, mass=1.0))
-# Collider dimensions are [radius] for a circle, [width, height] for a box.
-ball.add_component(Collider(shape_type=ShapeType.CIRCLE, dimensions=[20.0]))
+# circle(radius), box(width, height), capsule(width, height), polygon(points).
+ball.add_component(Collider.circle(20))
 ```
 
 ### 2. Managing Static Ground Boundaries
@@ -387,7 +387,7 @@ ground.add_component(Transform(position=Vector2(400, 500)))
 # Static body does not move under gravity or collisions
 ground.add_component(RigidBody(body_type=BodyType.STATIC))
 # Box collider bounds
-ground.add_component(Collider(shape_type=ShapeType.BOX, dimensions=[800, 40]))
+ground.add_component(Collider.box(800, 40))
 ```
 
 ---

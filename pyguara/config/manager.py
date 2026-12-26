@@ -12,6 +12,7 @@ from pathlib import Path
 from types import UnionType
 from typing import Any, TypeVar, Union, get_args, get_origin, get_type_hints
 
+from pyguara.common.codec import decode, type_names
 from pyguara.common.files import write_atomic
 from pyguara.config.events import (
     OnConfigurationChanged,
@@ -19,7 +20,7 @@ from pyguara.config.events import (
     OnConfigurationSaved,
 )
 from pyguara.config.sections import SectionRegistry
-from pyguara.config.types import GameConfig, coerce_value, type_names
+from pyguara.config.types import GameConfig
 from pyguara.config.validation import (
     ConfigValidator,
     ValidationIssue,
@@ -663,8 +664,8 @@ class ConfigManager:
                     problems.append(f"no setting '{section_name}.{setting}'")
                     continue
                 try:
-                    typed.setdefault(section_name, {})[setting] = coerce_value(
-                        hints[setting], value
+                    typed.setdefault(section_name, {})[setting] = decode(
+                        value, hints[setting]
                     )
                 except ValueError as error:
                     problems.append(f"'{section_name}.{setting}': {error}")
@@ -861,7 +862,7 @@ class ConfigManager:
 
         if isinstance(target_type, type) and issubclass(target_type, Enum):
             try:
-                return coerce_value(target_type, raw)
+                return decode(raw, target_type)
             except ValueError as error:
                 self._log(ValidationSeverity.WARNING, f"Ignoring {variable}: {error}.")
                 return _UNPARSEABLE
@@ -971,9 +972,10 @@ def _type_mismatch(section: Any, setting: str, value: Any) -> str | None:
     """
     declared = get_type_hints(type(section))[setting]
     try:
-        typed = coerce_value(declared, value)
+        typed = decode(value, declared)
     except ValueError:
         return type_names(declared)
-    # What a file spells another way, a caller must give as it is.
-    fits = typed is value or type(typed) is type(value)
+    # What a file spells another way, a caller must give as it is. An int is
+    # a number to both.
+    fits = type(typed) is type(value) or (declared is float and type(value) is int)
     return None if fits else type_names(declared)

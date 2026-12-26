@@ -34,10 +34,6 @@ class Stats(BaseComponent):
     hp: int = 10
     speed: float = 1.0
 
-    def __post_init__(self) -> None:
-        """Initialise the BaseComponent state the dataclass `__init__` skips."""
-        BaseComponent.__init__(self)
-
 
 PREFABS = {
     "creature": PrefabData(

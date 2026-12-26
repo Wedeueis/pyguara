@@ -30,7 +30,6 @@ from pyguara.physics.character_mover import CharacterMover
 from pyguara.physics.components import Collider
 from pyguara.physics.events import OnVolumeEnter
 from pyguara.physics.trigger_volume import EntityTags, TriggerVolume
-from pyguara.physics.types import ShapeType
 from pyguara.scene.base import Scene
 from pyguara.tilemap import TileCollision, Tilemap, TilemapView
 from pyguara.ui import Label
@@ -76,7 +75,6 @@ class CryptScene(Scene):
         crypt.add_component(TileCollision())
         crypt.add_component(LightOccluder(reach=20))
 
-        assert self.camera is not None
         self.camera.set_bounds(tilemap.bounds)
         for start in tilemap.objects("start"):
             self.keeper = self._add_keeper(Vector2(start.x, start.y))
@@ -113,7 +111,7 @@ class CryptScene(Scene):
 
     def _add_keeper(self, position: Vector2) -> Entity:
         keeper = self._thing("keeper", "keeper", position, z_index=3)
-        keeper.add_component(Collider(dimensions=[18, 18]))
+        keeper.add_component(Collider.box(18, 18))
         keeper.add_component(TopDownBody(moved_elsewhere=True))
         keeper.add_component(EntityTags(tags={"keeper"}))
         keeper.add_component(
@@ -136,9 +134,7 @@ class CryptScene(Scene):
 
     def _add_coin(self, name: str, position: Vector2) -> None:
         coin = self._thing(name, "coin", position, z_index=1)
-        coin.add_component(
-            Collider(shape_type=ShapeType.CIRCLE, dimensions=[8], is_sensor=True)
-        )
+        coin.add_component(Collider.circle(8, is_sensor=True))
         coin.add_component(TriggerVolume(tags={"keeper"}))
         self.coins_left += 1
 

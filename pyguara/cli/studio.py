@@ -118,7 +118,7 @@ def instructions_command(
     # Imported for its side effect: the component vocabulary in the
     # generated file comes from the registry, which is empty until the
     # engine's own components are registered into it.
-    from pyguara.application.bootstrap import _register_core_components
+    from pyguara.application.bootstrap import register_core_components
     from pyguara.prefabs.registry import get_component_registry
     from pyguara.studio.agent.instructions import (
         build_instructions,
@@ -133,7 +133,7 @@ def instructions_command(
     project = project.resolve()
 
     registry = get_component_registry()
-    _register_core_components(registry)
+    register_core_components(registry)
 
     from pyguara.studio.agent.instructions import ShimKind, discover_facts
 
@@ -205,7 +205,7 @@ def _open_harness(
     """
     from pyguara.audio.audio_system import IAudioSystem
     from pyguara.audio.types import AudioBusType
-    from pyguara.cli.build import _find_assets_folder
+    from pyguara.cli.build import find_assets_folder
     from pyguara.resources.manager import ResourceManager
     from pyguara.studio.agent.harness import DEFAULT_OUT_DIR, open_headless
     from pyguara.studio.agent.saved_scene import SavedScene
@@ -233,7 +233,7 @@ def _open_harness(
     container = harness.application.container
     # A server has nobody listening to it.
     container.get(IAudioSystem).set_bus_muted(AudioBusType.MASTER, True)
-    assets = _find_assets_folder(project)
+    assets = find_assets_folder(project)
     if assets is not None:
         # Relative, as the paths in the project's own scene files are.
         container.get(ResourceManager).index_directory(assets.name)

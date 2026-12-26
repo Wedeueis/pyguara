@@ -346,50 +346,35 @@ three strategies are within noise of each other, and that cell moved around by
 
 ## Components
 
-### The `entity` slot, and why it is initialised per class
+### The `entity` property, and what creating a component costs
 
-`BaseComponent.__slots__` declares `entity`, but almost every component is a
-`@dataclass` whose generated `__init__` never chains to the base -- so the slot
-stays unset and reading `entity` before `on_attach` raises `AttributeError`.
-Around 35 modules work around this with a `__post_init__` that calls the base
-`__init__` by name. Four components had simply forgotten to.
+A component is a dataclass, whose generated `__init__` does not call the
+base's, so nothing sets the owner of a component that is attached to nothing.
+Each component once had a `__post_init__` for that alone. Now the slot
+`_entity` stays unset until the component is attached, and the property
+`entity` answers `None` until then.
 
-Fixing it once on the base class looks obviously right and is not. Both central
-options were implemented and measured, against the same tree, min of 7 rounds:
+`timeit`, best of nine rounds of 200,000, nanoseconds, 2026-12-24:
 
-**Construction, nanoseconds**
+| | A `__post_init__` each | A property |
+| --- | ---: | ---: |
+| `Bare()` (no fields) | 110 | 102 |
+| `Transform()` | 622 | 542 |
+| `Transform(position=...)` | 585 | 507 |
+| `Health(1, 2)` (dataclass) | 234 | 145 |
+| read `tag.name` | 13.5 | 11.9 |
+| read `transform.position` | 37.0 | 34.5 |
+| read `transform.world_position` | 69.2 | 63.4 |
+| read `transform.entity` | 14.6 | 31.3 |
 
-| | baseline | `__new__` on base | `__getattr__` on base |
-| --- | --- | --- | --- |
-| `Bare()` (no fields) | 196 | 383 | 195 |
-| `Transform()` | 1,116 | 1,357 | 1,190 |
-| `Transform(position=…)` | 1,254 | 1,619 | 1,304 |
-| `Health()` (dataclass) | 322 | 408 | 212 |
+Only reading `entity` itself got slower, which a system does rarely: a query
+hands it the entity. The other differences between reads are noise.
 
-**Attribute reads, nanoseconds** — what a system does thousands of times a frame
-
-| | baseline | `__getattr__` on base |
-| --- | --- | --- |
-| `tag.name` | 32.2 | 41.0 (+27%) |
-| `transform.entity` | 32.3 | 41.2 (+28%) |
-| `transform.position` (property) | 52.7 | 100.2 (**+90%**) |
-| `transform.world_position` (cached) | 84.9 | 131.1 (+54%) |
-
-`__new__` costs ~190 ns on every component ever constructed, and deleting the 35
-redundant `__post_init__` calls only buys ~95 ns of that back.
-
-`__getattr__` is free to construct -- and that is the trap. Defining it anywhere
-in a class's MRO takes CPython off the `PyObject_GenericGetAttr` fast path for
-every instance of that class, so *successful* attribute access gets slower
-whether or not the hook ever fires. A property read nearly doubles. Components
-are the most-read objects in the engine, so this trades a one-time cost at
-construction for a permanent tax on every frame: much the worse deal, and
-invisible unless you measure reads rather than construction.
-
-So the slot is still initialised per class, and the guard against forgetting is
-`tests/test_component_entity_slot.py`, which finds every `BaseComponent`
-subclass by reflection and fails naming the class and the line to add. A test
-costs nothing at runtime.
+Two other ways to do it once, on the base class, were measured earlier and
+are worse. `__new__` costs about 190 ns on every component created.
+`__getattr__` takes CPython off its fast path for every attribute of the
+class, whether or not it is ever called: `transform.position` went from 53 ns
+to 100 ns.
 
 ---
 
@@ -1260,6 +1245,12 @@ Working out what a prefab extends once, instead of at every spawn, took it
 from 48 us to 39 us per spawn (194 ms to 157 ms for the 4,000), 2026-12-24.
 The result is shared, so a component now copies any container it is given,
 and only that.
+
+One codec for prefabs, scene files, the configuration and Studio, and a
+component registry for each application, took it from 39 us to 33 us
+(156 ms to 133 ms), 2026-12-24. Asking the application's registry and then
+the shared one through a `ChainMap` had made it 45 us; two plain dictionary
+lookups cost nothing measurable.
 
 ### The cost of validating prefab data
 

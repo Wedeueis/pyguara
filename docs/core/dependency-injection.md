@@ -35,7 +35,14 @@ container.register_singleton(IRenderer, PygameBackend)
 container.register_scoped(ILevelCache, LevelCache)
 container.register_transient(IPathfinder, AStarPathfinder)
 container.register_instance(IConfig, loaded_config)   # pre-built object
+container.register_factory(ISaves, open_saves)        # built by a function
 ```
+
+`register_factory()` takes a function for what a constructor cannot say by
+itself: a choice between two implementations, or an argument that is no
+service. Its annotated parameters are injected like a constructor's. It is
+called once, when the service is first asked for, unless given another
+lifetime.
 
 `register_instance()` validates the object against the interface when that
 interface is a `@runtime_checkable` Protocol — the only registration that can

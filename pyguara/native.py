@@ -26,7 +26,7 @@ from typing import Any
 # top-level -- see `[tool.maturin]` in `pyproject.toml`. Spelled once here
 # because it is also what the error messages quote and what the `target/`
 # fallback registers in `sys.modules`.
-_MODULE_NAME = "pyguara.pyguara_core_rs"
+MODULE_NAME = "pyguara.pyguara_core_rs"
 
 STORE_NAME = "native"
 """What a replay records as the store it was made with.
@@ -76,7 +76,7 @@ def _candidate_paths() -> list[Path]:
 
 def _library_names(platform: str) -> tuple[str, str]:
     """Return the names of cargo's library and of the module Python imports."""
-    stem = _MODULE_NAME.rpartition(".")[2]
+    stem = MODULE_NAME.rpartition(".")[2]
     if platform == "win32":
         return f"{stem}.dll", f"{stem}.pyd"
     return f"lib{stem}.dylib" if platform == "darwin" else f"lib{stem}.so", f"{stem}.so"
@@ -90,8 +90,8 @@ def _load_library(library: Path) -> Any:
     """
     # The loader is named because one is chosen by suffix, and Python knows
     # neither `.dylib` nor `.dll` as an extension module's.
-    loader = importlib.machinery.ExtensionFileLoader(_MODULE_NAME, str(library))
-    spec = importlib.util.spec_from_file_location(_MODULE_NAME, library, loader=loader)
+    loader = importlib.machinery.ExtensionFileLoader(MODULE_NAME, str(library))
+    spec = importlib.util.spec_from_file_location(MODULE_NAME, library, loader=loader)
     if spec is None:
         raise ImportError(f"{library} cannot be described to the import system")
     module = importlib.util.module_from_spec(spec)
@@ -133,13 +133,13 @@ def _look_up() -> tuple[Any | None, str | None]:
     # tests patch. `import_module` checks `sys.modules` first and raises
     # on a None entry there.
     try:  # the wheel's extension, or one `uv sync` built
-        installed = importlib.import_module(_MODULE_NAME)
+        installed = importlib.import_module(MODULE_NAME)
     except ModuleNotFoundError:
         pass
     except ImportError as error:  # it is there, and does not link
-        _failures.append(f"{_MODULE_NAME}: {error}")
+        _failures.append(f"{MODULE_NAME}: {error}")
     else:
-        return installed, getattr(installed, "__file__", None) or _MODULE_NAME
+        return installed, getattr(installed, "__file__", None) or MODULE_NAME
 
     for library in _candidate_paths():  # a local `cargo build`
         if not library.exists():
@@ -149,7 +149,7 @@ def _look_up() -> tuple[Any | None, str | None]:
         except Exception as error:  # noqa: BLE001 - a stale or mismatched build
             _failures.append(f"{library}: {type(error).__name__}: {error}")
             continue
-        sys.modules.setdefault(_MODULE_NAME, module)
+        sys.modules.setdefault(MODULE_NAME, module)
         return module, str(library)
 
     return None, None
@@ -178,7 +178,7 @@ def require_extension(needed_by: str) -> Any:
         f"{needed_by} needs the native extension, and it cannot be loaded. "
         f"An installed PyGuara ships it; in a checkout, build it with "
         f"`uv sync` or `make native`. Looked for an importable "
-        f"`{_MODULE_NAME}`, then:\n  {searched}"
+        f"`{MODULE_NAME}`, then:\n  {searched}"
     )
 
 

@@ -733,10 +733,10 @@ class TestComponentPurity:
     cannot drift back onto them unnoticed."""
 
     def test_both_components_are_strict(self) -> None:
-        from pyguara.ecs.component import StrictComponent
+        from pyguara.ecs.component import BaseComponent
 
-        assert issubclass(Animator, StrictComponent)
-        assert issubclass(AnimationStateMachine, StrictComponent)
+        assert issubclass(Animator, BaseComponent)
+        assert issubclass(AnimationStateMachine, BaseComponent)
 
     def test_neither_component_still_carries_its_behaviour(self) -> None:
         """A negative control for the test above: `issubclass` alone would

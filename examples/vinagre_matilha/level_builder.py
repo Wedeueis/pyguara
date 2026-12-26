@@ -33,7 +33,7 @@ from pyguara.kits.action_combat import Health
 from pyguara.kits.pack import PackMember, PackRole
 from pyguara.physics.components import Collider, RigidBody
 from pyguara.physics.trigger_volume import TriggerVolume
-from pyguara.physics.types import BodyType, ShapeType
+from pyguara.physics.types import BodyType
 from pyguara.spatial import SpatialTracked
 
 CELL_SIZE = 32.0
@@ -217,9 +217,7 @@ def _create_dog(
     entity.add_component(DogState())
     entity.add_component(WebbedFeet())
     entity.add_component(RigidBody(body_type=BodyType.KINEMATIC, fixed_rotation=True))
-    entity.add_component(
-        Collider(shape_type=ShapeType.CIRCLE, dimensions=[DOG_COLLIDER_RADIUS])
-    )
+    entity.add_component(Collider.circle(DOG_COLLIDER_RADIUS))
 
     if role is PackRole.FLANKER:
         assert blackboard is not None
@@ -250,21 +248,14 @@ def _create_jaguar(
     entity.add_component(JaguarState())
     entity.add_component(Health(current=health, max_health=health))
     entity.add_component(RigidBody(body_type=BodyType.KINEMATIC, fixed_rotation=True))
-    entity.add_component(
-        Collider(shape_type=ShapeType.CIRCLE, dimensions=[JAGUAR_COLLIDER_RADIUS])
-    )
+    entity.add_component(Collider.circle(JAGUAR_COLLIDER_RADIUS))
     return entity.id
 
 
 def _create_current_zone(entity_manager: EntityManager, rect: Rect) -> str:
     entity = entity_manager.create_entity()
     entity.add_component(Transform(position=rect.center_vec))
-    entity.add_component(
-        TriggerVolume(
-            shape_type=ShapeType.BOX,
-            dimensions=[float(rect.width), float(rect.height)],
-        )
-    )
+    entity.add_component(TriggerVolume.box(rect.width, rect.height))
     entity.add_component(CurrentZone())
     return entity.id
 
@@ -274,12 +265,7 @@ def _create_plate(
 ) -> str:
     entity = entity_manager.create_entity()
     entity.add_component(Transform(position=rect.center_vec))
-    entity.add_component(
-        TriggerVolume(
-            shape_type=ShapeType.BOX,
-            dimensions=[float(rect.width), float(rect.height)],
-        )
-    )
+    entity.add_component(TriggerVolume.box(rect.width, rect.height))
     entity.add_component(PressurePlate(required_count=required, log_entity_id=log_id))
     return entity.id
 
@@ -289,12 +275,7 @@ def _create_log(entity_manager: EntityManager, rect: Rect, cells: list[Cell]) ->
     entity.add_component(Transform(position=rect.center_vec))
     entity.add_component(LogGate(cells=cells))
     entity.add_component(RigidBody(body_type=BodyType.STATIC))
-    entity.add_component(
-        Collider(
-            shape_type=ShapeType.BOX,
-            dimensions=[float(rect.width), float(rect.height)],
-        )
-    )
+    entity.add_component(Collider.box(rect.width, rect.height))
     return entity.id
 
 

@@ -47,9 +47,6 @@ class Bag(BaseComponent):
     area: Rect | None = None
     stat: ModifiableValue | None = None
 
-    def __post_init__(self) -> None:
-        BaseComponent.__init__(self)
-
 
 @pytest.fixture
 def registry() -> ComponentRegistry:

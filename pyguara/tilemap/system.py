@@ -12,7 +12,7 @@ from pyguara.ecs.entity import Entity
 from pyguara.ecs.manager import EntityManager
 from pyguara.log import get_logger
 from pyguara.physics.components import Collider, ExtraColliders, RigidBody
-from pyguara.physics.types import BodyType, ShapeType
+from pyguara.physics.types import BodyType
 from pyguara.tilemap.components import TileCollision, TilemapView
 from pyguara.tilemap.layer import (
     EMPTY_GID,
@@ -121,8 +121,9 @@ def tile_colliders(
 
             for rect in layer.merged_rects(blocks, size):
                 colliders.append(
-                    Collider(
-                        dimensions=[float(rect.width), float(rect.height)],
+                    Collider.box(
+                        rect.width,
+                        rect.height,
                         offset=layer.offset
                         + Vector2(rect.x + rect.width / 2, rect.y + rect.height / 2),
                         one_way=one_way,
@@ -156,9 +157,7 @@ def _shaped(tilemap: Tilemap, layer: TileLayer) -> Iterator[Collider]:
                 x * tilemap.tile_width, y * tilemap.tile_height
             )
             for points in outlines[key]:
-                yield Collider(
-                    shape_type=ShapeType.POLYGON, points=list(points), offset=corner
-                )
+                yield Collider.polygon(list(points), offset=corner)
 
 
 def _tile_outlines(tilemap: Tilemap, gid: int, orientation: int) -> list[list[Vector2]]:

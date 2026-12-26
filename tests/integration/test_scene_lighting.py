@@ -45,7 +45,6 @@ class _Lit:
         self.manager.switch_to(name)
         scene = self.scenes[name]
         scene.render_system = RenderSystem(self.renderer)
-        assert scene.camera is not None
         scene.camera.set_viewport_size(WIDTH, HEIGHT)
         scene.camera.position = Vector2(WIDTH / 2, HEIGHT / 2)
         wall = scene.entity_manager.create_entity()
@@ -143,7 +142,6 @@ def test_the_software_renderer_draws_a_lit_scene_plainly() -> None:
     scene = Scene("cave")
     app.container.get(SceneManager).register(scene)
     scene.use_lighting(DARK)
-    assert scene.camera is not None
 
     scene.light(scene.camera)
     app.shutdown()

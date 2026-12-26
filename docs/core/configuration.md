@@ -140,9 +140,15 @@ are sensible. Call `validate()` for that.
 Values are coerced back to their declared types on load, which plain
 construction would not do:
 
-- `Color` is rebuilt from its `{"r": …, "g": …}` form.
+- `Color` is rebuilt from its `{"r": …, "g": …}` form, `[r, g, b]` or
+  `"#rrggbb"`.
 - Enums resolve from either a member name (`"DEBUG"`, `"wgpu"`) or a raw
   value (`10`, `"pygame"`).
+- The items of a list, a tuple or a dictionary, and the fields of a nested
+  dataclass, are read as what they are declared to be.
+
+The rules are those of a prefab or a scene file: `pyguara.common.codec` reads
+all of them.
 
 An unrecognised enum value falls back to the engine default and logs a warning
 rather than raising, so one bad line does not stop the game from starting.

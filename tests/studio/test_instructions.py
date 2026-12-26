@@ -550,12 +550,12 @@ class TestThisRepositoryIsInSync:
     """
 
     def test_the_instruction_files_are_up_to_date(self) -> None:
-        from pyguara.application.bootstrap import _register_core_components
+        from pyguara.application.bootstrap import register_core_components
         from pyguara.prefabs.registry import get_component_registry
 
         root = Path(__file__).resolve().parents[2]
         registry = get_component_registry()
-        _register_core_components(registry)
+        register_core_components(registry)
 
         drifts = check_instructions(root, build_instructions(root, registry=registry))
         assert not drifts, (

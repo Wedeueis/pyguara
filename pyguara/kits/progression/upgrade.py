@@ -14,7 +14,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 from pyguara.common.random import RandomStream, weighted_choice
-from pyguara.ecs.component import StrictComponent
+from pyguara.ecs.component import BaseComponent
 
 
 @dataclass(frozen=True)
@@ -42,7 +42,7 @@ class Upgrade:
 
 
 @dataclass(slots=True)
-class UpgradeRecord(StrictComponent):
+class UpgradeRecord(BaseComponent):
     """What an entity has taken, and how many times.
 
     Attributes:
@@ -51,16 +51,6 @@ class UpgradeRecord(StrictComponent):
     """
 
     taken: dict[str, int] = field(default_factory=dict)
-
-    def __post_init__(self) -> None:
-        """Initialise the StrictComponent state the dataclass __init__ skips.
-
-        Calls the base explicitly rather than via `super()`: with
-        `slots=True` the decorator returns a *new* class, and a
-        zero-argument `super()` still resolves against the discarded
-        original, raising TypeError on every instantiation.
-        """
-        StrictComponent.__init__(self)
 
 
 def times_taken(record: UpgradeRecord, key: str) -> int:

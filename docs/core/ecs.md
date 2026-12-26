@@ -11,16 +11,17 @@ PyGuara's ECS is built for worlds of thousands of entities. It has three parts:
 
 ## Components
 
-Components inherit from `BaseComponent`, or from `StrictComponent` — the same
-class under an older name, kept for the components already using it. They are
-almost always dataclasses.
+Components inherit from `BaseComponent` and are almost always dataclasses. A
+dataclass component needs no `__post_init__` for the engine's sake.
+(`StrictComponent` is the same class under another name. Deriving from it
+warns, and it will be removed.)
 
 ```python
 from dataclasses import dataclass
-from pyguara.ecs import StrictComponent
+from pyguara.ecs import BaseComponent
 
 @dataclass(slots=True)
-class Health(StrictComponent):
+class Health(BaseComponent):
     current: float = 100.0
     maximum: float = 100.0
 ```
@@ -33,7 +34,7 @@ class-definition time — import time, not review time. This used to be a
 
 ```python
 @dataclass(slots=True)
-class Velocity(StrictComponent):
+class Velocity(BaseComponent):
     dx: float = 0.0
     dy: float = 0.0
 
@@ -43,7 +44,8 @@ class Velocity(StrictComponent):
 
 Permitted on a component: lifecycle hooks (`__init__`, `__post_init__`,
 `on_attach`, `on_detach`), dunder methods, `@property` accessors,
-underscore-prefixed private helpers, and methods marked `@pure_query`.
+`@classmethod` constructors such as `Collider.box()`, underscore-prefixed
+private helpers, and methods marked `@pure_query`.
 Anything else belongs in a System, or in a free function beside the
 component.
 
@@ -55,7 +57,7 @@ another entity.
 
 ```python
 @dataclass(slots=True)
-class EntityTags(StrictComponent):
+class EntityTags(BaseComponent):
     tags: set[str] = field(default_factory=set)
 
     @pure_query

@@ -102,7 +102,7 @@ codegen-units = 1
 opt-level = 3
 
 [features]
-default = ["audio-output", "gamepads", "extension-module"]
+default = ["audio-output", "gamepads", "extension-module", "test-hooks"]
 # Leaves Python's symbols for the interpreter that loads the library to supply.
 # Off only for `make test-rust`, whose test program has to link a Python.
 extension-module = ["pyo3/extension-module"]
@@ -111,3 +111,6 @@ extension-module = ["pyo3/extension-module"]
 audio-output = ["dep:cpal"]
 # Gamepads are read. Off, none is ever connected.
 gamepads = ["dep:gilrs"]
+# What only the test suite calls: `NativeNetEndpoint._inject_payload`. On, so
+# that a checkout can always run its tests; the wheels are built without it.
+test-hooks = []

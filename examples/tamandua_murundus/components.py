@@ -1,6 +1,6 @@
 """Components for the clearing.
 
-Data only, per the StrictComponent rule -- the behaviour lives in
+Data only, per the BaseComponent rule -- the behaviour lives in
 `systems.py`.
 """
 
@@ -9,11 +9,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from pyguara.common.types import Vector2
-from pyguara.ecs.component import StrictComponent
+from pyguara.ecs.component import BaseComponent
 
 
 @dataclass(slots=True)
-class Tamandua(StrictComponent):
+class Tamandua(BaseComponent):
     """The player: an anteater with a tongue on a cooldown.
 
     Attributes:
@@ -34,13 +34,9 @@ class Tamandua(StrictComponent):
     tongue_range: float = 150.0
     tongue_arc: float = 1.7
 
-    def __post_init__(self) -> None:
-        """Initialise the StrictComponent state the dataclass skips."""
-        StrictComponent.__init__(self)
-
 
 @dataclass(slots=True)
-class Murundu(StrictComponent):
+class Murundu(BaseComponent):
     """A termite mound: a spawn anchor that can be broken.
 
     Attributes:
@@ -61,13 +57,9 @@ class Murundu(StrictComponent):
     feed_timer: float = 0.0
     glow_phase: float = 0.0
 
-    def __post_init__(self) -> None:
-        """Initialise the StrictComponent state the dataclass skips."""
-        StrictComponent.__init__(self)
-
 
 @dataclass(slots=True)
-class Insect(StrictComponent):
+class Insect(BaseComponent):
     """One interactive insect.
 
     D1 keeps a handful alive so the tongue has something to lash; D2
@@ -84,7 +76,3 @@ class Insect(StrictComponent):
     health: float = 1.0
     wobble: float = 0.0
     anchor: str | None = None
-
-    def __post_init__(self) -> None:
-        """Initialise the StrictComponent state the dataclass skips."""
-        StrictComponent.__init__(self)

@@ -114,7 +114,7 @@ class UIManager:
         first(TextInputEvent, self._on_text_input)
         first(MouseWheelEvent, self._on_wheel_event)
 
-    def dispose(self) -> None:
+    def shutdown(self) -> None:
         """Stop hearing input and drop every element. Safe to call twice.
 
         `Application` calls it as it shuts down. A manager made by hand on a

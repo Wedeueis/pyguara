@@ -127,7 +127,8 @@ The generated block below has the engine conventions. In addition:
   numbers, benchmark figures or test names, and at most 8 lines of
   prose. A comment may be longer, with the same three exclusions.
   `make lint` checks both; the standard is `docs/agents/docstrings.md`.
-- **Protocols, not ABCs**, for a new interface.
+- **Protocols, not ABCs**, for a new interface. How interfaces are named,
+  and which verb ends what: `docs/guides/Archictecture & Style Guide.md`, 2.2.
 - **Emit with `queue_event()` from a background thread**, never
   `dispatch()`.
 - **A scene has no container until `resolve_dependencies()` has run**,

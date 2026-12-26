@@ -9,14 +9,14 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from pyguara.audio.types import AudioPriority, SoundHandle
-from pyguara.ecs.component import StrictComponent
+from pyguara.ecs.component import BaseComponent
 
 if TYPE_CHECKING:
     pass
 
 
 @dataclass
-class AudioSource(StrictComponent):
+class AudioSource(BaseComponent):
     """Component for entities that can play audio.
 
     Attaches audio playback capability to an entity, allowing sounds
@@ -58,9 +58,7 @@ class AudioSource(StrictComponent):
     _auto_played: bool = field(default=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        """Initialize the component."""
-        super().__init__()
-        # Handle play_on_awake alias
+        """Take ``play_on_awake`` as another name for ``auto_play``."""
         if self.play_on_awake:
             self.auto_play = True
 
@@ -84,7 +82,7 @@ class AudioSource(StrictComponent):
 
 
 @dataclass
-class AudioListener(StrictComponent):
+class AudioListener(BaseComponent):
     """Component marking an entity as the audio listener.
 
     There should typically only be one AudioListener in a scene.
@@ -96,13 +94,9 @@ class AudioListener(StrictComponent):
 
     active: bool = True
 
-    def __post_init__(self) -> None:
-        """Initialize the component."""
-        super().__init__()
-
 
 @dataclass
-class AudioEmitter(StrictComponent):
+class AudioEmitter(BaseComponent):
     """Component for one-shot sound effects at a position.
 
     Unlike AudioSource which is for persistent/looping sounds,
@@ -119,10 +113,6 @@ class AudioEmitter(StrictComponent):
     volume: float = 1.0
     played: bool = False
     remove_after_play: bool = True
-
-    def __post_init__(self) -> None:
-        """Initialize the component."""
-        super().__init__()
 
 
 # --- Requesting playback -------------------------------------------

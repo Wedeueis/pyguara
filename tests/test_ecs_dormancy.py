@@ -9,31 +9,23 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from pyguara.ecs.component import StrictComponent
+from pyguara.ecs.component import BaseComponent
 from pyguara.ecs.manager import EntityManager
 from pyguara.ecs.pool import EntityPool, Poolable
 
 
 @dataclass(slots=True)
-class Alpha(StrictComponent):
+class Alpha(BaseComponent):
     """A marker component."""
 
     value: int = 0
 
-    def __post_init__(self) -> None:
-        """Initialise the StrictComponent state."""
-        StrictComponent.__init__(self)
-
 
 @dataclass(slots=True)
-class Beta(StrictComponent):
+class Beta(BaseComponent):
     """A second marker component."""
 
     value: int = 0
-
-    def __post_init__(self) -> None:
-        """Initialise the StrictComponent state."""
-        StrictComponent.__init__(self)
 
 
 def world_with(count: int = 3) -> tuple[EntityManager, list]:

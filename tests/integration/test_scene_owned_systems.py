@@ -152,7 +152,6 @@ def test_default_render_submits_visible_sprites_and_flushes(factory) -> None:
     hidden = scene.entity_manager.create_entity()
     hidden.add_component(Sprite(texture=texture, visible=False))
 
-    assert scene.render_system is not None
     backend = scene.render_system._backend
     calls = {"begin_frame": 0, "end_frame": 0, "render_batch": 0}
 
@@ -192,7 +191,6 @@ def _spy_submitted_positions(scene: _TestScene) -> list:
     """Capture each RenderCommand.world_position submitted this render(),
     since RenderSystem.flush() consumes/clears the queue before render()
     returns -- there's nothing left to inspect on the queue afterward."""
-    assert scene.render_system is not None
     positions: list = []
     original_push = scene.render_system._queue.push
 

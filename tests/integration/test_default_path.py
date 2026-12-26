@@ -120,7 +120,6 @@ def world(request: pytest.FixtureRequest) -> Iterator[_World]:
             return np.frombuffer(data, np.uint8).reshape(HEIGHT, WIDTH, 4)[..., :3]
 
     scene.render_system = RenderSystem(backend)
-    assert scene.camera is not None
     scene.camera.set_viewport_size(WIDTH, HEIGHT)
     scene.camera.position = Vector2(WIDTH / 2, HEIGHT / 2)
     yield _World(scene, photograph, kind)
@@ -302,7 +301,6 @@ def test_an_interpolated_turn_is_drawn_part_way(world: _World) -> None:
 
 @pytest.mark.parametrize("zoom", [2.0, 0.5])
 def test_zoom_sizes_sprites_as_it_spaces_them(world: _World, zoom: float) -> None:
-    assert world.scene.camera is not None
     world.scene.camera.zoom = zoom
     world.scene.camera.position = Vector2(100, 100)
     entity = world.scene.entity_manager.create_entity()
@@ -316,7 +314,6 @@ def test_zoom_sizes_sprites_as_it_spaces_them(world: _World, zoom: float) -> Non
 
 @pytest.mark.parametrize("zoom", [1.0, 1.3, 0.7, 1.77])
 def test_touching_sprites_leave_no_seam_at_any_zoom(world: _World, zoom: float) -> None:
-    assert world.scene.camera is not None
     world.scene.camera.zoom = zoom
     world.scene.camera.position = Vector2(80.4, 60.3)
     texture = world.sprite(16, 16)
@@ -330,7 +327,6 @@ def test_touching_sprites_leave_no_seam_at_any_zoom(world: _World, zoom: float) 
 
 
 def test_a_turned_camera_turns_the_picture(world: _World) -> None:
-    assert world.scene.camera is not None
     world.scene.camera.rotation = math.pi / 2
     entity = world.scene.entity_manager.create_entity()
     entity.add_component(Transform(position=Vector2(110, 60)))
@@ -378,7 +374,6 @@ def test_a_torch_lights_the_body_that_carries_it(world: _World) -> None:
     scene.render_alpha = 0.5
     left, top, right, bottom = _box(world.shoot())
 
-    assert scene.camera is not None
     offset = scene.camera.screen_offset(Rect(0, 0, WIDTH, HEIGHT))
     (light,) = lights.collect_lights_screen_space(1.0, offset, scene.render_alpha)
     assert (light.position.x, light.position.y) == ((left + right) / 2, 60)

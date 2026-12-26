@@ -15,13 +15,16 @@ Example:
 from pyguara.kits.platformer_movement.controller import (
     PlatformerController,
     PlatformerInput,
+    PlatformerState,
 )
 from pyguara.kits.platformer_movement.debug_draw import PlatformerProbeDebugRenderer
-from pyguara.kits.platformer_movement.system import PlatformerSystem
+from pyguara.kits.platformer_movement.system import PlatformerSystem, apply_knockback
 
 __all__ = [
     "PlatformerController",
     "PlatformerInput",
     "PlatformerProbeDebugRenderer",
     "PlatformerSystem",
+    "PlatformerState",
+    "apply_knockback",
 ]

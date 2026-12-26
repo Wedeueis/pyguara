@@ -34,10 +34,6 @@ class TilemapView(BaseComponent):
     visible: bool = True
     elapsed: float = 0.0
 
-    def __post_init__(self) -> None:
-        """Initialize base component state."""
-        super().__init__()
-
 
 @dataclass
 class TileCollision(BaseComponent):
@@ -61,7 +57,3 @@ class TileCollision(BaseComponent):
 
     # What the body was last built from.
     _built: tuple[object, ...] | None = field(default=None, repr=False)
-
-    def __post_init__(self) -> None:
-        """Initialize base component state."""
-        super().__init__()

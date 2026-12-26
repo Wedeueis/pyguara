@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from pyguara.ecs.component import StrictComponent
+from pyguara.ecs.component import BaseComponent
 
 
 @dataclass(slots=True)
-class SpatialTracked(StrictComponent):
+class SpatialTracked(BaseComponent):
     """Marks an entity for `SpatialIndexSystem` to track by world position.
 
     No physics body is required -- this is for gameplay entities a spatial
@@ -22,13 +22,3 @@ class SpatialTracked(StrictComponent):
     """
 
     mask: int = 0xFFFFFFFF
-
-    def __post_init__(self) -> None:
-        """Initialise the StrictComponent state the dataclass __init__ skips.
-
-        Calls the base explicitly rather than via `super()`: with
-        `slots=True` the decorator returns a *new* class, and a zero-argument
-        `super()` still resolves against the discarded original, raising
-        TypeError on every instantiation.
-        """
-        StrictComponent.__init__(self)

@@ -54,7 +54,7 @@ class TestTheSearchPath:
             (native._repository_root() / "pyproject.toml").read_text()
         )
 
-        assert config["tool"]["maturin"]["module-name"] == native._MODULE_NAME
+        assert config["tool"]["maturin"]["module-name"] == native.MODULE_NAME
 
     def test_an_installed_extension_wins_over_a_cargo_build(self) -> None:
         """Which matters because the two can disagree.
@@ -65,7 +65,7 @@ class TestTheSearchPath:
         what makes that documented rather than discovered -- the fix is
         `maturin develop`, not another `cargo build`.
         """
-        if importlib.util.find_spec(native._MODULE_NAME) is None:
+        if importlib.util.find_spec(native.MODULE_NAME) is None:
             pytest.skip("nothing installed; only a cargo build could answer")
         from_cargo = [path for path in native._candidate_paths() if path.exists()]
         if not from_cargo:
@@ -107,7 +107,7 @@ class TestAMissingExtension:
 
     @pytest.fixture
     def missing(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setitem(sys.modules, native._MODULE_NAME, None)  # type: ignore[arg-type]
+        monkeypatch.setitem(sys.modules, native.MODULE_NAME, None)  # type: ignore[arg-type]
         monkeypatch.setattr(native, "_candidate_paths", lambda: [])
         native.reset_lookup()
 
@@ -218,7 +218,7 @@ class TestLookingItUp:
     ) -> None:
         broken = tmp_path / f"libbroken{suffix}"
         broken.write_bytes(b"not a library")
-        monkeypatch.setitem(sys.modules, native._MODULE_NAME, None)  # type: ignore[arg-type]
+        monkeypatch.setitem(sys.modules, native.MODULE_NAME, None)  # type: ignore[arg-type]
         monkeypatch.setattr(native, "_candidate_paths", lambda: [broken])
         native.reset_lookup()
 

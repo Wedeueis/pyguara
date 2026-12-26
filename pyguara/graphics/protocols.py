@@ -915,7 +915,7 @@ class IRenderPass(Protocol):
 
     Render passes represent discrete stages of rendering (world, lighting,
     post-processing, UI). Each pass reads from input framebuffers and
-    writes to output framebuffers.
+    writes to output framebuffers. `BaseRenderPass` has all but `execute()`.
     """
 
     @property
@@ -928,6 +928,14 @@ class IRenderPass(Protocol):
         """Whether this pass should execute."""
         ...
 
+    @enabled.setter
+    def enabled(self, value: bool) -> None: ...
+
+    @property
+    def after_ui(self) -> bool:
+        """Whether this pass runs after the game's UI is composited."""
+        ...
+
     def execute(self, graph: Any) -> None:
         """Execute this render pass.
 
@@ -935,4 +943,12 @@ class IRenderPass(Protocol):
             graph: The RenderGraph orchestrating this pass: its buffers, and
                 the device it runs shaders on.
         """
+        ...
+
+    def on_resize(self, width: int, height: int) -> None:
+        """Take the window's new size."""
+        ...
+
+    def release(self) -> None:
+        """Give back what this pass holds on the GPU."""
         ...

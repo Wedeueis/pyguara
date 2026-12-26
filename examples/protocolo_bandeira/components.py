@@ -40,10 +40,6 @@ class Weapon(BaseComponent):
     spread: float = 0.0  # Angle spread in degrees
     cooldown: float = 0.0  # Current cooldown timer
 
-    def __post_init__(self) -> None:
-        """Initialize the component."""
-        super().__init__()
-
     @pure_query
     def can_fire(self) -> bool:
         """Whether the cooldown has elapsed. Reads only its own field."""
@@ -65,10 +61,6 @@ class EnemyAI(BaseComponent):
     target_position: Vector2 | None = None
     is_alerted: bool = False
 
-    def __post_init__(self) -> None:
-        """Initialize the component."""
-        super().__init__()
-
 
 @dataclass
 class Movement(BaseComponent):
@@ -77,10 +69,6 @@ class Movement(BaseComponent):
     velocity: Vector2 = field(default_factory=Vector2.zero)
     speed: float = 200.0
     facing_angle: float = 0.0  # Radians
-
-    def __post_init__(self) -> None:
-        """Initialize the component."""
-        super().__init__()
 
 
 @dataclass
@@ -91,10 +79,6 @@ class Score(BaseComponent):
     kills: int = 0
     wave: int = 1
 
-    def __post_init__(self) -> None:
-        """Initialize the component."""
-        super().__init__()
-
 
 @dataclass
 class ShooterSprite(BaseComponent):
@@ -103,10 +87,6 @@ class ShooterSprite(BaseComponent):
     color: Color = field(default_factory=lambda: Color(200, 200, 200))
     size: float = 20.0  # Radius
     shape: str = "circle"  # "circle", "triangle", "square"
-
-    def __post_init__(self) -> None:
-        """Initialize the component."""
-        super().__init__()
 
 
 @dataclass

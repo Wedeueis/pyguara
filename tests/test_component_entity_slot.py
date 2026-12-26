@@ -1,13 +1,8 @@
 """Every component reports `entity` as None before it is attached.
 
-`BaseComponent.__init__` assigns the `entity` slot, but a `@dataclass`
-component's generated `__init__` does not chain to it. So each
-component calls the base `__init__` from its `__post_init__`; one that
-forgets raises `AttributeError` on the first read of `entity`.
-
-This test finds every component by reflection, so a new one that
-forgets fails here. A central fix was measured and costs more; see
-`docs/guides/performance.md`.
+A `@dataclass` component's generated `__init__` does not call the base's, so
+`BaseComponent.entity` has to answer for one that nothing has set. This finds
+every component by reflection, whatever its constructor does.
 """
 
 import dataclasses
@@ -110,15 +105,4 @@ def test_reflection_found_the_components():
     "component", COMPONENTS, ids=lambda c: f"{c.__module__}.{c.__name__}"
 )
 def test_entity_reads_as_none_before_attach(component):
-    instance = _construct(component)
-
-    try:
-        entity = instance.entity
-    except AttributeError as exc:
-        pytest.fail(
-            f"{component.__module__}.{component.__name__} never initialises the "
-            f"`entity` slot ({exc}). Add a `__post_init__` calling "
-            f"`{component.__mro__[1].__name__}.__init__(self)`."
-        )
-
-    assert entity is None
+    assert _construct(component).entity is None

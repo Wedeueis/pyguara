@@ -1,5 +1,6 @@
 """Physics domain types and enumerations."""
 
+import math
 from dataclasses import dataclass
 from enum import Enum, auto
 
@@ -37,6 +38,20 @@ class ShapeType(Enum):
     SEGMENT = auto()
     POLYGON = auto()
     CAPSULE = auto()
+
+
+def checked_sizes(**sizes: float) -> list[float]:
+    """Return the sizes of a shape, in the order given.
+
+    Raises:
+        ValueError: If one is not a finite number above 0.
+    """
+    for name, size in sizes.items():
+        if not (math.isfinite(size) and size > 0):
+            raise ValueError(
+                f"the {name} of a shape must be a finite number above 0, got {size!r}"
+            )
+    return [float(size) for size in sizes.values()]
 
 
 class JointType(Enum):
