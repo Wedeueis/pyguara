@@ -76,6 +76,10 @@ gilrs = { version = "0.11", optional = true }
 # audio device (`rust/src/mixer.rs`) and Steam's `steam_api`, which the game
 # ships and the engine never does (`rust/src/steam.rs`).
 libloading = "0.8"
+# Waits for a datagram, which a timeout on the socket itself does not do safely
+# on Windows, nor finely enough on Linux. winit already brings it on Unix. Pure
+# Rust, MIT or Apache-2.0. See `rust/src/net/socket.rs`.
+rustix = { version = "1", features = ["event"] }
 # Text for the wgpu backend, in place of `pygame.font`: reads the font and
 # runs its TrueType hinting instructions as FreeType's v40 interpreter does,
 # so glyphs snap to the grid as they do under pygame. Pure Rust (Google's
@@ -93,12 +97,6 @@ ab_glyph_rasterizer = "0.1.10"
 # version winit uses, so it is the same library handle. See `rust/src/window.rs`.
 [target.'cfg(target_os = "linux")'.dependencies]
 xkbcommon-dl = { version = "0.4", features = ["x11"] }
-
-# Waits for a datagram with a finer clock than a socket's own timeout, which
-# Linux rounds up to a timer tick. winit already brings it. Pure Rust, MIT or
-# Apache-2.0. See `rust/src/net/socket.rs`.
-[target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["event"] }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 cpal = { version = "0.18", optional = true }

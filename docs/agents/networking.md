@@ -30,6 +30,12 @@ when an ack lands, so held-back acks leave it frozen at a good value. An earlier
 version of `tests/integration/test_net_udp.py` passed with the thread deliberately
 broken for both reasons.
 
+**Don't wait for a datagram with a timeout on the socket.** The thread asks `poll` for
+the time that is left, then reads without blocking. `SO_RCVTIMEO` corrupted the
+thread's stack on Windows, about once in 25 runs of 24 connections on a loaded
+machine, and in nearly every run when it was set anew for each wait. No test in the
+suite puts enough load on it to show that.
+
 **A host never accepts a position from a client, only commands**, and one per tick
 however many arrive. `velocity_of` runs on untrusted commands on the host, so it has to
 limit what it returns. Velocity must be a pure function of the command, or a replay has

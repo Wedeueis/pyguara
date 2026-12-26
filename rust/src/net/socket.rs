@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
 use super::link::{self, lock};
 
 pub type UdpCore = link::Core<SocketAddr>;
@@ -32,7 +34,6 @@ pub struct SocketThread {
 impl SocketThread {
     pub fn start(core: Arc<Mutex<UdpCore>>, bind: SocketAddr) -> std::io::Result<Self> {
         let socket = UdpSocket::bind(bind)?;
-        #[cfg(unix)]
         socket.set_nonblocking(true)?;
         let local_addr = socket.local_addr()?;
         let stop = Arc::new(AtomicBool::new(false));
@@ -65,33 +66,21 @@ fn run(core: &Mutex<UdpCore>, socket: &UdpSocket, stop: &AtomicBool) {
 
 /// The next datagram, waiting no longer than `wait` for one.
 ///
-/// By `poll`, whose clock is finer than a socket timeout's: Linux rounds that up
-/// to its timer tick, which can be longer than a network tick.
-#[cfg(unix)]
+/// By `poll`, never by a timeout on the socket (`SO_RCVTIMEO`). On Windows the
+/// result of a `recv` that had timed out was written over this thread's stack
+/// after it had returned, and the game crashed. On Linux the timeout is rounded
+/// up to a timer tick, which can be longer than a network tick.
 fn receive(
     socket: &UdpSocket,
     buffer: &mut [u8],
     wait: Duration,
 ) -> std::io::Result<(usize, SocketAddr)> {
-    use rustix::event::{PollFd, PollFlags, Timespec, poll};
-    let timeout = Timespec { tv_sec: 0, tv_nsec: wait.subsec_nanos().into() };
+    let timeout = Timespec { tv_sec: 0, tv_nsec: wait.subsec_nanos() as _ };
     if let Err(error) = poll(&mut [PollFd::new(socket, PollFlags::IN)], Some(&timeout)) {
         // The loop must not spin on an error that keeps coming.
         std::thread::sleep(wait);
         return Err(error.into());
     }
-    socket.recv_from(buffer)
-}
-
-/// The next datagram, waiting no longer than `wait` for one.
-#[cfg(not(unix))]
-fn receive(
-    socket: &UdpSocket,
-    buffer: &mut [u8],
-    wait: Duration,
-) -> std::io::Result<(usize, SocketAddr)> {
-    // No time at all would mean for ever.
-    socket.set_read_timeout(Some(wait.max(Duration::from_millis(1))))?;
     socket.recv_from(buffer)
 }
 
@@ -124,5 +113,27 @@ fn pump(core: &Mutex<UdpCore>, socket: &UdpSocket, stop: &AtomicBool) {
     };
     for (address, wire) in outgoing {
         let _ = socket.send_to(&wire, address);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_datagram_is_received_at_once_and_none_is_waited_for_no_longer_than_asked() {
+        let socket = UdpSocket::bind("127.0.0.1:0").expect("a free port");
+        socket.set_nonblocking(true).expect("it can be");
+        let mut buffer = [0u8; 16];
+        let began = Instant::now();
+        assert!(receive(&socket, &mut buffer, TICK).is_err());
+        assert!((TICK..TICK * 60).contains(&began.elapsed()), "waited {:?}", began.elapsed());
+
+        let here = socket.local_addr().expect("it is bound");
+        socket.send_to(b"hello", here).expect("it is open");
+        let began = Instant::now();
+        let heard = receive(&socket, &mut buffer, Duration::from_millis(900)).expect("it was sent");
+        assert_eq!((heard, &buffer[..5]), ((5, here), &b"hello"[..]));
+        assert!(began.elapsed() < Duration::from_millis(500));
     }
 }
