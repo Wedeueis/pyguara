@@ -128,6 +128,28 @@ batching actually comes from: a tilemap row, a crowd of identical particles.
 So give two sprites that overlap different depths, or different sort groups,
 if one has to be in front: at equal depth, submitting it later is not enough.
 
+## Isometric grids
+
+`pyguara.graphics.isometric.IsometricGrid` converts between a square grid with
+height and world positions. It is arithmetic only: drawing stays with the caller.
+
+```python
+from pyguara.graphics.isometric import IsometricGrid
+
+grid = IsometricGrid(tile_width=64, tile_height=32, step_height=12)
+feet = grid.to_world(3, 5, height=2)          # centre of the tile's top
+cell = grid.pick(camera.screen_to_world(mouse), height_of, max_height=8)
+```
+
+- **`depth(x, y)`** orders the drawing. Draw each column, then whatever stands on
+  it, in ascending depth, and near things cover far ones.
+- **`pick`** finds the column under a point, taking height into account: a tall
+  column in front wins over the tile it hides.
+- **`covering`** lists the columns that hide a tile, to fade them when a unit is
+  standing behind.
+
+`height_of(cell)` returns a cell's height, or `None` where there is no ground.
+
 ## Material System
 
 A material gives a sprite its own shader. Write it as a `SpriteShader`: one
