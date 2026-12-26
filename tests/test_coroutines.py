@@ -1,5 +1,7 @@
 """Tests for coroutine scripting system."""
 
+import math
+
 import pytest
 
 from pyguara.errors import ErrorHandlingStrategy
@@ -1372,6 +1374,41 @@ class TestFinish:
         door["open"] = True
         assert coroutine.finish()
         assert done == ["through"]
+
+    @pytest.mark.parametrize("nested", [False, True])
+    def test_a_condition_that_does_not_hold_is_asked_for_once(self, nested):
+        """Nothing changes it while the rest of the game stands still."""
+        asked = []
+
+        def waiting():
+            yield wait_for_seconds(5.0)
+            yield WaitWhile(lambda: asked.append(1) is None)
+
+        def script():
+            yield waiting()
+
+        coroutine = Coroutine(script() if nested else waiting())
+        assert not coroutine.finish()
+        assert len(asked) <= 2
+        assert not coroutine.done
+
+    def test_a_wait_without_end_is_not_passed(self):
+        def script():
+            yield WaitForSeconds(math.inf)
+
+        assert not Coroutine(script()).finish()
+
+    def test_any_number_of_frames_is_over_at_once(self):
+        def script():
+            yield WaitForFrames(1_000_000)
+            for _ in range(3):
+                yield again
+            return "end"
+
+        again = WaitUntil(lambda: True)
+        coroutine = Coroutine(script())
+        assert coroutine.finish()
+        assert coroutine.result == "end"
 
     def test_a_fixed_step_is_not_waited_for(self):
         manager = CoroutineManager()

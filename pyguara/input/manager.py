@@ -270,8 +270,7 @@ class InputManager:
         `gamepad` answers from the recording.
         """
         self.cancel_capture()
-        self.let_go()
-        self.reset_timing()
+        self._let_go_of_everything()
         self._gamepad_manager.begin_replay()
 
     def restore_time(self, seconds: float) -> None:
@@ -284,11 +283,15 @@ class InputManager:
 
     def end_replay(self) -> None:
         """Take input from the player again, with nothing held."""
+        self._let_go_of_everything()
+        self._gamepad_manager.end_replay()
+
+    def _let_go_of_everything(self) -> None:
+        """Let go of what is held, and forget what the window said is down."""
         self.let_go()
         self.reset_timing()
         self._taken.clear()
         self._window_down.clear()
-        self._gamepad_manager.end_replay()
 
     def shutdown(self) -> None:
         """Let go of the gamepads. Safe to call twice."""

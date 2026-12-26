@@ -5,6 +5,7 @@ import pytest
 from pyguara.animation.easing import EasingType
 from pyguara.animation.interpolation import decompose, interpolate, recompose
 from pyguara.animation.timeline import Timeline
+from pyguara.animation.tween import Tween
 from pyguara.animation.tweener import (
     PropertyPathError,
     Tweener,
@@ -441,3 +442,22 @@ class TestAPositionTweenIsRenderedSmoothly:
         tween_property(entity, "transform.rotation", 1.0, 1.0)
 
         assert entity.transform.interpolate is False
+
+
+@pytest.mark.parametrize("bound", [False, True])
+def test_one_stopped_before_its_first_update_is_dropped(world, bound: bool):
+    manager, entity = world
+    transform = entity.get_component(Transform)
+    if bound:
+        tween = Tween(Vector2(0, 0), Vector2(9, 0), duration=1.0)
+        tween.start()
+        bind_tween(entity, "transform.position", tween)
+    else:
+        tween = tween_property(entity, "transform.position", Vector2(9, 0), 1.0)
+    assert transform.interpolate
+
+    tween.stop()
+    TweenSystem(manager).update(0.1)
+
+    assert entity.get_component(Tweener).bindings == []
+    assert not transform.interpolate

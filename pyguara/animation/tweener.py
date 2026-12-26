@@ -274,6 +274,7 @@ def tween_property(
             apply=target.apply,
             path=path,
             interpolated=interpolated or _interpolate_position_tween(target),
+            ran=True,
         )
     )
     return tween
@@ -313,6 +314,7 @@ def bind_tween(
         apply=target.apply,
         path=path,
         interpolated=interpolated or _interpolate_position_tween(target),
+        ran=isinstance(animatable, Tween) and animatable.state is not TweenState.IDLE,
     )
     tweener.bindings.append(binding)
     return binding

@@ -311,8 +311,8 @@ data/sword.json: powr isn't a known field; did you mean 'power'?
 
 - **Every field is required**, and leaving the `with` rejects one nothing read.
   Ask `has(key)` or `optional_section(key)` for a field that may be left out.
-- `section`, `sections` and `named_sections` read nested objects. Use each in a
-  `with` of its own, or its unread fields go unnoticed.
+- `section`, `sections` and `named_sections` read nested objects. Their unread
+  fields are rejected as the outer `with` ends, or sooner in a `with` of their own.
 - `fields(allowed)` checks field names that the content chooses, such as the
   elements in `{"fire": 2, "ice": 1}`.
 - The sections inside a subclass are of that subclass, so a game can add readers

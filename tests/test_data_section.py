@@ -158,3 +158,45 @@ def test_a_file_is_read_from_a_mounted_pack(tmp_path: Path) -> None:
             assert section.whole("power") == 3
     finally:
         assets.unmount_all()
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda section: section.section("maker").text("name"),
+        lambda section: section.optional_section("maker").text("name"),
+        lambda section: [s.text("name") for s in section.sections("gems")],
+        lambda section: [
+            s.whole("add") for _, s in section.section("b").named_sections()
+        ],
+    ],
+)
+def test_an_unread_field_of_a_section_inside_is_a_mistake(read: Any) -> None:
+    """Whether or not the section was read in a `with` of its own."""
+    raw = {
+        "maker": {"name": "Ana", "nmae": 1},
+        "gems": [{"name": "ruby"}, {"name": "opal", "nmae": 1}],
+        "b": {"fire": {"add": 1, "nmae": 1}},
+    }
+    with (
+        pytest.raises(DataError, match=r"\.nmae isn't a known field"),
+        DataSection(raw, "sword.json") as section,
+    ):
+        for key in raw:
+            section.raw(key)
+        read(section)
+
+
+def test_a_section_may_be_asked_for_a_field_at_a_time() -> None:
+    with _of(size={"width": 3, "height": 4}) as section:
+        assert section.section("size").whole("width") == 3
+        assert section.section("size").whole("height") == 4
+
+
+def test_a_section_with_a_with_of_its_own_answers_for_itself() -> None:
+    with (
+        _of(size={"width": 3, "extra": 4}) as section,
+        pytest.raises(DataError, match="size.extra"),
+        section.section("size") as size,
+    ):
+        size.whole("width")

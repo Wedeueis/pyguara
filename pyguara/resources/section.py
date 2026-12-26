@@ -29,9 +29,10 @@ class DataError(ValueError):
 class DataSection:
     """One object of a data file, read in a `with`.
 
-    Leaving the `with` raises `DataError` for any field nothing read. The
-    sections inside it are of the same class, so a game can add readers for
-    its own kinds of value in a subclass.
+    Leaving the `with` raises `DataError` for any field nothing read, in it
+    or in a section inside it. One with a `with` of its own is checked as that
+    ends. The sections inside are of the same class, so a game can add readers
+    for its own kinds of value in a subclass.
 
     Example:
         with DataSection.open("data/sword.json") as section:
@@ -58,6 +59,9 @@ class DataSection:
             raise self.error("", "must be an object")
         self._raw: dict[str, Any] = raw
         self._seen: set[str] = set()
+        # The sections inside that were asked for, by where they are.
+        self._inside: dict[str, Self] = {}
+        self._entered = False
 
     @classmethod
     def open(cls, path: str | PathLike[str], source: str = "") -> Self:
@@ -103,6 +107,7 @@ class DataSection:
 
     def __enter__(self) -> Self:
         """Start reading."""
+        self._entered = True
         return self
 
     def __exit__(
@@ -112,12 +117,17 @@ class DataSection:
         traceback: TracebackType | None,
     ) -> None:
         """Reject any field nothing read, which is most likely a misspelling."""
-        if exc_type is not None:
-            return
+        if exc_type is None:
+            self._check_all_read()
+
+    def _check_all_read(self) -> None:
         for key in sorted(self._raw.keys() - self._seen):
             close = difflib.get_close_matches(key, self._seen, n=1)
             hint = f"; did you mean {close[0]!r}?" if close else ""
             raise self.error(key, f"isn't a known field{hint}")
+        for section in self._inside.values():
+            if not section._entered:
+                section._check_all_read()
 
     # Fields
 
@@ -271,12 +281,12 @@ class DataSection:
     # Objects
 
     def section(self, key: str) -> Self:
-        """Read a nested object.
+        """Read a nested object. Asked for again, it is the same section.
 
         Raises:
             DataError: If it is missing or not an object.
         """
-        return type(self)(self.raw(key), self._source, self._path(key))
+        return self._section(self.raw(key), key)
 
     def optional_section(self, key: str) -> Self | None:
         """Read a nested object, or return None if the field is not there."""
@@ -290,7 +300,7 @@ class DataSection:
                 object.
         """
         for index, item in enumerate(self._list(key)):
-            yield type(self)(item, self._source, self._path(f"{key}[{index}]"))
+            yield self._section(item, f"{key}[{index}]")
 
     def named_sections(
         self, allowed: Collection[str] | None = None
@@ -307,6 +317,13 @@ class DataSection:
             yield key, self.section(key)
 
     # Checks
+
+    def _section(self, raw: Any, key: str) -> Self:
+        found = self._inside.get(key)
+        if found is None:
+            found = type(self)(raw, self._source, self._path(key))
+            self._inside[key] = found
+        return found
 
     def _list(self, key: str) -> list[Any]:
         value = self.raw(key)

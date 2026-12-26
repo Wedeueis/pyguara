@@ -109,13 +109,14 @@ class WaitForFrames(WaitInstruction):
         """Count down one update.
 
         Args:
-            dt: Unused; this instruction is frame-counted, not timed.
+            dt: The seconds passed. Only what `Coroutine.finish` gives
+                matters: in that time every frame has come.
 
         Returns:
             True once the requested number of updates has passed.
         """
         self._remaining -= 1
-        return self._remaining <= 0
+        return self._remaining <= 0 or dt >= _FINISH_STEP
 
 
 class WaitForFixedUpdate(WaitInstruction):
@@ -258,6 +259,8 @@ class Coroutine:
         self._generator = generator
         self._fixed_ticker = fixed_ticker
         self._current_instruction: WaitInstruction | None = None
+        # How many times the body has been resumed.
+        self._resumed = 0
         self._is_complete = False
         # Whether the body is paused at a bare `yield`, which returns the time.
         self._awaits_time = False
@@ -358,6 +361,7 @@ class Coroutine:
 
         # Resume generator (may execute multiple times in one frame)
         while not self._stopped():
+            self._resumed += 1
             try:
                 if self._awaits_time:
                     self._awaits_time = False
@@ -425,14 +429,26 @@ class Coroutine:
         running.
 
         Args:
-            max_steps: How many updates to try before giving up.
+            max_steps: How many updates to try before giving up, for a wait
+                of the game's own that is not over at once.
 
         Returns:
             True if it finished, False if it is still waiting for something.
         """
+        before: tuple[Coroutine, int] | None = None
         for _ in range(max_steps):
             if not self.update(_FINISH_STEP):
                 return True
+            innermost = self
+            while innermost._nested_coroutine is not None:
+                innermost = innermost._nested_coroutine
+            now = (innermost, innermost._resumed)
+            # Asked again, one of these would only say the same.
+            if now == before and isinstance(
+                innermost._current_instruction, WaitUntil | WaitWhile | WaitForSeconds
+            ):
+                return False
+            before = now
         return self._is_complete
 
     def stop(self) -> None:

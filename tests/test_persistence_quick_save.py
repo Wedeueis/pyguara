@@ -231,3 +231,22 @@ def test_it_fits_a_scope_of_multi_scope_persistence(tmp_path: Path) -> None:
 
     assert scopes.store("character").load_data("slot1") == {"xp": 10}
     assert scopes.store("meta").load_data("slot1") is None
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_a_flush_after_closing_does_not_wait_for_a_worker_that_is_gone(
+    lost: bool,
+) -> None:
+    storage = RecordingStorage()
+    storage.fail = lost
+    saver, _ = saver_on(storage)
+    saver.request("character", {"level": 1})
+    assert saver.close(timeout=10) is not lost
+
+    answers: list[bool] = []
+    flushing = threading.Thread(
+        target=lambda: answers.append(saver.flush()), daemon=True
+    )
+    flushing.start()
+    flushing.join(5)
+    assert answers == [not lost]

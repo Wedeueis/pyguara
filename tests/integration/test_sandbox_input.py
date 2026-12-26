@@ -62,6 +62,24 @@ def test_a_key_held_when_the_window_loses_focus_is_let_go_of(
     assert len(released) == 1
 
 
+def test_a_replay_goes_on_when_the_window_loses_focus(
+    app: Application, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What is held is held by the recording, which lets go of it itself."""
+    heard: list[object] = []
+    app._event_dispatcher.subscribe(OnRawKeyEvent, heard.append)
+    app._event_dispatcher.subscribe(WindowFocusEvent, heard.append)
+    app._input_manager.process_event(KeyDownEvent(key_code=keys.A))
+    app._event_dispatcher.process_queue()
+    heard.clear()
+    monkeypatch.setattr(app._replay, "_controls", object())
+
+    _feed(app, monkeypatch, WindowFocusEvent(focused=False))
+    app._event_dispatcher.process_queue()
+
+    assert [type(event) for event in heard] == [WindowFocusEvent]
+
+
 def test_the_mouse_is_in_the_games_pixels(
     app: Application, monkeypatch: pytest.MonkeyPatch
 ) -> None:

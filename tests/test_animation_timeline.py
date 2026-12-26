@@ -287,3 +287,20 @@ def test_a_looping_timeline_of_instant_steps_does_not_spin_forever():
 
     assert timeline.update(0.016) is True
     assert len(calls) <= 4
+
+
+def test_one_started_again_as_it_ends_begins_on_the_next_update():
+    calls: list[str] = []
+    timeline = Timeline()
+
+    def again() -> None:
+        calls.append("ended")
+        timeline.start()
+
+    timeline.on_complete = again
+    timeline.call(lambda: calls.append("first")).start()
+
+    assert timeline.update(0.1) is True
+    assert calls == ["first", "ended"]
+    timeline.update(0.1)
+    assert calls == ["first", "ended"] * 2

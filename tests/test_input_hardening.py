@@ -17,7 +17,12 @@ from pyguara.events.input import (
 from pyguara.input import keys
 from pyguara.input.binding import KeyBindingManager
 from pyguara.input.coop import PlayerRouter
-from pyguara.input.events import GamepadAxisEvent, OnActionEvent, OnMouseEvent
+from pyguara.input.events import (
+    GamepadAxisEvent,
+    OnActionEvent,
+    OnMouseEvent,
+    OnRawKeyEvent,
+)
 from pyguara.input.gamepad import GamepadManager
 from pyguara.input.gestures import DoubleTap
 from pyguara.input.manager import InputManager
@@ -439,3 +444,34 @@ def test_the_mouse_moves_as_far_as_the_player_set() -> None:
     )
     assert (events[0].position, events[0].motion) == ((10, 20), (2.0, -3.0))
     assert events[1].modifiers == {64}
+
+
+def test_a_key_held_into_a_replay_is_not_let_go_of_during_it() -> None:
+    """Losing the window's focus lets go of what the window said was down."""
+    rig = Rig()
+    rig.action("walk", ActionType.HOLD, keys.D)
+    heard: list[bool] = []
+    rig.dispatcher.subscribe(OnRawKeyEvent, lambda e: heard.append(e.is_down))
+    rig.key(keys.D, True)
+    rig.manager.begin_replay()
+    rig.sent.clear()
+    heard.clear()
+
+    rig.manager.release_all()
+
+    assert rig.sent == [] and heard == []
+
+
+def test_a_press_taken_before_a_replay_takes_nothing_in_it() -> None:
+    """The release of a key pressed to be bound is swallowed, but only that one."""
+    rig = Rig()
+    rig.action("jump", ActionType.HOLD, keys.SPACE)
+    rig.manager.capture_binding("jump")
+    rig.key(keys.D, True)
+    rig.manager.begin_replay()
+    rig.sent.clear()
+
+    rig.key(keys.D, True)
+    rig.key(keys.D, False)
+
+    assert rig.sent == [("jump", 1.0), ("jump", 0.0)]
