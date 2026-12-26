@@ -247,10 +247,19 @@ class ConfigManager:
         window's title. The result is what profiles are layered over, as a
         loaded file is. Nothing is checked, and no event is dispatched.
 
+        A setting the environment gave for this launch keeps that value.
+
         Args:
             hook: Called with the live configuration.
         """
         hook(self._config)
+        for key, (_, wanted) in self._from_env.items():
+            section_name, setting = key
+            section_obj = self._config.get_section(section_name)
+            chosen = getattr(section_obj, setting)
+            if chosen != wanted:
+                self._from_env[key] = copy.deepcopy(chosen), wanted
+                setattr(section_obj, setting, copy.deepcopy(wanted))
         self._snapshot_base()
 
     def save(self, file_path: str | Path | None = None) -> bool:

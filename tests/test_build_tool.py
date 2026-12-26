@@ -1,14 +1,20 @@
 """Tests for the standalone game compiler tool."""
 
+import os
+import subprocess
 import sys
+from pathlib import Path
+from types import ModuleType
 
 import pytest
 from click.testing import CliRunner
 from PIL import Image
 
+import pyguara
 from pyguara import native
 from pyguara.cli.build import (
     _build_pyinstaller_args,
+    _describe_build,
     _icon_for_host,
     _path_separator,
     build,
@@ -272,3 +278,225 @@ def test_studio_is_kept_when_asked(tmp_path):
     """A build that wants the editor in it can keep it."""
     args = _default_args(tmp_path, include_studio=True)
     assert "pyguara.studio" not in args
+
+
+def _dry(*arguments: object) -> list[str]:
+    """The PyInstaller command of a dry run, one argument an item."""
+    result = CliRunner().invoke(build, [*map(str, arguments), "--dry-run"])
+    assert result.exit_code == 0, result.output
+    return result.output.splitlines()[-1].split(" ")
+
+
+def _package(root: Path) -> Path:
+    package = root / "my_game"
+    package.mkdir()
+    (package / "__init__.py").touch()
+    (package / "__main__.py").touch()
+    return package
+
+
+def test_a_package_is_named_and_found_as_one(tmp_path):
+    """What `pyguara new` makes: assets beside the package, not in it."""
+    package = _package(tmp_path)
+    for folder in ("assets", "locales"):
+        (tmp_path / folder).mkdir()
+    out = tmp_path / "dist"
+    for target in (package, package / "__main__.py"):
+        args = _dry(target, "-o", out)
+        assert args[args.index("--name") + 1] == "my_game"
+        assert args[args.index("--paths") + 1] == str(tmp_path)
+        assert args[3] == str(out / ".pyguara-build" / "launcher.py")
+        assert "my_game.__main__" in args
+        sep = _path_separator()
+        assert f"{tmp_path / 'assets'}{sep}assets" in args
+        assert f"{tmp_path / 'locales'}{sep}locales" in args
+
+
+def test_a_folder_in_the_project_keeps_its_place(tmp_path):
+    """So a path the code builds from its own is right in the bundle too."""
+    script = tmp_path / "game" / "main.py"
+    script.parent.mkdir()
+    script.touch()
+    inside, outside = script.parent / "data" / "levels", tmp_path / "art"
+    for folder in (inside, outside):
+        folder.mkdir(parents=True)
+    args = _dry(script, "-a", inside, "-a", outside)
+    sep = _path_separator()
+    assert f"{inside}{sep}data/levels" in args
+    assert f"{outside}{sep}art" in args
+
+
+class TestWhatTheBuildRecords:
+    @pytest.fixture(autouse=True)
+    def _no_repository_above(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+        monkeypatch.delenv("SOURCE_DATE_EPOCH", raising=False)
+
+    def test_the_commit_and_whether_it_was_changed(self, tmp_path):
+        def git(*arguments: str) -> str:
+            identity = ("-c", "user.name=t", "-c", "user.email=t@example.com")
+            done = subprocess.run(
+                ["git", "-C", str(tmp_path), *identity, *arguments],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            return done.stdout.strip()
+
+        git("init", "-q")
+        (tmp_path / "main.py").write_text("1\n")
+        git("add", "-A")
+        git("commit", "-qm", "one")
+        head = git("rev-parse", "HEAD")
+
+        (tmp_path / "dist").mkdir()
+        (tmp_path / "dist" / "untracked").touch()
+        clean = _describe_build("Game", "1.2.0", tmp_path)
+        assert (clean.commit, clean.modified) == (head, False)
+        (tmp_path / "main.py").write_text("2\n")
+        assert _describe_build("Game", "1.2.0", tmp_path).modified
+
+    def test_outside_a_repository_there_is_no_commit(self, tmp_path):
+        info = _describe_build("Game", None, tmp_path)
+        assert (info.version, info.commit, info.modified) == (None, None, False)
+        assert info.engine == pyguara.__version__
+
+    def test_the_time_can_be_fixed(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("SOURCE_DATE_EPOCH", "1766568600")
+        built = _describe_build("Game", None, tmp_path).built
+        assert built.isoformat() == "2025-12-24T09:30:00+00:00"
+
+
+class TestTheAssetCheck:
+    @pytest.fixture
+    def game(self, tmp_path):
+        for name in ("main.py", "assets/a.png", "assets/.keep", "fonts/f.ttf"):
+            path = tmp_path / name
+            path.parent.mkdir(exist_ok=True)
+            path.touch()
+        return tmp_path
+
+    def _check(self, game: Path, *names: str, options: tuple[str, ...] = ()):
+        listed = game / "assets.txt"
+        listed.write_text("# the list\n" + "".join(f"{name}\n" for name in names))
+        arguments = [str(game / "main.py"), "--check-assets", str(listed), "--dry-run"]
+        return CliRunner().invoke(build, [*arguments, *options])
+
+    def test_a_build_with_all_of_them_goes_ahead(self, game):
+        result = self._check(game, "assets/a.png")
+        assert result.exit_code == 0, result.output
+        assert "All 1 assets" in result.output
+
+    def test_one_without_stops_before_it_starts(self, game):
+        result = self._check(game, "assets/a.png", "fonts/f.ttf")
+        assert result.exit_code == 1
+        assert "1 of the 2 assets" in result.output
+        assert "fonts/f.ttf: it is not in the bundle" in result.output
+        assert "PyInstaller" not in result.output
+
+    def test_a_folder_or_a_file_given_by_hand_counts(self, game):
+        sep = _path_separator()
+        both = ("-a", str(game / "assets"), "-a", str(game / "fonts"))
+        assert self._check(game, "fonts/f.ttf", options=both).exit_code == 0
+        for source in ("fonts", "fonts/f.ttf", "fonts/*.ttf"):
+            data = ("--add-data", f"{game / source}{sep}fonts")
+            result = self._check(game, "fonts/f.ttf", options=data)
+            assert result.exit_code == 0, result.output
+        astray = ("--add-data", f"{game / 'fonts'}{sep}elsewhere")
+        assert self._check(game, "fonts/f.ttf", options=astray).exit_code == 1
+
+    def test_a_pack_leaves_hidden_files_out(self, game):
+        assert self._check(game, "assets/.keep").exit_code == 0
+        assert self._check(game, "assets/.keep", options=("--pack",)).exit_code == 1
+
+    def test_the_spelling_counts(self, game):
+        assert self._check(game, "assets/A.png").exit_code == 1
+
+
+class TestTheSplash:
+    def test_it_is_handed_on_with_what_closes_it(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "linux")
+        (tmp_path / "main.py").touch()
+        picture = tmp_path / "s.png"
+        picture.touch()
+        args = _dry(tmp_path / "main.py", "--splash", picture)
+        assert args[args.index("--splash") + 1] == str(picture)
+        assert "pyi_splash" in args
+
+    def test_macos_has_none(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "darwin")
+        (tmp_path / "main.py").touch()
+        picture = tmp_path / "s.png"
+        picture.touch()
+        assert "--splash" not in _dry(tmp_path / "main.py", "--splash", picture)
+
+    @pytest.mark.parametrize("tk", [None, ModuleType("_tkinter")])
+    def test_a_python_without_tk_is_told_before_the_build(
+        self, tmp_path, monkeypatch, tk
+    ):
+        monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.setattr("pyguara.cli.build._check_pyinstaller", lambda: True)
+        monkeypatch.setitem(sys.modules, "_tkinter", tk)
+        (tmp_path / "main.py").touch()
+        picture = tmp_path / "s.png"
+        picture.touch()
+        arguments = [str(tmp_path / "main.py"), "--splash", str(picture)]
+        result = CliRunner().invoke(build, [*arguments, "-o", str(tmp_path / "out")])
+        assert result.exit_code == 1
+        assert "--splash needs Tk" in result.output
+        assert not (tmp_path / "out").exists()
+
+
+GAME = """\
+from pathlib import Path
+
+import pyguara
+from pyguara import assets
+from pyguara.application.bootstrap import create_headless_application
+
+from .where import ASSETS
+
+create_headless_application().shutdown()
+print("asset:", assets.read_text(ASSETS / "level.txt"))
+print("own:", Path(__file__).parent.name, __name__)
+print("build:", pyguara.build_info(), "engine", pyguara.__version__)
+"""
+
+
+@pytest.mark.slow
+def test_a_built_package_runs_from_anywhere(tmp_path):
+    """The one test that builds a program, and starts it."""
+    pytest.importorskip("PyInstaller")
+    project, elsewhere = tmp_path / "project", tmp_path / "elsewhere"
+    for folder in (project, elsewhere):
+        folder.mkdir()
+    package = _package(project)
+    (package / "__main__.py").write_text(GAME)
+    (package / "where.py").write_text(
+        "from pathlib import Path\n"
+        "ASSETS = Path(__file__).resolve().parent.parent / 'assets'\n"
+    )
+    (project / "assets").mkdir()
+    (project / "assets" / "level.txt").write_text("one")
+    (project / "pyproject.toml").write_text('[project]\nversion = "1.2.0"\n')
+
+    out = tmp_path / "out"
+    command = [sys.executable, "-m", "pyguara.cli", "build", "my_game", "--console"]
+    environment = os.environ | {"GIT_CEILING_DIRECTORIES": str(tmp_path)}
+    built = subprocess.run(
+        [*command, "--pack", "-o", str(out)],
+        cwd=project,
+        env=environment,
+        capture_output=True,
+        text=True,
+    )
+    assert built.returncode == 0, built.stdout[-2000:] + built.stderr[-2000:]
+
+    program = (
+        out / "my_game" / ("my_game.exe" if sys.platform == "win32" else "my_game")
+    )
+    ran = subprocess.run([str(program)], cwd=elsewhere, capture_output=True, text=True)
+    assert ran.returncode == 0, ran.stdout[-2000:] + ran.stderr[-2000:]
+    assert "asset: one" in ran.stdout
+    assert "own: my_game __main__" in ran.stdout
+    assert f"build: 1.2.0 engine {pyguara.__version__}" in ran.stdout

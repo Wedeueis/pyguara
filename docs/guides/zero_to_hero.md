@@ -469,9 +469,10 @@ Build on the system you ship for: a Windows build is made on Windows.
 | --- | --- |
 | `-o`, `--output` | Where to put it. `dist/` by default |
 | `-n`, `--name` | The program's name |
-| `--onefile` | One file, which is slower to start |
+| `--onefile` | One file, which is slower to start; `--splash` shows a picture meanwhile |
 | `--icon` | The program's icon |
 | `-a`, `--assets` | A folder of assets to include, as often as needed |
+| `--check-assets` | Stop if an asset the game reads would be left out |
 | `--dry-run` | Show what would be done |
 
 `uv run pyguara build --help` has the rest, and

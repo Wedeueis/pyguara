@@ -1767,6 +1767,21 @@ kept. It saved a page or two on 256-pixel pages, but filled a cropped
 last page worst of the three (61% on the tiles at 1024) and took up to
 1.4 s for 400 sprites, from pruning its overlapping free rectangles.
 
+## Starting a built game
+
+What `--onefile` costs at each start, for a game of one scene with one sprite.
+From starting the program, on Linux with a warm disk cache; the best of three,
+which were within 0.06 s:
+
+| Bundle | On disk | The game's first line runs | Third frame |
+| --- | ---: | ---: | ---: |
+| Folder (default) | 147 MB | 0.06 s | 0.76 s |
+| `--onefile` | 53 MB | 0.63 s | 1.35 s |
+
+The 0.57 s is the unpacking, so it grows with the assets, and with a virus scanner
+that reads each file as it is written. The rest is the same: opening a window, the
+renderer and the sound card.
+
 ## The garbage collector
 
 CPython's cycle collector runs a **full** collection now and then, and a full

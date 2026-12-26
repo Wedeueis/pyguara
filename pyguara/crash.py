@@ -33,6 +33,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from types import TracebackType
 
+from pyguara.bundle import build_info, close_splash
+
 __all__ = [
     "CrashReporter",
     "clear_notes",
@@ -113,6 +115,9 @@ class CrashReporter:
             except Exception as error:  # noqa: BLE001 -- must not mask the crash
                 _say(f"The game crashed, and could not write a crash report: {error!r}")
             if self.dialog:
+                # One left up would cover the dialog.
+                with contextlib.suppress(Exception):
+                    close_splash()
                 _show_dialog(
                     self.app_name, _dialog_text(self.app_name, exc_value, report)
                 )
@@ -233,6 +238,12 @@ def _facts(app_name: str) -> list[tuple[str, str]]:
         ("platform", platform.platform()),
         ("frozen", str(bool(getattr(sys, "frozen", False)))),
     ]
+    try:
+        build = build_info()
+        if build is not None:
+            facts.append(("build", f"{build}, {build.built:%Y-%m-%d %H:%M} UTC"))
+    except Exception as error:  # noqa: BLE001 -- a fact, not the crash
+        facts.append(("build", f"unknown ({error!r})"))
     try:
         from pyguara import native
 

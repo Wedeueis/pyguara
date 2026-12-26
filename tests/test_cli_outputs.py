@@ -299,6 +299,7 @@ def test_a_build_deletes_only_its_own_files(
             (folder / "main.spec").write_text("generated", encoding="utf-8")
 
     monkeypatch.setattr("pyguara.cli.build._check_pyinstaller", lambda: True)
+    monkeypatch.setattr("pyguara.cli.build._commit", lambda folder: (None, False))
     monkeypatch.setattr("pyguara.cli.build.subprocess.run", run)
     monkeypatch.chdir(game)
     result = CliRunner().invoke(

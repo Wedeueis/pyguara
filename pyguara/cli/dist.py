@@ -9,11 +9,13 @@ Usage:
     pyguara dist icons logo.png --out build/icons
     pyguara dist steam --app-id 480 --depot-id 481 --content dist/MyGame
     pyguara dist itch --target studio/my-game --content dist/MyGame
+    pyguara dist github my_game --name MyGame
 """
 
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import shutil
 import stat
@@ -542,6 +544,125 @@ def steam_command(
         )
     if branch:
         click.echo(f"SetLive is {branch!r} -- this upload will go live on it.")
+
+
+_GITHUB_WORKFLOW = """\
+# Builds the game for Windows, macOS and Linux, each on its own system, since
+# PyInstaller cannot build for another. Written by `pyguara dist github`.
+name: Build the game
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{{{ matrix.system }}}}
+    runs-on: ${{{{ matrix.runner }}}}
+    strategy:
+      # One system failing says nothing about the others.
+      fail-fast: false
+      matrix:
+        include:
+          - {{ system: windows, runner: windows-latest }}
+          - {{ system: macos, runner: macos-latest }}
+          # An old one: the game runs on this distribution and any newer.
+          - {{ system: linux, runner: ubuntu-22.04 }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install the game and the build tools
+        run: python -m pip install {requirements}
+
+      - name: Build
+        run: |
+          {build}
+
+      # An artifact keeps no file permissions, and the program needs its own.
+      - name: Pack it, to keep it runnable
+        if: runner.os != 'Windows'
+        run: |
+          mkdir packed
+          tar -czf packed/{archive}-${{{{ matrix.system }}}}.tar.gz -C dist .
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: {archive}-${{{{ matrix.system }}}}
+          path: ${{{{ runner.os == 'Windows' && 'dist' || 'packed' }}}}
+          if-no-files-found: error
+"""
+
+_ARCHIVE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def _github_workflow(target: str, name: str, options: tuple[str, ...]) -> str:
+    """Return the workflow that builds `target` on each system.
+
+    Raises:
+        click.ClickException: If a value cannot go in the file as it is.
+    """
+    if not _ARCHIVE_NAME.fullmatch(name):
+        raise click.ClickException(
+            f"--name {name!r} goes in file names: use letters, digits, dots, "
+            f"hyphens and underscores"
+        )
+    command = shlex.join(["pyguara", "build", target, "--name", name, *options])
+    if "\n" in command or "${{" in command:
+        raise click.ClickException(
+            "a build option cannot hold a line break or ${{: GitHub would read it"
+        )
+    requirements = '"pyguara[build]"'
+    if Path("pyproject.toml").is_file():
+        requirements = f". {requirements}"
+    elif Path("requirements.txt").is_file():
+        requirements = f"-r requirements.txt {requirements}"
+    return _GITHUB_WORKFLOW.format(
+        requirements=requirements, build=command, archive=name
+    )
+
+
+@dist.command("github")
+@click.argument("target")
+@click.argument("options", nargs=-1)
+@click.option(
+    "--name", required=True, help="The program's name, and the downloads' too"
+)
+@click.option(
+    "-o",
+    "--out",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=Path(".github/workflows/build-game.yml"),
+    help="The workflow to write (default: .github/workflows/build-game.yml)",
+)
+@click.option("--force", is_flag=True, help="Replace the file if it is there")
+def github_command(
+    target: str, options: tuple[str, ...], name: str, out: Path, force: bool
+) -> None:
+    """Write a GitHub workflow that builds the game for each system.
+
+    Run it in the project's folder. TARGET is what `pyguara build` takes, from
+    there. What follows -- goes to that command, such as --pack. The workflow
+    runs on a tag such as v1.0.0, or by hand, and leaves a download for each.
+    """
+    if Path(target).is_absolute() or not Path(target).exists():
+        raise click.ClickException(
+            f"{target!r} must be the script or the package's folder, from the "
+            f"project's folder"
+        )
+    if out.exists() and not force:
+        raise click.ClickException(f"{out} exists; --force replaces it")
+    _write(out, _github_workflow(Path(target).as_posix(), name, options))
+    click.echo(f"Workflow written to {out}")
 
 
 @dist.command("itch")

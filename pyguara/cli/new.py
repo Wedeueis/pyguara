@@ -133,6 +133,8 @@ A game built on the [PyGuara](https://pypi.org/project/pyguara/) engine.
 
 ```bash
 python -m {package}
+pyguara run --reload        # and reload what changes while it runs
+pyguara build {package}     # a program that needs no Python; see dist/
 ```
 
 - `{package}/__main__.py` is the entry point: the window's title and size,

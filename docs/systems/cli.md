@@ -15,8 +15,10 @@ sub-commands:
 | Command | What it does |
 |---------|--------------|
 | `pyguara new`    | Create a project that runs: one scene, an entry point, an assets folder. |
+| `pyguara run`    | Run a game from its source, with settings for that launch. |
+| `pyguara doctor` | Check that this machine can run, build and develop a game. |
 | `pyguara build`  | Package a game into a standalone executable (wraps PyInstaller). |
-| `pyguara dist`   | Generate per-store upload scripts and platform icons. |
+| `pyguara dist`   | Generate per-store upload scripts, platform icons and a CI build for each system. |
 | `pyguara atlas`  | Pack a folder of sprites into atlas pages + JSON metadata, optionally trimmed. |
 | `pyguara sounds` | Build placeholder sound effects from a JSON recipe file, one `.wav` each. |
 | `pyguara i18n`   | `check` a game's locale files against the source language. See [Localisation](localisation.md#checking-the-files). |
@@ -66,11 +68,65 @@ one, `config/`, `saves/` and `logs/` are relative to the working directory.
 
 ---
 
-## `pyguara build`
-
-Compiles an entry script and its assets into a distributable bundle.
+## `pyguara run`
 
 ```bash
+pyguara run                                  # main.py, or the one package here
+pyguara run my_game --size 960x540 --reload
+pyguara run main.py --mute --seed 7 -- --level 3
+```
+
+Starts a game as `python -m my_game` or `python main.py` would, and gives it
+settings for this launch only. They go through the environment
+([Environment overrides](../core/configuration.md#environment-overrides)), so
+they win over the game's file and its `configure`, and are never saved. What
+follows `--` is the game's own.
+
+| Option | What it sets |
+|--------|--------------|
+| `--backend` | `display.backend`: `wgpu` or `pygame` |
+| `--size WxH` | `display.screen_width` and `screen_height` |
+| `--fullscreen`, `--windowed` | `display.fullscreen` |
+| `--mute` | `audio.muted` |
+| `--seed N` | `debug.rng_seed` |
+| `--log-level` | `debug.log_level` |
+| `--profile` | `debug.enable_profiler`, the [frame profiler](../core/application.md#the-frame-profiler) |
+| `--reload` | `debug.hot_reload`: assets and systems are [loaded again](dev.md) when their files change |
+| `--set section.setting=value` | Any other setting, as often as needed |
+| `--record-assets FILE` | Nothing: it lists what the game reads. See [below](#checking-the-assets) |
+
+---
+
+## `pyguara doctor`
+
+```text
+$ pyguara doctor
+ok  Python             3.12.10 on Linux-6.8.0-x86_64-with-glibc2.39
+ok  PyGuara            0.9.0 in /home/me/my-game/.venv/lib/python3.12/site-packages/pyguara
+ok  Native extension   .../pyguara/pyguara_core_rs.abi3.so
+ok  Graphics adapter   Vulkan: NVIDIA GeForce RTX 3050
+ok  Desktop            WAYLAND_DISPLAY=wayland-0
+--  Sound              games run silent: ALSA could not open "default"
+--  PyInstaller        for pyguara build
+                       -> pip install "pyguara[build]"
+```
+
+It opens the graphics adapter and the sound card, and looks for each extra and,
+in a checkout of the engine, for the Rust toolchain. `--` is something only some
+games or commands want. `!!` is something no game runs without, and then the
+command exits with 1.
+
+---
+
+## `pyguara build`
+
+Compiles a game and its assets into a distributable bundle. It takes the
+script, or the package's folder:
+
+```bash
+# what `pyguara new` made, from the project's folder: dist/my_game/
+pyguara build my_game
+
 # onedir bundle (default) into dist/
 pyguara build examples/guara_falcao/main.py --output dist/guara_falcao
 
@@ -93,15 +149,72 @@ uv sync --extra build      # or: pip install -e .[build]
 
 ### Asset bundling
 
-With no `-a/--assets`, `build` looks next to the entry script for a folder
-named `assets`, `resources`, or `data` (any case) and bundles the first it
-finds. Pass `-a` one or more times to be explicit; each becomes a PyInstaller
-`--add-data` entry preserving the folder name at runtime.
+With no `-a/--assets`, `build` looks next to the entry script, or next to the
+package, for a folder named `assets`, `resources`, or `data` (capitalised or
+not) and bundles the first it finds, and `locales` if there is one. Pass `-a` one
+or more times to be explicit.
+
+A folder keeps its place in the project: one at `data/levels` beside the
+script is at `data/levels` in the bundle, so a path the code builds from
+`Path(__file__)` is right in both. A folder from outside the project goes in under
+its own name.
 
 A default set of hidden imports (the native extension, `numpy`, `PIL`,
 `msgpack`, and `pygame` where it is installed) is always passed so the frozen
 build finds the engine's backends; add project-specific ones with
 `--hidden-import`. `pyguara.studio` is left out; `--with-studio` keeps it.
+
+### Checking the assets
+
+A file the bundle leaves out is an error only when the game asks for it, which
+may be hours in. So play with recording on, and commit the list:
+
+```bash
+pyguara run --record-assets assets.txt
+pyguara build my_game --check-assets assets.txt
+```
+
+Each recorded run adds the assets it read to the list, and drops those that no
+longer exist. The build then stops, before it does any work, if one of them
+would not be where the game looks for it. Capital letters count, as they do on
+a player's Linux and in a pack. The list names what was read through
+`pyguara.assets` and the engine's loaders; a plain `open()` is not seen.
+
+Recording also warns of files read by a path relative to the working directory.
+A built game is not started in the project's folder, so those will be missing
+whatever the bundle holds.
+
+### What the build knows about itself
+
+```python
+info = pyguara.build_info()      # None when run from source
+if info is not None:
+    label.set_text(f"v{info}")   # v1.4.0 (3f2a91c)
+```
+
+`build_info()` gives the `name`, `version`, `commit`, whether tracked files were
+`modified` since it, the time it was `built` and the `engine` version. The
+version is `--game-version`, else `[project].version` in the nearest
+`pyproject.toml`. A crash report has it too. `SOURCE_DATE_EPOCH` fixes the time,
+for a build that must come out the same twice.
+
+### One file, and its start
+
+`--onefile` unpacks the whole bundle into a temporary folder at **every**
+start, so the player waits with nothing on the screen: 0.6 s for an empty game on
+the machine in [Performance](../guides/performance.md#starting-a-built-game), and
+more with more assets or a virus scanner. Prefer the default folder where a store
+or an installer delivers the game. Where it must be one file, show something:
+
+```bash
+pyguara build my_game --onefile --splash assets/title.png
+```
+
+The picture is up while the bundle unpacks and the engine starts, and the
+application closes it once the first frame is drawn. PyInstaller draws it with
+Tk, so the Python that builds needs Tk as a library: one from python.org has it,
+Debian and Ubuntu have it in `python3-tk`, and one that uv installed does not. On
+macOS there is no splash, and the option is ignored with a note.
 
 ### Asset packs
 
@@ -113,7 +226,7 @@ holds one asset file rather than hundreds:
 pyguara build main.py --pack
 ```
 
-- Each folder keeps its own name inside the pack (`assets/sprites/hero.png`),
+- Each folder keeps its place inside the pack (`assets/sprites/hero.png`),
   the path `--add-data` would have given the loose file. Paths the game's
   code builds, such as `Path(__file__).parent / "assets" / ...`, find it
   unchanged.
@@ -187,12 +300,12 @@ the switch in any later crash report.
 | Option | Default | Notes |
 |--------|---------|-------|
 | `-o, --output` | `dist/` | Bundle destination. |
-| `-n, --name` | entry-script stem | Executable / bundle name. |
+| `-n, --name` | the script's or package's | Executable / bundle name. |
 | `--onefile / --onedir` | `--onedir` | Single file vs. a directory. |
 | `--windowed / --console` | `--windowed` | Hide the OS console on launch. |
 | `--icon` | — | Any format Pillow reads; converted to the host's. |
 | `--bundle-id` | — | macOS bundle identifier, e.g. `com.studio.game`. |
-| `--game-version` | `pyproject.toml`'s | The version in the Windows file details. |
+| `--game-version` | `pyproject.toml`'s | The game's version: `pyguara.build_info()`, and the Windows file details. |
 | `--company` | — | Company name in the Windows file details. |
 | `--copyright` | — | Copyright line in the Windows file details. |
 | `-a, --assets` | auto-detect | Repeatable. Asset directories to bundle. |
@@ -201,6 +314,8 @@ the switch in any later crash report.
 | `--clean` | off | Wipe the PyInstaller cache first. |
 | `--debug` | off | `--debug=all`. |
 | `--pack` | off | Bake the asset folders into one `<name>.pak` instead of bundling them loose. |
+| `--check-assets` | — | Refuse a build without an asset on this list. |
+| `--splash` | — | A picture to show until the first frame. Not on macOS. |
 | `--with-studio` | off | Keep `pyguara.studio` in the build. |
 | `--dry-run` | off | Print the PyInstaller command and stop. Writes nothing. |
 
@@ -235,7 +350,9 @@ Windows given a `.png`, so a project with one `logo.png` could not be
 built there. Pass an already-correct file and it is used untouched.
 
 PyInstaller cannot cross-compile, so "the host" and "the target" are the
-same thing: a Windows `.exe` is built on Windows. `pyguara dist icons`
+same thing: a Windows `.exe` is built on Windows.
+[`pyguara dist github`](#pyguara-dist-github) has GitHub do it on each system.
+`pyguara dist icons`
 writes all three formats at once if you want them committed.
 
 Use `--dry-run` to see exactly what would be executed without needing
@@ -250,7 +367,7 @@ pyguara build main.py --onefile --dry-run
 ## `pyguara dist`
 
 Generates the per-store scripts that take a built game to players. It
-**writes scripts and never uploads**: that needs `steamcmd` or `butler`, a
+**writes files and never uploads**: that needs `steamcmd` or `butler`, a
 store account, and for Steam a Steam Guard code, none of which belongs
 inside a game engine.
 
@@ -258,6 +375,7 @@ inside a game engine.
 pyguara dist icons logo.png --out build/icons
 pyguara dist steam --app-id 480 --depot-id 481 --content dist/MyGame
 pyguara dist itch --target studio/my-game --content dist/MyGame --version 0.1.0
+pyguara dist github my_game --name MyGame -- --pack
 ```
 
 ### `pyguara dist icons`
@@ -320,6 +438,23 @@ matches none of `win`, `windows`, `mac`, `osx`, `linux`, `android` is
 **refused**, with the list in the error. Several in one name is fine, as
 butler's own example `win-linux-mac-stable` shows. With no `--channel`,
 the host platform's name is used.
+
+### `pyguara dist github`
+
+Writes `.github/workflows/build-game.yml`, which builds the game on Windows, macOS
+and Linux when a tag such as `v1.0.0` is pushed, or by hand, and leaves a
+download for each. Run it in the project's folder. What follows `--` goes to
+`pyguara build`.
+
+- It installs the project from its `pyproject.toml`, else `requirements.txt`, with
+  `pyguara[build]`.
+- The macOS and Linux downloads are `.tar.gz`: GitHub's own archives lose the
+  permission that makes the program runnable.
+- Linux builds on Ubuntu 22.04, so the game runs on that and anything newer.
+- The macOS build is for Apple silicon, and unsigned: macOS warns the player until
+  you sign it with an Apple developer account.
+
+The file is yours to edit. `--force` writes over it.
 
 ---
 

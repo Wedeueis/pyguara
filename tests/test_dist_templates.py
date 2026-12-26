@@ -16,7 +16,8 @@ from pathlib import Path
 
 import click
 import pytest
-from click.testing import CliRunner
+import yaml
+from click.testing import CliRunner, Result
 from PIL import Image
 
 from pyguara.cli import main
@@ -417,3 +418,56 @@ class TestSteamApi:
         result = self._invoke(built_game, tmp_path / "steam")
 
         assert "Note:" not in result.output
+
+
+class TestTheGitHubWorkflow:
+    @pytest.fixture
+    def project(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "my_game").mkdir()
+        return tmp_path
+
+    def _write(self, *arguments: str) -> Result:
+        return CliRunner().invoke(main, ["dist", "github", *arguments])
+
+    def test_it_builds_on_each_system_and_keeps_the_program_runnable(
+        self, project: Path
+    ) -> None:
+        (project / "pyproject.toml").touch()
+        options = ("--", "--pack", "--company", "Studio X")
+        result = self._write("my_game", "--name", "MyGame", *options)
+        assert result.exit_code == 0, result.output
+
+        text = (project / ".github/workflows/build-game.yml").read_text()
+        job = yaml.safe_load(text)["jobs"]["build"]
+        systems = {row["system"] for row in job["strategy"]["matrix"]["include"]}
+        assert systems == {"windows", "macos", "linux"}
+        steps = [step.get("run", "") for step in job["steps"]]
+        assert 'python -m pip install . "pyguara[build]"' in steps
+        assert (
+            "pyguara build my_game --name MyGame --pack --company 'Studio X'\n"
+        ) in steps
+        assert any("tar -czf packed/MyGame-${{ matrix.system }}" in s for s in steps)
+
+    def test_it_replaces_a_workflow_only_when_told(self, project: Path) -> None:
+        assert self._write("my_game", "--name", "A").exit_code == 0
+        again = self._write("my_game", "--name", "B")
+        assert again.exit_code == 1 and "--force" in again.output
+        assert self._write("my_game", "--name", "B", "--force").exit_code == 0
+
+    @pytest.mark.parametrize(
+        ("arguments", "said"),
+        [
+            (("gone", "--name", "A"), "from the"),
+            (("my_game", "--name", "My Game"), "goes in file names"),
+            (("my_game", "--name", "A", "--", "a\nb"), "line break"),
+            (("my_game", "--name", "A", "--", "${{ secrets.X }}"), "line break"),
+        ],
+    )
+    def test_what_would_not_work_is_refused(
+        self, project: Path, arguments: tuple[str, ...], said: str
+    ) -> None:
+        result = self._write(*arguments)
+        assert result.exit_code == 1
+        assert said in " ".join(result.output.split())
+        assert not (project / ".github").exists()

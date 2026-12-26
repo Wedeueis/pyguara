@@ -319,7 +319,8 @@ advice, not a veto.
 
 ## Environment overrides
 
-Applied after the file is read, so they win.
+For one launch, so they win over the file and over the game's `configure`, and
+`save()` leaves them out. `pyguara run` sets them from its options.
 
 Any setting in any section — including a game's own — is reachable as
 `PYGUARA_<SECTION>_<FIELD>`:
