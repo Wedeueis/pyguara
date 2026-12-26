@@ -301,7 +301,8 @@ class UdpTransport(NativeTransport):
 
         try:
             numeric = _look_up(host, port, socket.AI_NUMERICHOST)
-        except socket.gaierror:
+        except (socket.gaierror, ValueError):
+            # Not an address, nor perhaps a name: whoever looks it up says so.
             return _ResolvingTransport(lambda: _look_up(host, port), connect)
         return connect(numeric)
 
@@ -342,7 +343,7 @@ class _ResolvingTransport:
     def _run(self, look_up: Callable[[], _Address]) -> None:
         try:
             self._found = look_up()
-        except (OSError, UnicodeError) as error:
+        except (OSError, ValueError) as error:
             self._error = f"The host's name could not be looked up: {error}"
 
     def send(self, peer: int, channel: Channel, data: bytes) -> bool:

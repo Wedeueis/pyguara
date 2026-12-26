@@ -297,18 +297,27 @@ impl<Address> Core<Address> {
         Self(Box::new(side))
     }
 
-    pub fn on_datagram(&mut self, source: Address, datagram: &mut [u8]) {
-        if !self.is_fatal() {
-            self.0.on_datagram(source, datagram);
+    /// Ask something of the side, unless it has failed.
+    ///
+    /// A panic that gets this far cannot be pinned on one peer, so the core
+    /// stops, says so, and never raises into the frame loop.
+    fn ask<T>(&mut self, ask: impl FnOnce(&mut dyn Side<Address>) -> T) -> Option<T> {
+        if self.is_fatal() {
+            return None;
         }
-    }
-
-    /// A panic here cannot be pinned on one peer, so the core stops, says so,
-    /// and never raises into the frame loop.
-    pub fn tick(&mut self, dt: Duration) {
-        if !self.is_fatal() && catch_unwind(AssertUnwindSafe(|| self.0.tick(dt))).is_err() {
+        let answer = catch_unwind(AssertUnwindSafe(|| ask(&mut *self.0)));
+        if answer.is_err() {
             self.fatal("the network core failed internally");
         }
+        answer.ok()
+    }
+
+    pub fn on_datagram(&mut self, source: Address, datagram: &mut [u8]) {
+        self.ask(|side| side.on_datagram(source, datagram));
+    }
+
+    pub fn tick(&mut self, dt: Duration) {
+        self.ask(|side| side.tick(dt));
     }
 
     pub fn fatal(&mut self, reason: &str) {
@@ -325,23 +334,23 @@ impl<Address> Core<Address> {
     }
 
     pub fn send(&mut self, peer: u64, channel: u8, data: &[u8]) -> bool {
-        !self.is_fatal() && self.0.send(peer, channel, data)
+        self.ask(|side| side.send(peer, channel, data)).unwrap_or(false)
     }
 
     pub fn disconnect(&mut self, peer: u64, flush: bool) {
-        self.0.disconnect(peer, flush);
+        self.ask(|side| side.disconnect(peer, flush));
     }
 
     pub fn shutdown(&mut self) {
-        self.0.shutdown();
+        self.ask(|side| side.shutdown());
     }
 
     pub fn allow(&mut self, id: u64) {
-        self.0.allow(id);
+        self.ask(|side| side.allow(id));
     }
 
     pub fn revoke(&mut self, id: u64) {
-        self.0.revoke(id);
+        self.ask(|side| side.revoke(id));
     }
 
     pub fn take_outgoing(&mut self) -> Outgoing<Address> {
@@ -377,6 +386,63 @@ pub fn lock<Address>(core: &Mutex<Core<Address>>) -> MutexGuard<'_, Core<Address
 mod tests {
     use super::*;
 
+    /// A side whose every part fails.
+    struct Broken(Mail, Outgoing<u8>);
+
+    impl Side<u8> for Broken {
+        fn mail(&mut self) -> &mut Mail {
+            &mut self.0
+        }
+        fn outgoing(&mut self) -> &mut Outgoing<u8> {
+            &mut self.1
+        }
+        fn on_datagram(&mut self, _source: u8, _datagram: &mut [u8]) {
+            panic!("on_datagram");
+        }
+        fn tick(&mut self, _dt: Duration) {
+            panic!("tick");
+        }
+        fn send(&mut self, _peer: u64, _channel: u8, _data: &[u8]) -> bool {
+            panic!("send");
+        }
+        fn disconnect(&mut self, _peer: u64, _flush: bool) {
+            panic!("disconnect");
+        }
+        fn shutdown(&mut self) {
+            panic!("shutdown");
+        }
+        fn stats(&self, _peer: u64) -> Option<LinkStats> {
+            None
+        }
+        fn allow(&mut self, _id: u64) {
+            panic!("allow");
+        }
+        fn revoke(&mut self, _id: u64) {
+            panic!("revoke");
+        }
+    }
+
+    #[test]
+    fn a_failure_anywhere_is_told_of_once_and_ends_it() {
+        let parts: [fn(&mut Core<u8>); 7] = [
+            |core| core.on_datagram(1, &mut [0]),
+            |core| core.tick(Duration::ZERO),
+            |core| assert!(!core.send(1, 0, &[0])),
+            |core| core.disconnect(1, false),
+            |core| core.shutdown(),
+            |core| core.allow(1),
+            |core| core.revoke(1),
+        ];
+        for first in parts {
+            let mut core = Core::new(Broken(Mail::shared_by(1), Vec::new()));
+            first(&mut core);
+            // Inert from then on: nothing else is asked of it.
+            parts.iter().for_each(|part| part(&mut core));
+            assert!(matches!(core.take_events()[..], [Event::Fatal { .. }]));
+            assert_eq!(core.counters().panics, 1);
+        }
+    }
+
     #[test]
     fn a_bucket_holds_its_burst_and_no_more() {
         let mut bucket = Bucket::new(10.0, 3.0);
@@ -410,43 +476,5 @@ mod tests {
         assert_eq!(bytes_to_check(CONTROL, 1, limit), SLICE_SIZE + half);
         assert_eq!(bytes_to_check(CONTROL, SLICE_SIZE + 1, limit), 2 * SLICE_SIZE + half);
         assert_eq!(bytes_to_check(SNAPSHOT, 1201, limit), 1201);
-    }
-
-    /// A side whose first tick fails.
-    struct Broken(Mail, Outgoing<u64>);
-
-    impl Side<u64> for Broken {
-        fn mail(&mut self) -> &mut Mail {
-            &mut self.0
-        }
-        fn outgoing(&mut self) -> &mut Outgoing<u64> {
-            &mut self.1
-        }
-        fn on_datagram(&mut self, _: u64, _: &mut [u8]) {
-            self.0.counters.implausible += 1;
-        }
-        fn tick(&mut self, _: Duration) {
-            panic!("on purpose: a test reads what is made of it");
-        }
-        fn send(&mut self, _: u64, _: u8, _: &[u8]) -> bool {
-            true
-        }
-        fn disconnect(&mut self, _: u64, _: bool) {}
-        fn shutdown(&mut self) {}
-        fn stats(&self, _: u64) -> Option<LinkStats> {
-            None
-        }
-    }
-
-    #[test]
-    fn a_core_that_failed_says_so_once_and_is_inert() {
-        let mut core = Core::new(Broken(Mail::shared_by(1), Vec::new()));
-        assert!(core.send(1, CONTROL, b""));
-        core.tick(Duration::ZERO);
-        core.tick(Duration::ZERO);
-        core.on_datagram(1, &mut []);
-        assert!(!core.send(1, CONTROL, b""));
-        assert!(matches!(&core.take_events()[..], [Event::Fatal { .. }]));
-        assert_eq!((core.counters().panics, core.counters().implausible), (1, 0));
     }
 }

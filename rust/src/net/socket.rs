@@ -6,6 +6,7 @@
 //! earlier ICMP port-unreachable as a failed `recv_from`, for one, and anyone
 //! can provoke that, so an error must never end the loop.
 
+use std::io::ErrorKind;
 use std::net::{SocketAddr, UdpSocket};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,6 +15,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::io::Errno;
 
 use super::link::{self, lock};
 
@@ -75,13 +77,18 @@ fn receive(
     buffer: &mut [u8],
     wait: Duration,
 ) -> std::io::Result<(usize, SocketAddr)> {
-    let timeout = Timespec { tv_sec: 0, tv_nsec: wait.subsec_nanos() as _ };
-    if let Err(error) = poll(&mut [PollFd::new(socket, PollFlags::IN)], Some(&timeout)) {
-        // The loop must not spin on an error that keeps coming.
-        std::thread::sleep(wait);
-        return Err(error.into());
+    let timeout = Timespec::try_from(wait).map_err(|_| ErrorKind::InvalidInput)?;
+    match poll(&mut [PollFd::new(socket, PollFlags::IN)], Some(&timeout)) {
+        Ok(0) => Err(ErrorKind::WouldBlock.into()),
+        Ok(_) => socket.recv_from(buffer),
+        // A signal: the caller works out what is left to wait.
+        Err(Errno::INTR) => Err(ErrorKind::Interrupted.into()),
+        Err(error) => {
+            // The loop must not spin on an error that keeps coming.
+            std::thread::sleep(wait);
+            Err(error.into())
+        }
     }
-    socket.recv_from(buffer)
 }
 
 fn pump(core: &Mutex<UdpCore>, socket: &UdpSocket, stop: &AtomicBool) {
@@ -128,6 +135,9 @@ mod tests {
         let began = Instant::now();
         assert!(receive(&socket, &mut buffer, TICK).is_err());
         assert!((TICK..TICK * 60).contains(&began.elapsed()), "waited {:?}", began.elapsed());
+        let began = Instant::now();
+        assert!(receive(&socket, &mut buffer, Duration::from_millis(1010)).is_err());
+        assert!(began.elapsed() >= Duration::from_secs(1), "a whole second is lost");
 
         let here = socket.local_addr().expect("it is bound");
         socket.send_to(b"hello", here).expect("it is open");

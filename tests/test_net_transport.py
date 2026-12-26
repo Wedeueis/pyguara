@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import secrets
 import struct
+import time
 
 import pytest
 
@@ -19,6 +20,8 @@ from pyguara.net.transport import (
     PeerConnected,
     PeerDisconnected,
     TransportEvent,
+    TransportFailed,
+    UdpTransport,
 )
 
 DT = 1 / 60
@@ -507,3 +510,15 @@ def test_stats_report_what_the_link_is_doing() -> None:
     assert 0.06 < stats.rtt < 0.14
     assert stats.bytes_sent_per_second > 1000
     assert host.stats(12345) is None
+
+
+@pytest.mark.parametrize("host", ["a..b", "x" * 64 + ".example", "a\0b"])
+def test_a_host_that_is_no_name_fails_like_one_that_is_not_there(host: str) -> None:
+    """It comes out of an invite, which anyone can write."""
+    client = UdpTransport.client(secrets.token_bytes(32), 1, host, 7000)
+    deadline = time.monotonic() + 10
+    events: list[TransportEvent] = []
+    while not events and time.monotonic() < deadline:
+        events = client.poll()
+    assert [type(event) for event in events] == [TransportFailed]
+    client.close()
