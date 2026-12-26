@@ -51,10 +51,11 @@ def resources_operation(session: StudioSession, arguments: dict[str, Any]) -> An
     verb = str(_argument(arguments, "operation"))
     manager = _manager(session)
     if verb == "list":
+        limit = arguments.get("limit")
         return list_resources(
             manager,
             needle=str(arguments.get("filter") or ""),
-            limit=int(arguments.get("limit") or DEFAULT_LIMIT),
+            limit=DEFAULT_LIMIT if limit is None else int(limit),
         )
     if verb == "preview":
         return preview_resource(
@@ -162,8 +163,8 @@ def resolve_path(
 ) -> str:
     """Turn a name or a path into the path of one of the project's resources.
 
-    An indexed name gives the file it stands for. A path is returned as
-    given if it is indexed, loaded, or inside `project_root`.
+    An indexed name gives the file it stands for. A path is good if it is
+    indexed, loaded, or inside `project_root`, where a relative one starts.
 
     Args:
         manager: The resource manager whose index to read.
@@ -183,10 +184,11 @@ def resolve_path(
     if name in indexed.values() or name in dict(manager.iter_cached()):
         return name
     # Resolved, so neither `..` nor a link leads out of the project.
-    if project_root is not None and Path(name).resolve().is_relative_to(
-        project_root.resolve()
-    ):
-        return name
+    if project_root is not None:
+        root = project_root.resolve()
+        found = (root / name).resolve()
+        if found.is_relative_to(root):
+            return name if Path(name).resolve() == found else str(found)
     raise OperationError(
         f"'{name}' is not one of this project's resources: it is not indexed or "
         f"loaded, and it is not inside the project. 'list' reports what is."

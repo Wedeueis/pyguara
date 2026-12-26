@@ -15,15 +15,9 @@ from __future__ import annotations
 import heapq
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import TypeVar
 
 from pyguara.common.grid import Cell, neighbors4
 from pyguara.common.random import RandomStream, weighted_choice
-
-# Shared by `generate_wfc()` and `_attempt()`. `AdjacencyRule[S]`
-# declares its own `S`: PEP 695 type parameters are scoped per class or
-# function, so one used from several scopes stays a TypeVar.
-S = TypeVar("S")
 
 
 class WfcContradictionError(RuntimeError):
@@ -52,7 +46,7 @@ class _Contradiction(Exception):
     """Internal signal: a cell was narrowed to zero possible states."""
 
 
-def generate_wfc(
+def generate_wfc[S](
     width: int,
     height: int,
     states: Sequence[S],

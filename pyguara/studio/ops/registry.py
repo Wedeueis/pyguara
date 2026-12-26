@@ -87,6 +87,11 @@ class Operation:
     detail: str | None = None
     verb_risks: Mapping[str, RiskClass] = field(default_factory=dict)
 
+    def verb_for(self, arguments: Mapping[str, Any]) -> str:
+        """Return the verb a call picks: the one it names, or the default."""
+        declared = self.parameters.get("properties", {}).get("operation", {})
+        return str(arguments.get("operation", declared.get("default")))
+
     def risk_for(self, arguments: Mapping[str, Any]) -> RiskClass:
         """Return what calling with `arguments` would risk.
 
@@ -102,8 +107,7 @@ class Operation:
         """
         if not self.verb_risks:
             return self.risk
-        declared = self.parameters.get("properties", {}).get("operation", {})
-        verb = str(arguments.get("operation", declared.get("default")))
+        verb = self.verb_for(arguments)
         if verb not in self.verb_risks:
             raise OperationError(
                 f"Unknown {self.name} operation '{verb}'. "
@@ -382,7 +386,7 @@ def _check_permitted(
         return
     if risk not in (RiskClass.RUN, RiskClass.WRITE_DISK):
         return
-    verb = f" {arguments['operation']}" if operation.verb_risks else ""
+    verb = f" {operation.verb_for(arguments)}" if operation.verb_risks else ""
     raise OperationError(
         f"'{operation.name}{verb}' is a '{risk.value}' operation, which cannot be "
         f"undone or held for review, so in '{mode.value}' mode only a person may "

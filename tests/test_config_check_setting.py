@@ -7,11 +7,12 @@ leave the configuration exactly as it found it.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 
-from pyguara.config.manager import ConfigManager
+from pyguara.config.manager import ConfigManager, _type_mismatch
 
 
 @pytest.fixture
@@ -75,3 +76,15 @@ class TestCheckSetting:
         assert manager.pinned_by("physics", "substeps") == "hard"
         reason = manager.check_setting("physics", "substeps", 2)
         assert reason is not None and "'hard'" in reason
+
+
+def test_a_whole_number_is_a_number_where_none_is_one_too() -> None:
+    @dataclass
+    class Section:
+        limit: float | None = None
+        count: int | None = None
+
+    assert _type_mismatch(Section(), "limit", 3) is None
+    assert _type_mismatch(Section(), "limit", None) is None
+    assert _type_mismatch(Section(), "limit", True) is not None
+    assert _type_mismatch(Section(), "count", 3.0) is not None
