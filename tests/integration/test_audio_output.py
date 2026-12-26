@@ -24,6 +24,7 @@ import numpy as np
 import pytest
 
 from tools.audio_capture import (
+    BUFFER,
     IDLE_POLLS,
     RATE,
     SEAM_AMPLITUDE,
@@ -37,6 +38,7 @@ from tools.audio_capture import (
     compare_with_sine,
     read_capture,
     wait_until_idle,
+    wait_until_running,
 )
 
 pytestmark = pytest.mark.integration
@@ -214,6 +216,7 @@ def test_queued_loop_is_sample_contiguous(audio_env: None, tmp_path: Path) -> No
     capture, seam = capture_tone_loop(tmp_path / "seam.raw", laps=3)
 
     assert not capture.is_silent
+    assert capture.leading_silence >= BUFFER, "the tone began as the device started"
     assert capture.interior_silence == [], (
         f"silence inside a continuous loop: {capture.interior_silence}\n"
         + _gap_evidence(tmp_path / "seam.raw", capture.interior_silence, seam)
@@ -222,6 +225,11 @@ def test_queued_loop_is_sample_contiguous(audio_env: None, tmp_path: Path) -> No
         f"loop seam is not sample-exact: max |delta| {seam.max_delta} "
         f"of amplitude {SEAM_AMPLITUDE}, per seam {seam.seam_deltas}"
     )
+
+
+def test_a_device_that_writes_nothing_is_an_error(tmp_path: Path) -> None:
+    with pytest.raises(RuntimeError, match="wrote nothing"):
+        wait_until_running(tmp_path / "never.raw", BUFFER, timeout=0.02)
 
 
 class _FlickeringChannel:
