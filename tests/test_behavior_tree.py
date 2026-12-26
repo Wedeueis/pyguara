@@ -29,9 +29,9 @@ from pyguara.ai.behavior_tree import (
 class MockContext:
     """Mock context for testing."""
 
-    def __init__(self):
+    def __init__(self, dt: float = 0.016):
         """Initialize mock context."""
-        self.dt = 0.016
+        self.dt = dt
         self.counter = 0
         self.flag = False
         self.values = []
@@ -1219,13 +1219,46 @@ class TestCooldownNode:
         assert node.tick(context) is NodeStatus.RUNNING
         assert node._remaining == 0.0  # still running, not yet cooling
 
-    def test_reset_clears_a_pending_cooldown(self) -> None:
+    def test_a_cooldown_outlasts_the_run_it_follows(self) -> None:
+        runs: list[int] = []
+
+        def act(_ctx: object) -> NodeStatus:
+            runs.append(1)
+            return NodeStatus.SUCCESS
+
+        tree = BehaviorTree(CooldownNode(1.0, ActionNode(act)))
+        context = MockContext(dt=0.25)
+        for _ in range(5):
+            tree.tick(context)
+        assert len(runs) == 1
+
+        tree.tick(context)
+        assert len(runs) == 2
+
+    def test_a_cooldown_survives_the_branch_above_it_finishing(self) -> None:
+        """The attack is one branch of a selector that ends every tick."""
+        runs: list[int] = []
+
+        def attack(_ctx: object) -> NodeStatus:
+            runs.append(1)
+            return NodeStatus.SUCCESS
+
+        walk = ActionNode(lambda _ctx: NodeStatus.SUCCESS)
+        tree = BehaviorTree(SelectorNode([CooldownNode(1.0, ActionNode(attack)), walk]))
+        for _ in range(4):
+            tree.tick(MockContext(dt=0.25))
+
+        assert len(runs) == 1
+
+    def test_resetting_the_tree_ends_its_cooldowns(self) -> None:
         node = CooldownNode(5.0, ActionNode(lambda _ctx: NodeStatus.SUCCESS))
-        node.tick(MockContext())
+        tree = BehaviorTree(SequenceNode([InverterNode(node)]))
+        tree.tick(MockContext())
+        assert node.remaining == 5.0
 
-        node.reset()
+        tree.reset()
 
-        assert node._remaining == 0.0
+        assert node.remaining == 0.0
 
 
 class TestRandomSelector:

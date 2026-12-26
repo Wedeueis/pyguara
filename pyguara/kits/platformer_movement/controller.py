@@ -28,7 +28,7 @@ Usage:
 from dataclasses import dataclass, field
 from enum import Enum, auto
 
-from pyguara.ecs.component import StrictComponent, pure_query
+from pyguara.ecs.component import BaseComponent, pure_query
 
 
 class PlatformerState(Enum):
@@ -52,7 +52,7 @@ class PlatformerInput:
 
 
 @dataclass
-class PlatformerController(StrictComponent):
+class PlatformerController(BaseComponent):
     """Component for 2D platformer character movement.
 
     Holds the tuning and state for ground detection, jumping, coyote time,
@@ -64,7 +64,8 @@ class PlatformerController(StrictComponent):
         move_speed: Horizontal movement speed in pixels/second.
         jump_force: Upward force applied when jumping.
         max_fall_speed: Maximum falling velocity (terminal velocity).
-        acceleration: How quickly character reaches move_speed (0-1, 1=instant).
+        acceleration: The share of the way to move_speed covered in a sixtieth
+            of a second (0-1, 1=instant). The fixed rate does not change it.
         air_control: Movement control in air (0-1, 1=full control).
 
         coyote_time: Grace period to jump after leaving ground (seconds).
@@ -137,10 +138,6 @@ class PlatformerController(StrictComponent):
     # consumed and reset by PlatformerSystem.update() every fixed tick)
     pending_input: PlatformerInput = field(default_factory=PlatformerInput, init=False)
 
-    def __post_init__(self) -> None:
-        """Initialize base component state."""
-        super().__init__()
-
     @pure_query
     def can_jump(self) -> bool:
         """Check if character can currently jump.
@@ -158,9 +155,14 @@ class PlatformerController(StrictComponent):
         """Check if character can wall jump.
 
         Returns:
-            True if wall jump is possible.
+            True if it is in the air and against a wall. On the ground beside
+            one, a jump is an ordinary jump.
         """
-        return self.wall_jump_enabled and (self.on_wall_left or self.on_wall_right)
+        return (
+            self.wall_jump_enabled
+            and not self.is_grounded
+            and (self.on_wall_left or self.on_wall_right)
+        )
 
     @pure_query
     def is_wall_sliding(self) -> bool:

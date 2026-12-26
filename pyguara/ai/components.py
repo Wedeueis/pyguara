@@ -1,19 +1,19 @@
 """ECS components for AI."""
 
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import StrEnum
 from typing import TYPE_CHECKING, Optional
 
 from pyguara.ai.blackboard import Blackboard
 from pyguara.ai.fsm import StateMachine
 from pyguara.common.types import Vector2
-from pyguara.ecs.component import BaseComponent, StrictComponent, pure_query
+from pyguara.ecs.component import BaseComponent, pure_query
 
 if TYPE_CHECKING:
     from pyguara.ai.behavior_tree import BehaviorTree
 
 
-class SteeringBehaviorType(str, Enum):
+class SteeringBehaviorType(StrEnum):
     """Steering behavior a ``SteeringAgent`` runs each frame.
 
     Subclasses ``str`` so an agent constructed with a plain string
@@ -46,10 +46,6 @@ class AIComponent(BaseComponent):
     behavior_tree: Optional["BehaviorTree"] = None
     enabled: bool = True
 
-    def __post_init__(self) -> None:
-        """Call superclass init after initialization."""
-        super().__init__()
-
 
 @dataclass
 class SteeringAgent(BaseComponent):
@@ -67,6 +63,8 @@ class SteeringAgent(BaseComponent):
         slowing_radius: Distance at which to start slowing for arrive behavior.
         behavior: Active steering behavior. Accepts a ``SteeringBehaviorType``
             or its string value; coerced in ``__post_init__``.
+        wander_target: Where ``wander`` is heading, on its circle, kept from
+            one update to the next. None until the first.
     """
 
     max_speed: float = 200.0
@@ -78,17 +76,17 @@ class SteeringAgent(BaseComponent):
     slowing_radius: float = 100.0
     behavior: SteeringBehaviorType = SteeringBehaviorType.SEEK
     enabled: bool = True
+    wander_target: Vector2 | None = None
 
     def __post_init__(self) -> None:
-        """Coerce ``behavior`` to the enum, then call superclass init."""
+        """Coerce ``behavior`` to the enum."""
         # Raises ValueError on an unknown name -- fail at construction rather
         # than run every frame producing a zero force with no diagnostic.
         self.behavior = SteeringBehaviorType(self.behavior)
-        super().__init__()
 
 
 @dataclass
-class Navigator(StrictComponent):
+class Navigator(BaseComponent):
     """Component that handles pathfollowing.
 
     Attributes:
@@ -104,16 +102,6 @@ class Navigator(StrictComponent):
     path: list[Vector2] = field(default_factory=list)
     current_index: int = 0
     reach_threshold: float = 5.0
-
-    def __post_init__(self) -> None:
-        """Initialise the StrictComponent state the dataclass `__init__` skips.
-
-        Calls the base explicitly rather than via `super()`, matching
-        the spelling the rest of the engine uses -- it is correct whether
-        or not the dataclass is `slots=True`, which a zero-argument
-        `super()` is not.
-        """
-        StrictComponent.__init__(self)
 
     @pure_query
     def get_current_target(self) -> Vector2 | None:

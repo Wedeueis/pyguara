@@ -8,7 +8,9 @@
 //! matched that enum on pads that happened to report them in that order.
 //!
 //! Sticks are -1 to 1 with **y down**, as the engine has them; gilrs has y
-//! up. Triggers are 0 to 1.
+//! up. Triggers are 0 to 1. All as the pad reports them: gilrs's own deadzone
+//! is off, since `GamepadManager` applies the player's, and one inside the
+//! other would leave the player's setting meaning something else.
 //!
 //! **Input arrives only while the process has a focused window.** gilrs's
 //! default Windows backend, Windows.Gaming.Input, delivers nothing to an
@@ -28,11 +30,15 @@ pub const AXIS_COUNT: usize = 6;
 
 #[cfg(feature = "gamepads")]
 mod pads {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use std::time::{Duration, Instant};
 
-    use gilrs::ff::{BaseEffect, BaseEffectType, Effect, EffectBuilder, Replay, Ticks};
-    use gilrs::{Axis, Button, GamepadId, Gilrs};
+    use gilrs::ev::filter::{axis_dpad_to_button, Filter};
+    use gilrs::ff::{BaseEffect, BaseEffectType, Effect, EffectBuilder, Repeat, Replay, Ticks};
+    use gilrs::{Axis, Button, EventType, GamepadId, Gilrs, GilrsBuilder};
+
+    /// How long one round of an endless rumble is.
+    const ENDLESS_ROUND_MS: u32 = 1000;
 
     /// `GamepadButton` order: A, B, X, Y, LB, RB, LT, RT, Back, Start,
     /// Guide, L3, R3, Up, Down, Left, Right.
@@ -59,29 +65,48 @@ mod pads {
     pub struct Pads {
         gilrs: Option<Gilrs>,
         pub error: Option<String>,
-        rumbling: HashMap<usize, (Effect, Instant)>,
+        /// Each pad's effect, and when to drop it; None for one that goes on
+        /// until the next call.
+        rumbling: HashMap<usize, (Effect, Option<Instant>)>,
+        /// The buttons that went down since the last poll, so that one that
+        /// is up again already still counts as pressed for this one.
+        tapped: HashSet<(usize, Button)>,
     }
 
     impl Pads {
         pub fn open() -> Self {
-            match Gilrs::new() {
-                Ok(gilrs) => Self { gilrs: Some(gilrs), error: None, rumbling: HashMap::new() },
+            let opened = GilrsBuilder::new()
+                .with_default_filters(false)
+                .set_update_state(false)
+                .build();
+            let (gilrs, error) = match opened {
+                Ok(gilrs) => (Some(gilrs), None),
                 // A partial start still sees the pads it could open.
-                Err(gilrs::Error::NotImplemented(gilrs)) => Self {
-                    gilrs: Some(gilrs),
-                    error: Some("gamepads are not supported on this platform".into()),
-                    rumbling: HashMap::new(),
-                },
-                Err(error) => Self { gilrs: None, error: Some(error.to_string()), rumbling: HashMap::new() },
-            }
+                Err(gilrs::Error::NotImplemented(gilrs)) => {
+                    (Some(gilrs), Some("gamepads are not supported on this platform".into()))
+                }
+                Err(error) => (None, Some(error.to_string())),
+            };
+            Self { gilrs, error, rumbling: HashMap::new(), tapped: HashSet::new() }
         }
 
         pub fn poll(&mut self) {
+            self.tapped.clear();
             if let Some(gilrs) = &mut self.gilrs {
-                while gilrs.next_event().is_some() {}
+                // The one default filter kept: it makes buttons of a d-pad
+                // that reports itself as two axes.
+                while let Some(event) = gilrs.next_event().filter_ev(&axis_dpad_to_button, gilrs) {
+                    if event.is_dropped() {
+                        continue;
+                    }
+                    gilrs.update(&event);
+                    if let EventType::ButtonPressed(button, _) = event.event {
+                        self.tapped.insert((usize::from(event.id), button));
+                    }
+                }
             }
             let now = Instant::now();
-            self.rumbling.retain(|_, (_, until)| *until > now);
+            self.rumbling.retain(|_, (_, until)| until.is_none_or(|until| until > now));
         }
 
         pub fn ids(&self) -> Vec<usize> {
@@ -111,7 +136,7 @@ mod pads {
             let (Some(pad), Some(button)) = (self.find(id), BUTTONS.get(index)) else {
                 return false;
             };
-            pad.is_pressed(*button)
+            pad.is_pressed(*button) || self.tapped.contains(&(id, *button))
         }
 
         pub fn axis(&self, id: usize, index: usize) -> f32 {
@@ -133,14 +158,21 @@ mod pads {
             let Some(pad_id) = self.gilrs_id(id) else {
                 return false;
             };
+            // Dropping an effect stops it, and only one plays at a time.
+            self.rumbling.remove(&id);
             let Some(gilrs) = &mut self.gilrs else {
                 return false;
             };
             if !gilrs.gamepad(pad_id).is_ff_supported() {
                 return false;
             }
+            if low <= 0.0 && high <= 0.0 {
+                return true;
+            }
             let magnitude = |value: f32| (value.clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16;
-            let scheduling = Replay { play_for: Ticks::from_ms(ms), ..Default::default() };
+            let endless = ms == 0;
+            let round = Ticks::from_ms(if endless { ENDLESS_ROUND_MS } else { ms });
+            let scheduling = Replay { play_for: round, ..Default::default() };
             let effect = EffectBuilder::new()
                 .add_effect(BaseEffect {
                     kind: BaseEffectType::Strong { magnitude: magnitude(low) },
@@ -152,12 +184,14 @@ mod pads {
                     scheduling,
                     envelope: Default::default(),
                 })
+                .repeat(if endless { Repeat::Infinitely } else { Repeat::For(round) })
                 .gamepads(&[pad_id])
                 .finish(gilrs);
             match effect {
                 Ok(effect) if effect.play().is_ok() => {
-                    // Dropping an effect stops it, so it is kept until done.
-                    let until = Instant::now() + Duration::from_millis(u64::from(ms));
+                    // Kept until it is done, as dropping it would stop it.
+                    let until =
+                        (!endless).then(|| Instant::now() + Duration::from_millis(u64::from(ms)));
                     self.rumbling.insert(id, (effect, until));
                     true
                 }
@@ -234,7 +268,8 @@ impl NativeGamepads {
         self.pads.name(id)
     }
 
-    /// Whether a button is held, by `GamepadButton` value.
+    /// Whether a button is held, by `GamepadButton` value, or was pressed and
+    /// let go of between the last two polls.
     fn button(&self, id: usize, index: usize) -> bool {
         self.pads.button(id, index)
     }
@@ -245,7 +280,8 @@ impl NativeGamepads {
         self.pads.axis(id, index)
     }
 
-    /// Rumble for `ms` milliseconds; returns whether the pad can.
+    /// Rumble for `ms` milliseconds, or until the next call when 0; returns
+    /// whether the pad can. No strength at all stops it.
     fn rumble(&mut self, id: usize, low: f32, high: f32, ms: u32) -> bool {
         self.pads.rumble(id, low, high, ms)
     }

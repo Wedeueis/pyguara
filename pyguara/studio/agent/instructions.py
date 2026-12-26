@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 import tomllib
 from dataclasses import dataclass
-from enum import Enum
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -49,7 +49,7 @@ CURSOR_RULE_PATH = ".cursor/rules/pyguara.mdc"
 """Cursor's rule file. The directory format; `.cursorrules` is legacy."""
 
 
-class ShimKind(str, Enum):
+class ShimKind(StrEnum):
     """Which tool a shim file is for."""
 
     CLAUDE = "claude"
@@ -540,7 +540,7 @@ def _render_engine_conventions() -> str:
             "Transform, Sprite)`",
             "  is an indexed lookup; iterating every entity and testing is not.",
             "- **Some components need a notification when they change.** After",
-            "  writing a field of a `RigidBody`, `Collider` or `LightOccluder`",
+            "  writing a field of a `RigidBody`, `Collider`, `Joint` or `LightOccluder`",
             "  already in use, call `entity_manager.notify_component_changed("
             "entity_id, Type)`,",
             "  or the physics body or the shadow keeps the old value. A",

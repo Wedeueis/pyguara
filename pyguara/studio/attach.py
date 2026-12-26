@@ -24,10 +24,10 @@ from typing import TYPE_CHECKING, Any, cast
 from pyguara.di.container import DIContainer
 from pyguara.ecs.manager import EntityManager
 from pyguara.log import get_logger
-from pyguara.prefabs.registry import ComponentRegistry
 from pyguara.studio.agent.journal import Journal
 from pyguara.studio.ops.builtin import default_registry
 from pyguara.studio.ops.registry import OperationRegistry
+from pyguara.studio.services import services_of
 from pyguara.studio.session import ApprovalMode, StudioSession
 
 if TYPE_CHECKING:
@@ -210,68 +210,27 @@ class StudioAttachment:
         except Exception:  # pragma: no cover - a container with no manager
             pass
 
-        logger.info(f"Studio session opened over scene '{scene_name}'.")
-        return StudioSession(
+        # What the person set in the editor outlives the scene it was set in.
+        previous = self._session
+        services = services_of(self._container)
+        session = StudioSession(
             world,
             scene_name=scene_name,
             project_root=self._project_root,
-            component_registry=self._resolve_registry(),
+            component_registry=services.component_registry,
             journal=self._journal,
-            approval_mode=self._approval_mode,
-            scene_io=self._scene_io(),
-            config_manager=self._config_manager(),
-            resource_manager=self._resource_manager(),
+            approval_mode=(
+                self._approval_mode if previous is None else previous.approval_mode
+            ),
+            scene_io=services.scene_io,
+            config_manager=services.config_manager,
+            resource_manager=services.resource_manager,
         )
-
-    def _config_manager(self) -> Any:
-        """Return the engine's configuration for the session to edit.
-
-        Returns:
-            The `ConfigManager`, or None when the container has none, in
-            which case the `config` operation says so.
-        """
-        try:
-            from pyguara.config.manager import ConfigManager
-
-            return self._container.get(ConfigManager)
-        except Exception as exc:
-            logger.info(f"Studio cannot edit the configuration here: {exc}")
-            return None
-
-    def _scene_io(self) -> Any:
-        """Build the session's way to the serializer and the live scene.
-
-        Returns:
-            A `SceneIO`, or None when the container has no serializer --
-            in which case saving and opening say so rather than failing
-            somewhere deeper.
-        """
-        try:
-            from pyguara.scene.manager import SceneManager
-            from pyguara.scene.serializer import SceneSerializer
-            from pyguara.studio.sceneio import SceneIO
-
-            serializer = self._container.get(SceneSerializer)
-            manager = self._container.get(SceneManager)
-        except Exception as exc:
-            logger.info(f"Studio cannot save or open scenes in this container: {exc}")
-            return None
-        return SceneIO(serializer, lambda: manager.current_scene)
-
-    def _resource_manager(self) -> Any:
-        """Return the engine's resource manager for the session to browse.
-
-        Returns:
-            The `ResourceManager`, or None when the container has none, in
-            which case the `resources` operation says so.
-        """
-        try:
-            from pyguara.resources.manager import ResourceManager
-
-            return self._container.get(ResourceManager)
-        except Exception as exc:
-            logger.info(f"Studio cannot browse resources here: {exc}")
-            return None
+        if previous is not None:
+            # A game that switches scene while it plays is still playing.
+            session.set_mode(previous.mode)
+        logger.info(f"Studio session opened over scene '{scene_name}'.")
+        return session
 
     def _install_panels(self) -> None:
         """Add Studio's panels to the layer, once.
@@ -295,11 +254,7 @@ class StudioAttachment:
         from pyguara.studio.viewport.gizmo import TransformGizmo
         from pyguara.studio.viewport.panel import ViewportPanel
 
-        session = self._session
-        if session is None:  # pragma: no cover - called with one in hand
-            return
-
-        gizmo = TransformGizmo(session)
+        gizmo = TransformGizmo(lambda: self.session)
         viewport = ViewportPanel(
             camera_provider=self._active_camera,
             texture_provider=self._frame_texture,
@@ -311,16 +266,23 @@ class StudioAttachment:
 
         panels: list[Any] = [
             viewport,
-            HistoryPanel(session),
-            JournalPanel(session),
-            SchemaPanel(self._resolve_registry()),
+            HistoryPanel(lambda: self.session),
+            JournalPanel(lambda: self.session),
+            SchemaPanel(services_of(self._container).component_registry),
             ConfigPanel(self),
             ResourcesPanel(self),
-            CommandPalette(session, self._operations),
+            CommandPalette(lambda: self.session, self._operations),
         ]
         application = self._application()
         if application is not None:
-            panels.insert(1, PlayControlsPanel(application, lambda: self.session))
+            panels.insert(
+                1,
+                PlayControlsPanel(
+                    application,
+                    lambda: self.session,
+                    return_to_scene=self._return_to_scene,
+                ),
+            )
             # Edit mode: the scene is the thing on screen and it is
             # editable. A running game would overwrite an edit on its
             # next tick. Press Play to run it.
@@ -376,6 +338,7 @@ class StudioAttachment:
         # window -- is drawn from a frame hook, since a popup begun inside
         # a menu closes with it.
         self._layer.add_frame_hook(self._menus.draw_overlays)
+        self._layer.add_frame_hook(self._menus.handle_shortcuts)
 
     def take_over_screen(self) -> None:
         """Make the editor the only thing on screen, with the game inside it.
@@ -471,7 +434,7 @@ class StudioAttachment:
 
             # Abstract by design: the container holds a backend
             # implementation registered under the protocol.
-            renderer = self._container.get(UIRenderer)  # type: ignore[type-abstract]
+            renderer = self._container.get(UIRenderer)
         except Exception as exc:  # pragma: no cover - a container without one
             logger.debug(f"No UI renderer to redirect: {exc}")
             return
@@ -505,7 +468,7 @@ class StudioAttachment:
 
             # Abstract by design: the container holds a backend
             # implementation registered under the protocol.
-            renderer = self._container.get(UIRenderer)  # type: ignore[type-abstract]
+            renderer = self._container.get(UIRenderer)
             del renderer.present
         except Exception as exc:  # pragma: no cover - a container without one
             logger.debug(f"Could not restore the UI renderer: {exc}")
@@ -567,13 +530,22 @@ class StudioAttachment:
             return None
         return None if scene is None else scene.entity_manager
 
+    def _return_to_scene(self, name: str) -> None:
+        """Switch to the registered scene called `name`.
+
+        Raises:
+            ValueError: If no scene of that name is registered.
+        """
+        from pyguara.scene.manager import SceneManager
+
+        self._container.get(SceneManager).switch_to(name)
+
     def _active_camera(self) -> Any:
         """Return the active scene's camera, or None.
 
         Returns:
             The camera, or None when no scene is active or it has not
-            resolved its dependencies yet -- `Scene.camera` is None until
-            then.
+            resolved its dependencies yet.
         """
         try:
             from pyguara.scene.manager import SceneManager
@@ -581,7 +553,7 @@ class StudioAttachment:
             scene = self._container.get(SceneManager).current_scene
         except Exception:  # pragma: no cover - a container with no manager
             return None
-        return None if scene is None else scene.camera
+        return scene.camera if scene is not None and scene.has_camera else None
 
     def _application(self) -> Any:
         """Return the running application, or None.
@@ -651,7 +623,7 @@ class StudioAttachment:
 
             # Abstract by design: the container holds a backend
             # implementation registered under the protocol.
-            return self._container.get(IPhysicsEngine)  # type: ignore[type-abstract]
+            return self._container.get(IPhysicsEngine)
         except Exception:
             return None
 
@@ -693,20 +665,6 @@ class StudioAttachment:
         if texture_id is None:
             return None
         return (texture_id, framebuffer.width, framebuffer.height)
-
-    def _resolve_registry(self) -> ComponentRegistry:
-        """Return the component registry, falling back to the global one.
-
-        Returns:
-            The registry. `create_application()` registers the global
-            instance, so these are normally the same object.
-        """
-        try:
-            return self._container.get(ComponentRegistry)
-        except Exception:  # pragma: no cover - a hand-built container
-            from pyguara.prefabs.registry import get_component_registry
-
-            return get_component_registry()
 
 
 def attach_editor(

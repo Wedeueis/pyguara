@@ -4,17 +4,17 @@ The command palette, the MCP server and `pyguara studio ops` all reach
 the same `Operation` objects.
 
 Each operation declares its name, a one-line summary, a JSON Schema
-for its arguments and a risk class. The risk class lets a caller set
-policy ("read anything, ask before writing to disk") without
-enumerating operations. The surface is kept to about twenty
-operations; see `docs/systems/studio.md`.
+for its arguments and a risk class, per verb where its verbs differ.
+`invoke` holds every caller but a person to the session's approval mode
+by that class. The surface is kept to about twenty operations; see
+`docs/systems/studio.md`.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 from pyguara.log import get_logger
@@ -22,12 +22,12 @@ from pyguara.studio.agent.journal import Actor
 from pyguara.studio.commands.base import EditError
 
 if TYPE_CHECKING:
-    from pyguara.studio.session import StudioSession
+    from pyguara.studio.session import ApprovalMode, StudioSession
 
 logger = get_logger(__name__)
 
 
-class RiskClass(str, Enum):
+class RiskClass(StrEnum):
     """What kind of consequence an operation has.
 
     A `str` enum so it crosses a JSON boundary unaided; it appears in
@@ -42,8 +42,8 @@ class RiskClass(str, Enum):
     session's approval mode."""
 
     RUN = "run"
-    """Runs the game loop. Changes the scene as the game would, which is
-    *not* undoable -- a frame of physics is not an `EditCommand`."""
+    """Changes the running engine in a way no undo reverses: frames of the
+    game, another scene opened over this one, an asset read again."""
 
     WRITE_DISK = "write_disk"
     """Writes a file. Outside the undo stack entirely; the file system is
@@ -75,6 +75,8 @@ class Operation:
             arguments, and returns a JSON-serializable result.
         detail: Longer guidance appended to the tool description. Where to
             put the thing an agent gets wrong on its first attempt.
+        verb_risks: For an operation whose `operation` argument picks a
+            verb, each verb's own risk. `risk` is then the gravest.
     """
 
     name: str
@@ -83,6 +85,31 @@ class Operation:
     parameters: dict[str, Any]
     handler: Callable[[StudioSession, dict[str, Any]], Any]
     detail: str | None = None
+    verb_risks: Mapping[str, RiskClass] = field(default_factory=dict)
+
+    def risk_for(self, arguments: Mapping[str, Any]) -> RiskClass:
+        """Return what calling with `arguments` would risk.
+
+        Args:
+            arguments: The call's arguments.
+
+        Returns:
+            The chosen verb's risk, or `risk` for an operation without verbs.
+
+        Raises:
+            OperationError: If `operation` names no verb, listing the ones
+                there are.
+        """
+        if not self.verb_risks:
+            return self.risk
+        declared = self.parameters.get("properties", {}).get("operation", {})
+        verb = str(arguments.get("operation", declared.get("default")))
+        if verb not in self.verb_risks:
+            raise OperationError(
+                f"Unknown {self.name} operation '{verb}'. "
+                f"Valid: {', '.join(self.verb_risks)}."
+            )
+        return self.verb_risks[verb]
 
     @property
     def description(self) -> str:
@@ -92,7 +119,11 @@ class Operation:
         is easy for a client to drop, and "this writes a file" belongs
         where it will actually be read.
         """
-        parts = [self.summary, f"Risk: {self.risk.value}."]
+        risk = self.risk.value
+        if self.verb_risks:
+            each = ", ".join(f"{v}: {r.value}" for v, r in self.verb_risks.items())
+            risk = f"{risk} ({each})"
+        parts = [self.summary, f"Risk: {risk}."]
         if self.detail:
             parts.insert(1, self.detail)
         return " ".join(parts)
@@ -255,17 +286,19 @@ class OperationRegistry:
         """Call an operation and wrap whatever happens.
 
         Exceptions are turned into a failed `OperationResult` rather than
-        propagating. A caller here is a protocol boundary -- an MCP server
-        or a JSON-lines loop -- and a traceback crossing it kills a
-        session that should have reported one bad call and carried on. The
-        failure is journaled, so an agent's mistakes are in the record
-        next to its successes.
+        propagating, since a traceback would end an agent's server over one
+        bad call. The failure is journaled with the successes.
+
+        In an approval mode other than `auto`, only a person may make a call
+        that cannot be queued or described: one that runs the game or writes
+        a file is refused to any other actor.
 
         Args:
             session: The session to act on.
             name: The operation to call.
             arguments: Its arguments.
-            actor: Who is calling, for the journal.
+            actor: Who is calling: what the journal records, and what the
+                approval mode is applied to.
 
         Returns:
             The result, successful or not.
@@ -279,7 +312,10 @@ class OperationRegistry:
             return OperationResult(name=name, ok=False, error=str(exc))
 
         try:
-            _reject_unknown_arguments(operation, arguments)
+            _check_arguments(operation, arguments)
+            _check_permitted(
+                operation, arguments, actor=actor, mode=session.approval_mode
+            )
             # So every edit the handler makes is attributed to the caller,
             # rather than to whatever each handler happened to hardcode.
             with session.acting_as(actor):
@@ -320,15 +356,49 @@ class OperationRegistry:
         return [candidate for _, candidate in scored[:3]]
 
 
-def _reject_unknown_arguments(operation: Operation, arguments: dict[str, Any]) -> None:
-    """Refuse an argument the operation does not declare.
+def _check_permitted(
+    operation: Operation,
+    arguments: dict[str, Any],
+    *,
+    actor: Actor,
+    mode: ApprovalMode,
+) -> None:
+    """Refuse a call this actor needs a person for.
+
+    An edit passes: the session queues it or describes it, by its mode.
+
+    Args:
+        operation: The operation being called.
+        arguments: The supplied arguments.
+        actor: Who is calling.
+        mode: The session's approval mode.
+
+    Raises:
+        OperationError: If the call runs the game or writes a file, the mode
+            is not `auto` and the caller is not a person.
+    """
+    risk = operation.risk_for(arguments)
+    if actor is Actor.HUMAN or mode.value == "auto":
+        return
+    if risk not in (RiskClass.RUN, RiskClass.WRITE_DISK):
+        return
+    verb = f" {arguments['operation']}" if operation.verb_risks else ""
+    raise OperationError(
+        f"'{operation.name}{verb}' is a '{risk.value}' operation, which cannot be "
+        f"undone or held for review, so in '{mode.value}' mode only a person may "
+        f"call it. Ask the person to do it, or to switch to 'auto'."
+    )
+
+
+def _check_arguments(operation: Operation, arguments: dict[str, Any]) -> None:
+    """Refuse an argument the operation does not declare, or one it lacks.
 
     A typo'd argument name is otherwise silently ignored, and the caller
     sees an operation that reported success and did not do what was asked
     -- the single most confusing failure for an agent, because the reply
     says it worked.
 
-    Only applied when the schema forbids extra properties, which every
+    Extra arguments are refused only when the schema forbids them, which every
     operation here does; a schema that allows them is taken at its word.
 
     Args:
@@ -337,18 +407,18 @@ def _reject_unknown_arguments(operation: Operation, arguments: dict[str, Any]) -
 
     Raises:
         OperationError: If an argument is not in the schema, naming the
-            ones that are.
+            ones that are, or a required one is missing.
     """
     schema = operation.parameters
-    if schema.get("additionalProperties", True):
-        return
-
     declared = set(schema.get("properties", {}))
     unknown = sorted(set(arguments) - declared)
-    if not unknown:
-        return
-
-    raise OperationError(
-        f"'{operation.name}' has no argument(s) {unknown}. "
-        f"Valid arguments: {sorted(declared) or 'none'}."
-    )
+    if unknown and not schema.get("additionalProperties", True):
+        raise OperationError(
+            f"'{operation.name}' has no argument(s) {unknown}. "
+            f"Valid arguments: {sorted(declared) or 'none'}."
+        )
+    # After the unknown ones: a misspelt argument is both, and the message
+    # above is the one that says how to spell it.
+    for name in schema.get("required", ()):
+        if name not in arguments:
+            raise OperationError(f"Missing required argument '{name}'.")

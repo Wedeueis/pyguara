@@ -8,9 +8,8 @@ undoable edit; `save` writes the configuration file.
 from __future__ import annotations
 
 import difflib
-import types
 import typing
-from typing import TYPE_CHECKING, Any, Union
+from typing import TYPE_CHECKING, Any
 
 from pyguara.config.manager import ConfigManager
 from pyguara.studio.commands.config import SetConfigSetting
@@ -130,7 +129,7 @@ def _set(
 
     raw = _argument(arguments, "value")
     try:
-        value = _decode_setting(raw, hints[setting])
+        value = decode(raw, hints[setting])
     except ValueError as exc:
         raise OperationError(f"{section_name}.{setting}: {exc}") from exc
 
@@ -206,30 +205,6 @@ def _section(manager: ConfigManager, name: str) -> Any:
     return section
 
 
-def _decode_setting(raw: Any, declared: Any) -> Any:
-    """Decode an argument into a setting's declared type.
-
-    Args:
-        raw: The value as it arrived.
-        declared: The setting's resolved annotation.
-
-    Returns:
-        The decoded value. None passes through for an optional setting.
-
-    Raises:
-        ValueError: If the value does not fit the type.
-    """
-    if typing.get_origin(declared) in (Union, types.UnionType):
-        members = [m for m in typing.get_args(declared) if m is not type(None)]
-        if raw is None and len(members) < len(typing.get_args(declared)):
-            return None
-        if len(members) == 1:
-            declared = members[0]
-    if raw is None:
-        raise ValueError("Expected a value, got null.")
-    return decode(raw, declared)
-
-
 def _argument(arguments: dict[str, Any], name: str) -> Any:
     """Return a mandatory argument, or raise naming it.
 
@@ -263,6 +238,11 @@ OPERATIONS: tuple[Operation, ...] = (
             "an active profile overrides is written with the value under it."
         ),
         risk=RiskClass.WRITE_DISK,
+        verb_risks={
+            "get": RiskClass.READ,
+            "set": RiskClass.EDIT,
+            "save": RiskClass.WRITE_DISK,
+        },
         parameters=schema(
             {
                 "operation": {

@@ -14,13 +14,13 @@ and the storm are the exception: they use `v_uv` with y up.
 from __future__ import annotations
 
 import struct
-from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol
 
 from pyguara.common.types import Color
+from pyguara.graphics.owned_cache import OwnedCache
 
 if TYPE_CHECKING:
     from pyguara.graphics.backends.wgpu.frame import GpuFrame
@@ -29,9 +29,10 @@ if TYPE_CHECKING:
 Blend = Literal["replace", "alpha", "add"]
 """How a pass combines with what its output already holds.
 
-`alpha` is what the passes draw with: straight-alpha blending, as every
-pass was approved with against ModernGL. `add` is the light accumulation.
-`replace` overwrites.
+`replace` overwrites, and is what a pass that writes every pixel wants: a
+buffer keeps its pixels from one frame to the next, and blending would show
+them through a translucent one. `alpha` lays straight-alpha colours over what
+is there. `add` is the light accumulation.
 """
 
 UniformKind = Literal["f32", "i32", "vec2", "vec3", "vec4", "mat4"]
@@ -179,7 +180,7 @@ class FullscreenShader:
         name: For error messages and the cache.
         inputs: The buffers it samples, by the names its sources use -- a
             `texture_2d<f32>` the preamble declares, sampled through
-            `input_sampler`.
+            `input_sampler`, which repeats the edge beyond `in.uv`'s 0 to 1.
         uniforms: Its uniforms, in the order WGSL's `Params` lays them out.
         wgsl: A fragment entry point, `@fragment fn fragment(in: Varying)
             -> @location(0) vec4<f32>`, using `in.uv`, `params.<name>` and
@@ -400,14 +401,13 @@ class SpriteShader:
         return "\n".join(lines)
 
 
-class GraphicsDevice(ABC):
+class GraphicsDevice(Protocol):
     """What a render pass needs from the GPU.
 
     `WgpuDevice` is the engine's; `tests/recording_device.py` records calls
     for unit tests of a pass's plumbing.
     """
 
-    @abstractmethod
     def create_target(
         self, name: str, width: int, height: int, *, samples: int, dtype: str
     ) -> Framebuffer:
@@ -423,8 +423,8 @@ class GraphicsDevice(ABC):
         Returns:
             The buffer.
         """
+        ...
 
-    @abstractmethod
     def run(
         self,
         shader: FullscreenShader,
@@ -432,7 +432,7 @@ class GraphicsDevice(ABC):
         uniforms: Mapping[str, Any],
         output: Framebuffer | None,
         *,
-        blend: Blend = "alpha",
+        blend: Blend = "replace",
         viewport: tuple[int, int, int, int] | None = None,
         clear: Color | None = None,
     ) -> None:
@@ -447,14 +447,15 @@ class GraphicsDevice(ABC):
             inputs: A buffer for each of `shader.inputs`, by name.
             uniforms: A value for each of `shader.uniforms`, by name.
             output: Where to write; None is the screen.
-            blend: How to combine with what `output` holds.
+            blend: How to combine with what `output` holds. The default
+                overwrites it.
             viewport: Restrict to this rectangle of `output`, as
                 `RenderGraph.screen_rect` gives it: `(x, y, width, height)`
                 with `y` measured up from the bottom.
             clear: Clear all of `output` to this first.
         """
+        ...
 
-    @abstractmethod
     def draw_instanced(
         self,
         shader: InstancedShader,
@@ -480,8 +481,8 @@ class GraphicsDevice(ABC):
             blend: How to combine with what `output` holds.
             images: Pixels for each of `shader.images`, by name.
         """
+        ...
 
-    @abstractmethod
     def clear(
         self, buffer: Framebuffer, rgba: tuple[float, float, float, float]
     ) -> None:
@@ -494,6 +495,7 @@ class GraphicsDevice(ABC):
             buffer: The buffer.
             rgba: Red, green, blue and alpha.
         """
+        ...
 
     def resize_screen(self, width: int, height: int) -> None:
         """Make the screen the window's size.
@@ -504,9 +506,11 @@ class GraphicsDevice(ABC):
             width: The window's width in pixels.
             height: The window's height in pixels.
         """
+        ...
 
     def release(self) -> None:
         """Release compiled shaders. Buffers belong to their manager."""
+        ...
 
 
 class WgpuFramebuffer:
@@ -532,6 +536,7 @@ class WgpuFramebuffer:
         """
         if dtype not in ("f1", "f2"):
             raise ValueError(f"wgpu buffers are 'f1' or 'f2', not {dtype!r}")
+        self._frame = frame
         self._gpu = frame.gpu
         self._name = name
         self._width = width
@@ -583,10 +588,8 @@ class WgpuFramebuffer:
 
     def clear_rgba(self, rgba: tuple[float, ...]) -> None:
         """Clear to a colour in floats, which may exceed 1.0 in an HDR buffer."""
-        previous = self._gpu.current_target
-        self._gpu.set_target(self._id())
-        self._gpu.clear_target(*rgba)
-        self._gpu.set_target(previous)
+        red, green, blue, alpha = rgba
+        self._gpu.clear_target(red, green, blue, alpha, target=self._id())
 
     def resize(self, width: int, height: int) -> None:
         """Give it a new size. Its contents are lost."""
@@ -615,8 +618,15 @@ class WgpuFramebuffer:
             self._gpu.destroy_target(self.target)
             self.target = None
 
+    def __del__(self) -> None:
+        """Free a target nobody released, after the frame it may be part of."""
+        # Unset when making it raised.
+        target = getattr(self, "target", None)
+        if target is not None:
+            self._frame.free_later(self._gpu.destroy_target, target)
 
-class WgpuDevice(GraphicsDevice):
+
+class WgpuDevice:
     """`GraphicsDevice` over the native wgpu frame, running the WGSL sources."""
 
     def __init__(self, frame: GpuFrame) -> None:
@@ -627,7 +637,13 @@ class WgpuDevice(GraphicsDevice):
         """
         self._frame = frame
         self._gpu = frame.gpu
-        self._effects: dict[int, tuple[FullscreenShader | InstancedShader, int]] = {}
+        self._effects = self._no_effects()
+
+    def _no_effects(self) -> OwnedCache[int]:
+        frame = self._frame
+        return OwnedCache(
+            lambda effect: frame.free_later(frame.gpu.destroy_effect, effect)
+        )
 
     @property
     def frame(self) -> GpuFrame:
@@ -636,6 +652,8 @@ class WgpuDevice(GraphicsDevice):
 
     def resize_screen(self, width: int, height: int) -> None:
         """Give the main target -- the window -- the window's size."""
+        if width <= 0 or height <= 0:
+            return  # Minimised: it is drawn at its last size until restored.
         if (width, height) != (self._gpu.width, self._gpu.height):
             self._gpu.resize(width, height)
 
@@ -655,22 +673,23 @@ class WgpuDevice(GraphicsDevice):
         return buffer  # type: ignore[no-any-return]
 
     def _effect(self, shader: FullscreenShader | InstancedShader) -> int:
-        found = self._effects.get(id(shader))
-        if found is None:
+        def compile_it() -> int:
             if isinstance(shader, InstancedShader):
-                effect = self._gpu.create_effect(
+                return self._gpu.create_effect(
                     shader.wgsl_source(),
                     len(shader.images),
                     shader.uniform_bytes,
                     list(shader.floats),
                 )
-            else:
-                effect = self._gpu.create_effect(
-                    shader.wgsl_source(), len(shader.inputs), shader.uniform_bytes
-                )
-            found = (shader, effect)
-            self._effects[id(shader)] = found
-        return found[1]
+            return self._gpu.create_effect(
+                shader.wgsl_source(), len(shader.inputs), shader.uniform_bytes
+            )
+
+        return self._effects.get(shader, compile_it)
+
+    def release(self) -> None:
+        """Free the compiled effects. One used again is compiled again."""
+        self._effects.clear()
 
     def draw_instanced(
         self,
@@ -685,10 +704,9 @@ class WgpuDevice(GraphicsDevice):
     ) -> None:
         """Queue the quads in the native frame, then draw into `output`."""
         target = _target_of(output)
-        # A texture for this draw alone: a second scene drawn in the same frame
-        # brings its own pixels, and the queued draw keeps what it was given.
         uploaded = [
-            self._gpu.create_texture(*images[name], False) for name in shader.images
+            self._frame.scratch(found.data, found.width, found.height)
+            for found in map(images.__getitem__, shader.images)
         ]
         self._gpu.instanced(
             self._effect(shader),
@@ -699,8 +717,6 @@ class WgpuDevice(GraphicsDevice):
             _BLEND_CODE[blend],
             uploaded,
         )
-        for image in uploaded:
-            self._gpu.destroy_texture(image)
         self._gpu.set_target(target)
 
     def clear(
@@ -717,7 +733,7 @@ class WgpuDevice(GraphicsDevice):
         uniforms: Mapping[str, Any],
         output: Framebuffer | None,
         *,
-        blend: Blend = "alpha",
+        blend: Blend = "replace",
         viewport: tuple[int, int, int, int] | None = None,
         clear: Color | None = None,
     ) -> None:

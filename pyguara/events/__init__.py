@@ -9,12 +9,16 @@ from pyguara.events.input import (
     KeyboardEvent,
     KeyDownEvent,
     KeyUpEvent,
+    MouseButtonEvent,
     MouseMotionEvent,
+    MouseWheelEvent,
+    TextInputEvent,
 )
 from pyguara.events.lifecycle import ApplicationStartEvent, QuitEvent
 from pyguara.events.protocols import Event, IEventDispatcher
+from pyguara.events.resources import ResourceReloaded
 from pyguara.events.types import ErrorHandlingStrategy, EventHandler
-from pyguara.events.window import WindowResizeEvent
+from pyguara.events.window import WindowFocusEvent, WindowResizeEvent
 
 __all__ = [
     "ApplicationStartEvent",
@@ -30,4 +34,9 @@ __all__ = [
     "MouseMotionEvent",
     "QuitEvent",
     "WindowResizeEvent",
+    "MouseButtonEvent",
+    "MouseWheelEvent",
+    "ResourceReloaded",
+    "TextInputEvent",
+    "WindowFocusEvent",
 ]

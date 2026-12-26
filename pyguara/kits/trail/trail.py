@@ -14,11 +14,11 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from pyguara.common.grid import Cell
-from pyguara.ecs.component import StrictComponent
+from pyguara.ecs.component import BaseComponent
 
 
 @dataclass(slots=True)
-class Trail(StrictComponent):
+class Trail(BaseComponent):
     """A chain of cells, head first, tail last.
 
     Attributes:
@@ -31,16 +31,6 @@ class Trail(StrictComponent):
 
     positions: deque[Cell] = field(default_factory=deque)
     pending_growth: int = 0
-
-    def __post_init__(self) -> None:
-        """Initialise the StrictComponent state the dataclass __init__ skips.
-
-        Calls the base explicitly rather than via `super()`: with
-        `slots=True` the decorator returns a *new* class, and a zero-argument
-        `super()` still resolves against the discarded original, raising
-        TypeError on every instantiation.
-        """
-        StrictComponent.__init__(self)
 
     @property
     def head(self) -> Cell:
@@ -84,11 +74,13 @@ def advance(trail: Trail, new_head: Cell) -> None:
     stays put for this call and the debt is reduced by one.
 
     Args:
-        trail: The trail to advance. A no-op on length if it was empty
-            (`new_head` becomes the only segment either way).
+        trail: The trail to advance. An empty one has no tail to give up, so
+            `new_head` becomes its only segment.
         new_head: The cell the head moves into.
     """
     trail.positions.appendleft(new_head)
+    if len(trail.positions) == 1:
+        return
     if trail.pending_growth > 0:
         trail.pending_growth -= 1
     else:

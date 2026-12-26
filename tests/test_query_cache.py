@@ -385,3 +385,42 @@ class TestQueryCacheConsistency:
         )
 
         assert cached_results == standard_results
+
+
+class TestTupleQueriesReadTheCache:
+    def test_a_registered_combination_is_not_intersected_again(self, monkeypatch):
+        manager = EntityManager()
+        manager.register_cached_query(Transform, MockComponent)
+        both = manager.create_entity()
+        both.add_component(MockComponent(7))
+        both.add_component(Transform())
+        manager.create_entity().add_component(Transform())
+        monkeypatch.setattr(manager, "_matching_entity_ids", None)
+
+        assert [
+            mock.value for _, mock in manager.get_components(Transform, MockComponent)
+        ] == [7]
+        found = list(manager.get_components_with_entity(MockComponent, Transform))
+        assert [entity for entity, _ in found] == [both]
+        assert found[0][1][0].value == 7
+
+        manager.set_entity_enabled(both.id, False)
+        assert list(manager.get_components(Transform, MockComponent)) == []
+
+    def test_what_is_lost_during_a_query_is_skipped(self):
+        manager = EntityManager()
+        manager.register_cached_query(Transform, MockComponent)
+        entities = []
+        for value in range(4):
+            entity = manager.create_entity()
+            entity.add_component(Transform())
+            entity.add_component(MockComponent(value))
+            entities.append(entity)
+
+        seen = []
+        for _, mock in manager.get_components(Transform, MockComponent):
+            seen.append(mock.value)
+            if mock.value == 0:
+                entities[1].remove_component(MockComponent)
+                manager.remove_entity(entities[2].id)
+        assert seen == [0, 3]

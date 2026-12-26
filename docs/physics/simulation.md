@@ -18,7 +18,9 @@ below.
 
 ### Collider
 Defines the collision shape and properties.
-- **Shapes**: `BOX`, `CIRCLE`.
+- **Shapes**: `Collider.box(width, height)`, `circle(radius)`,
+  `capsule(width, height)`, `polygon(points)` and `segment(points)`, in world
+  pixels. Any other field goes by keyword.
 - **Properties**: Friction, Restitution (bounciness), Density.
 - **Trigger**: `is_sensor=True` makes it a non-solid trigger volume.
 
@@ -28,6 +30,11 @@ The `PhysicsSystem` synchronizes the ECS `Transform` component with the physics 
 - **Pre-Step**: Updates the engine's bodies if ECS transforms changed (Kinematic/Manual).
 - **Step**: Advances simulation (`dt`).
 - **Post-Step**: Updates ECS transforms from the engine's bodies (Dynamic).
+
+A force from `apply_force` lasts for the whole of the next step, whatever the
+number of substeps, and then is gone: apply it each tick to keep pushing.
+A size that is not above zero, or a number that is not finite, raises
+`ValueError` where it is given.
 
 ### Substepping
 
@@ -65,9 +72,8 @@ apart from the main world, say -- should make it with
 `pyguara.physics.create_physics_engine(config.physics)`, so it is
 configured as the main one is.
 
-Refused rather than ignored: segment and polygon colliders, and a
-`max_force` on any joint but a motor, which Rapier can cap only on a
-motor. Both raise `NotImplementedError`.
+Refused rather than ignored: a `max_force` on any joint but a motor, which
+Rapier can cap only on a motor. It raises `NotImplementedError`.
 
 ### Coming from pymunk
 
@@ -113,6 +119,14 @@ The engine reports a contact pair in its own order and tells
 out with `trigger_entity` set to the sensor's entity and `other_entity` the
 body that entered it, regardless of that order.
 
+Each pair of colliders is reported at most once a tick, with the impulse it
+exchanged over the whole of it. A pair that meets and parts within one tick
+begins and ends in it. Two sensors that overlap give an event for each, and
+`OnTriggerEnter` and `OnTriggerExit` count an entity once however many
+colliders it has: it leaves when the last of them does. A solid entity with
+several colliders does begin and end once for each; ask
+`CollisionSystem.is_colliding(a, b)` whether any still touch.
+
 ## Spatial queries
 
 Collision *events* tell you what is touching what. To ask the world a
@@ -142,9 +156,7 @@ needs to enter the simulation:
 ```python
 zone = entity_manager.create_entity()
 zone.add_component(Transform(position=Vector2(400, 300)))
-zone.add_component(TriggerVolume(
-    shape_type=ShapeType.BOX, dimensions=[100, 100], tags={"player"},
-))
+zone.add_component(TriggerVolume.box(100, 100, tags={"player"}))
 # ...later, any frame:
 if zone.get_component(TriggerVolume).contains_entity(player.id):
     ...
@@ -152,10 +164,22 @@ if zone.get_component(TriggerVolume).contains_entity(player.id):
 
 ## Joints
 
-`Joint` connects two entities' `RigidBody` bodies -- pin, distance, spring,
-slider. The component is pure data; `pyguara.physics.joint_system.JointSystem`
-is what turns it into a real constraint. Like `PhysicsSystem` it is opt-in:
-create one and tick it each fixed step, **after** `PhysicsSystem.update()`.
+`Joint` connects two entities' `RigidBody` bodies. The component is pure
+data; `JointSystem`, which `Scene.use_physics()` runs, turns it into a real
+constraint.
+
+| Type | What it holds |
+| --- | --- |
+| `PIN` | The anchors at the distance they were joined at |
+| `DISTANCE` | The anchors between `min_distance` and `max_distance` |
+| `SPRING` | The anchors near `min_distance`, by `stiffness` and `damping` |
+| `SLIDER` | The target on a line along `axis`, between the two distances, not turning |
+| `GEAR` | The target turning `ratio` times as far as this body |
+| `MOTOR` | The target spinning at `motor_speed` relative to this body |
+
+`GEAR` and `MOTOR` join rotations only, so pin a wheel to its axle as well.
+An entity carries one `Joint`: put the second on the other body, or on an
+entity of its own.
 
 ```python
 from pyguara.physics.joints import create_pin_joint
@@ -163,11 +187,14 @@ from pyguara.physics.joints import create_pin_joint
 bob.add_component(create_pin_joint(target_entity_id=anchor.id))
 ```
 
-`JointSystem` builds the constraint once both entities have a body in the
-engine (retrying on later ticks until then), and destroys it when either
-entity is removed or the `Joint` component is taken off its entity. Factory
-helpers: `create_pin_joint`, `create_distance_joint`, `create_spring_joint`,
-`create_slider_joint`, plus `create_rope_chain` for a segmented rope.
+`JointSystem` builds the constraint in the tick both entities have a
+`RigidBody`, before it is stepped, and destroys it when either entity is
+removed or the `Joint` component is taken off its entity. After changing a
+field of a joint in use, call
+`entity_manager.notify_component_changed(entity.id, Joint)` and it is built
+again. Factory helpers: `create_pin_joint`, `create_distance_joint`,
+`create_spring_joint`, `create_slider_joint`, `create_gear_joint`,
+`create_motor_joint`, plus `create_rope_chain` for a segmented rope.
 
 ## Platformer characters: CharacterMover, not RigidBody
 

@@ -80,13 +80,13 @@ class TestHistoryPanel:
     def test_it_draws_with_an_empty_history(
         self, gui: None, session: StudioSession, context: PanelContext
     ) -> None:
-        assert draw(HistoryPanel(session), context) > 0
+        assert draw(HistoryPanel(lambda: session), context) > 0
 
     def test_it_draws_with_entries(
         self, gui: None, session: StudioSession, context: PanelContext
     ) -> None:
         session.apply(SetField("root", Transform, "rotation", 1.0))
-        assert draw(HistoryPanel(session), context) > 0
+        assert draw(HistoryPanel(lambda: session), context) > 0
 
     def test_identical_labels_do_not_share_an_id(
         self, gui: None, session: StudioSession, context: PanelContext
@@ -96,7 +96,7 @@ class TestHistoryPanel:
         for value in (1.0, 2.0, 3.0):
             session.apply(SetField("root", Transform, "rotation", value))
         assert session.stack.undo_labels.count("Set Transform.rotation on root") == 3
-        assert draw(HistoryPanel(session), context) > 0
+        assert draw(HistoryPanel(lambda: session), context) > 0
 
     def test_entries_are_listed_oldest_first(
         self, gui: None, session: StudioSession
@@ -115,7 +115,7 @@ class TestHistoryPanel:
     ) -> None:
         """Another panel, or an agent, may have undone something between
         the click and the call."""
-        panel = HistoryPanel(session)
+        panel = HistoryPanel(lambda: session)
         session.apply(SetEnabled("root", False))
         session.stack.clear()
         panel._undo_to(5)
@@ -127,19 +127,19 @@ class TestJournalPanel:
     def test_it_draws_when_empty(
         self, gui: None, session: StudioSession, context: PanelContext
     ) -> None:
-        assert draw(JournalPanel(session), context) > 0
+        assert draw(JournalPanel(lambda: session), context) > 0
 
     def test_it_draws_entries(
         self, gui: None, session: StudioSession, context: PanelContext
     ) -> None:
         session.apply(SetEnabled("root", False), actor=Actor.AGENT)
-        assert draw(JournalPanel(session), context) > 0
+        assert draw(JournalPanel(lambda: session), context) > 0
 
     def test_it_draws_failures(
         self, gui: None, session: StudioSession, context: PanelContext
     ) -> None:
         session.journal.record(Actor.AGENT, "boom", ok=False, error="no")
-        assert draw(JournalPanel(session), context) > 0
+        assert draw(JournalPanel(lambda: session), context) > 0
 
     def test_the_failures_filter_narrows_the_list(
         self, gui: None, session: StudioSession, context: PanelContext
@@ -149,7 +149,7 @@ class TestJournalPanel:
         session.apply(SetEnabled("root", False), actor=Actor.AGENT)
         session.journal.record(Actor.AGENT, "boom", ok=False, error="no")
 
-        panel = JournalPanel(session)
+        panel = JournalPanel(lambda: session)
         panel._failures_only = True
         assert draw(panel, context) > 0
         assert len(session.journal.failures()) == 1
@@ -164,7 +164,7 @@ class TestJournalPanel:
         )
         asking.apply(SetField("root", Transform, "rotation", 1.0))
 
-        assert draw(JournalPanel(asking), context) > 0
+        assert draw(JournalPanel(lambda: asking), context) > 0
         assert len(asking.pending) == 1
 
     def test_approving_through_the_panel_applies_the_edit(
@@ -178,7 +178,7 @@ class TestJournalPanel:
         outcome = asking.apply(SetEnabled("root", False))
         assert outcome.pending_id is not None
 
-        JournalPanel(asking)._approve(outcome.pending_id)
+        JournalPanel(lambda: asking)._approve(outcome.pending_id)
 
         assert populated.is_entity_enabled("root") is False
 
@@ -192,7 +192,7 @@ class TestJournalPanel:
             component_registry=core_registry,
             approval_mode=ApprovalMode.ASK,
         )
-        JournalPanel(asking)._approve("nonexistent")
+        JournalPanel(lambda: asking)._approve("nonexistent")
 
     def test_rejecting_through_the_panel_discards_the_edit(
         self, gui: None, populated: EntityManager, core_registry
@@ -205,7 +205,7 @@ class TestJournalPanel:
         outcome = asking.apply(SetEnabled("root", False))
         assert outcome.pending_id is not None
 
-        JournalPanel(asking)._reject(outcome.pending_id)
+        JournalPanel(lambda: asking)._reject(outcome.pending_id)
 
         assert populated.is_entity_enabled("root") is True
         assert asking.pending == ()
@@ -213,14 +213,14 @@ class TestJournalPanel:
     def test_rejecting_an_unknown_edit_does_not_raise(
         self, gui: None, session: StudioSession
     ) -> None:
-        JournalPanel(session)._reject("nonexistent")
+        JournalPanel(lambda: session)._reject("nonexistent")
 
     def test_the_diff_summary_handles_every_section(
         self, gui: None, session: StudioSession, context: PanelContext
     ) -> None:
         """A reviewer needs what moved; a wall of JSON is how a review
         becomes a rubber stamp."""
-        panel = JournalPanel(session)
+        panel = JournalPanel(lambda: session)
         imgui.new_frame()
         imgui.begin("t")
         panel._draw_diff(
@@ -282,9 +282,6 @@ class TestSchemaPanel:
 
             value: int = 0
 
-            def __post_init__(self) -> None:
-                BaseComponent.__init__(self)
-
         panel = SchemaPanel(core_registry)
         panel._resolve_schemas()
         core_registry.register(Late)
@@ -320,7 +317,7 @@ class TestCommandPalette:
         ops: OperationRegistry,
         context: PanelContext,
     ) -> None:
-        assert draw(CommandPalette(session, ops), context) > 0
+        assert draw(CommandPalette(lambda: session, ops), context) > 0
 
     def test_selecting_an_operation_prefills_the_selection(
         self,
@@ -331,7 +328,7 @@ class TestCommandPalette:
     ) -> None:
         """Covers most of what a palette is used for, without pretending
         to generate a form."""
-        palette = CommandPalette(session, ops)
+        palette = CommandPalette(lambda: session, ops)
         palette._select("get_entity", context)
 
         assert palette.selected == "get_entity"
@@ -344,7 +341,7 @@ class TestCommandPalette:
         ops: OperationRegistry,
         context: PanelContext,
     ) -> None:
-        palette = CommandPalette(session, ops)
+        palette = CommandPalette(lambda: session, ops)
         palette._select("scene_summary", context)
         assert palette._arguments.strip() == "{}"
 
@@ -355,7 +352,7 @@ class TestCommandPalette:
         ops: OperationRegistry,
         context: PanelContext,
     ) -> None:
-        palette = CommandPalette(session, ops)
+        palette = CommandPalette(lambda: session, ops)
         palette._select("scene_summary", context)
         palette._run()
 
@@ -372,7 +369,7 @@ class TestCommandPalette:
     ) -> None:
         """The palette is not a second mutation path -- it is the same
         registry, so the edit is undoable and journaled like any other."""
-        palette = CommandPalette(session, ops)
+        palette = CommandPalette(lambda: session, ops)
         palette._select("set_enabled", context)
         palette._arguments = '{"entity_id": "root", "enabled": false}'
         palette._run()
@@ -387,7 +384,7 @@ class TestCommandPalette:
         ops: OperationRegistry,
         context: PanelContext,
     ) -> None:
-        palette = CommandPalette(session, ops)
+        palette = CommandPalette(lambda: session, ops)
         palette._select("set_enabled", context)
         palette._arguments = '{"entity_id": "root", "enabled": false}'
         palette._run()
@@ -403,7 +400,7 @@ class TestCommandPalette:
     ) -> None:
         """Rather than sent to the registry, where it would come back as a
         less specific complaint about the argument shape."""
-        palette = CommandPalette(session, ops)
+        palette = CommandPalette(lambda: session, ops)
         palette._select("scene_summary", context)
         palette._arguments = "{not json"
         palette._run()
@@ -419,7 +416,7 @@ class TestCommandPalette:
         ops: OperationRegistry,
         context: PanelContext,
     ) -> None:
-        palette = CommandPalette(session, ops)
+        palette = CommandPalette(lambda: session, ops)
         palette._select("scene_summary", context)
         palette._arguments = "[1, 2]"
         palette._run()
@@ -434,7 +431,7 @@ class TestCommandPalette:
         ops: OperationRegistry,
         context: PanelContext,
     ) -> None:
-        palette = CommandPalette(session, ops)
+        palette = CommandPalette(lambda: session, ops)
         palette._select("scene_summary", context)
         palette._arguments = "   "
         palette._run()
@@ -449,7 +446,7 @@ class TestCommandPalette:
         ops: OperationRegistry,
         context: PanelContext,
     ) -> None:
-        palette = CommandPalette(session, ops)
+        palette = CommandPalette(lambda: session, ops)
         palette._select("get_entity", context)
         palette._arguments = '{"entity_id": "nope"}'
         palette._run()
@@ -478,7 +475,7 @@ class TestCommandPalette:
         ops: OperationRegistry,
         context: PanelContext,
     ) -> None:
-        palette = CommandPalette(session, ops)
+        palette = CommandPalette(lambda: session, ops)
         palette._filter = "entity"
         assert draw(palette, context) > 0
 
@@ -489,7 +486,7 @@ class TestCommandPalette:
         ops: OperationRegistry,
         context: PanelContext,
     ) -> None:
-        palette = CommandPalette(session, ops)
+        palette = CommandPalette(lambda: session, ops)
         palette._filter = "zzzzzzzz"
         assert draw(palette, context) > 0
 
@@ -501,7 +498,7 @@ class TestCommandPalette:
         context: PanelContext,
     ) -> None:
         """Nobody types `set_field` when hunting for "set field"."""
-        palette = CommandPalette(session, ops)
+        palette = CommandPalette(lambda: session, ops)
         palette._filter = "set field"
         assert draw(palette, context) > 0
 
@@ -512,7 +509,7 @@ class TestCommandPalette:
         ops: OperationRegistry,
         context: PanelContext,
     ) -> None:
-        palette = CommandPalette(session, ops)
+        palette = CommandPalette(lambda: session, ops)
         palette._select("scene_summary", context)
         palette._selected = "gone"
         draw(palette, context)
@@ -522,4 +519,4 @@ class TestCommandPalette:
         self, gui: None, session: StudioSession, ops: OperationRegistry
     ) -> None:
         """Summoned, not watched."""
-        assert CommandPalette(session, ops).visible is False
+        assert CommandPalette(lambda: session, ops).visible is False

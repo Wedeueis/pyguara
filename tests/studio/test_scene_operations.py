@@ -30,6 +30,7 @@ class FakeSerializer:
     def __init__(self) -> None:
         self.saves: dict[str, list[str]] = {}
         self.persistence = self
+        self.left_out: tuple[str, ...] = ()
 
     def save_scene(self, scene: Any, filename: str) -> bool:
         self.saves[filename] = [e.id for e in scene.entity_manager.get_all_entities()]

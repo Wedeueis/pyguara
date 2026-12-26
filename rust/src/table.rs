@@ -68,13 +68,16 @@ impl<T: Element + Copy> Values<'_, T> {
     }
 }
 
+/// A part of a texture, in pixels: left, top, width, height.
+pub(crate) type Region = (f64, f64, f64, f64);
+
 /// One image a row can show.
 #[derive(Clone, Copy)]
 struct Frame {
     /// Which of the caller's textures it is on.
     texture: u32,
     /// Its place on that texture, or None for all of it.
-    region: Option<(f64, f64, f64, f64)>,
+    region: Option<Region>,
     width: f64,
     height: f64,
     /// From the row's position to the image's centre, before scale and turn.
@@ -97,6 +100,54 @@ pub(crate) struct Placed {
     depth: f64,
 }
 
+impl Placed {
+    /// The same row, showing one of the regions `by_texture` is given.
+    #[inline]
+    pub(crate) fn showing(self, region: u32) -> Self {
+        Self { frame: region, ..self }
+    }
+}
+
+/// Where a camera puts the world on the screen: its zoom, the offset and the
+/// point it turns about.
+#[derive(Clone, Copy)]
+pub(crate) struct Screen {
+    zoom: f64,
+    offset: (f64, f64),
+    turn: f64,
+    pivot: (f64, f64),
+    cos: f64,
+    sin: f64,
+}
+
+impl Screen {
+    /// From zoom, offset x, offset y, rotation in radians, pivot x, pivot y.
+    pub(crate) fn of(camera: (f64, f64, f64, f64, f64, f64)) -> Self {
+        let (zoom, offset_x, offset_y, turn, pivot_x, pivot_y) = camera;
+        let (cos, sin) = ((-turn).cos(), (-turn).sin());
+        Self { zoom, offset: (offset_x, offset_y), turn, pivot: (pivot_x, pivot_y), cos, sin }
+    }
+
+    /// Place an image at a world position, turned by `degrees`.
+    #[inline]
+    pub(crate) fn place(
+        &self,
+        world: (f64, f64),
+        mut degrees: f64,
+        scale: (f64, f64),
+        color: Rgba,
+    ) -> Placed {
+        let (mut x, mut y) = (world.0 * self.zoom + self.offset.0, world.1 * self.zoom + self.offset.1);
+        if self.turn != 0.0 {
+            let (across, down) = (x - self.pivot.0, y - self.pivot.1);
+            x = self.pivot.0 + across * self.cos - down * self.sin;
+            y = self.pivot.1 + across * self.sin + down * self.cos;
+            degrees -= self.turn.to_degrees();
+        }
+        Placed { x, y, turn: degrees, scale, color, frame: 0, depth: 0.0 }
+    }
+}
+
 /// Consecutive rows drawn from one texture.
 struct Run {
     texture: u32,
@@ -113,7 +164,8 @@ type RunColumns = (
     Vec<Rgba>,
 );
 
-/// A table's visible rows, placed and grouped by texture, ready to draw.
+/// Rows of images placed and grouped by texture, ready to draw: a table's
+/// visible rows, or a pool's live particles.
 #[pyclass(module = "pyguara.pyguara_core_rs", frozen)]
 pub struct NativeTableRows {
     placed: Vec<Placed>,
@@ -123,6 +175,29 @@ pub struct NativeTableRows {
 }
 
 impl NativeTableRows {
+    /// Rows grouped by texture already, each `showing` one of `regions`.
+    pub(crate) fn by_texture(
+        groups: Vec<(u32, Vec<Placed>)>,
+        regions: &[Option<Region>],
+        screen: Screen,
+    ) -> Self {
+        let mut rows = Self { placed: Vec::new(), runs: Vec::new(), frames: Vec::new(), zoom: screen.zoom };
+        for (texture, mut placed) in groups {
+            let (first, start) = (rows.frames.len() as u32, rows.placed.len());
+            rows.frames.extend(regions.iter().map(|&region| Frame {
+                texture,
+                region,
+                width: 0.0,
+                height: 0.0,
+                offset: (0.0, 0.0),
+            }));
+            placed.iter_mut().for_each(|row| row.frame += first);
+            rows.placed.append(&mut placed);
+            rows.runs.push(Run { texture, start, end: rows.placed.len() });
+        }
+        rows
+    }
+
     /// The rows of one run, each with its frame's region.
     #[allow(clippy::type_complexity)]
     pub(crate) fn run(
@@ -239,8 +314,7 @@ pub fn place_table_rows(
     let flip_y = flip_y.as_ref().map(|column| column.values(python)).transpose()?;
     let visible = visible.as_ref().map(|column| column.values(python)).transpose()?;
 
-    let (zoom, offset_x, offset_y, camera_turn, pivot_x, pivot_y) = camera;
-    let (camera_cos, camera_sin) = ((-camera_turn).cos(), (-camera_turn).sin());
+    let screen = Screen::of(camera);
     let set = |column: &Option<Values<'_, u8>>, row: usize, otherwise: bool| {
         column.as_ref().map_or(otherwise, |values| values.at(row, 0) != 0)
     };
@@ -295,25 +369,13 @@ pub fn place_table_rows(
                 continue;
             }
         }
-        let (mut screen_x, mut screen_y) = (x * zoom + offset_x, y * zoom + offset_y);
-        let mut degrees = turn.to_degrees();
-        if camera_turn != 0.0 {
-            let (across, down) = (screen_x - pivot_x, screen_y - pivot_y);
-            screen_x = pivot_x + across * camera_cos - down * camera_sin;
-            screen_y = pivot_y + across * camera_sin + down * camera_cos;
-            degrees -= camera_turn.to_degrees();
-        }
         let color = color.as_ref().map_or((255, 255, 255, 255), |values| {
             (values.at(row, 0), values.at(row, 1), values.at(row, 2), values.at(row, 3))
         });
         placed.push(Placed {
-            x: screen_x,
-            y: screen_y,
-            turn: degrees,
-            scale: (scale_x, scale_y),
-            color,
             frame: index as u32,
             depth,
+            ..screen.place((x, y), turn.to_degrees(), (scale_x, scale_y), color)
         });
     }
 
@@ -332,88 +394,133 @@ pub fn place_table_rows(
             _ => runs.push(Run { texture, start: index, end: index + 1 }),
         }
     }
-    Ok(NativeTableRows { placed, runs, frames, zoom })
+    Ok(NativeTableRows { placed, runs, frames, zoom: screen.zoom })
 }
 
-/// Which points lie within reach of which centres.
-///
-/// `points` and `centres` are two `f64` a row, and `radii` one a centre. A
-/// distance equal to the radius counts. Returns two arrays of `i64` as
-/// bytes, the point and the centre of each pair, ordered by centre and then
-/// by point.
-///
-/// Raises:
-///     ValueError: For a coordinate that is not finite, or a radius that is
-///         negative or not finite.
-#[pyfunction]
-pub fn points_near<'py>(
-    python: Python<'py>,
-    points: &Bound<'py, PyAny>,
-    point_count: usize,
-    centres: &Bound<'py, PyAny>,
-    radii: &Bound<'py, PyAny>,
-    centre_count: usize,
-) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyBytes>)> {
-    let points = Column::<f64>::of(points, point_count, 2, "points")?;
-    let centres = Column::<f64>::of(centres, centre_count, 2, "centres")?;
-    let radii = Column::<f64>::of(radii, centre_count, 1, "radius")?;
-    let (points, centres, radii) = (points.values(python)?, centres.values(python)?, radii.values(python)?);
+/// The most a coordinate may be. Past this a cell number would not fit, and
+/// no game is there.
+const FARTHEST: f64 = 1e15;
 
-    let split = |values: &Values<'_, f64>, count: usize, what: &str| -> PyResult<(Vec<f64>, Vec<f64>)> {
-        let (mut xs, mut ys) = (Vec::with_capacity(count), Vec::with_capacity(count));
-        for row in 0..count {
-            let (x, y) = (values.at(row, 0), values.at(row, 1));
-            // Past this a cell number would not fit, and no game is there.
-            if !(x.abs() < 1e15 && y.abs() < 1e15) {
-                return Err(PyValueError::new_err(format!("{what} {row} is at ({x}, {y})")));
-            }
-            xs.push(x);
-            ys.push(y);
+/// Two columns of positions as an array of each coordinate.
+fn split(
+    python: Python<'_>,
+    given: &Bound<'_, PyAny>,
+    count: usize,
+    what: &str,
+) -> PyResult<(Vec<f64>, Vec<f64>)> {
+    let column = Column::<f64>::of(given, count, 2, what)?;
+    let values = column.values(python)?;
+    let (mut xs, mut ys) = (Vec::with_capacity(count), Vec::with_capacity(count));
+    for row in 0..count {
+        let (x, y) = (values.at(row, 0), values.at(row, 1));
+        if !(x.abs() < FARTHEST && y.abs() < FARTHEST) {
+            return Err(PyValueError::new_err(format!("{what} {row} is at ({x}, {y})")));
         }
-        Ok((xs, ys))
-    };
-    let (point_x, point_y) = split(&points, point_count, "point")?;
-    let (centre_x, centre_y) = split(&centres, centre_count, "centre")?;
-    let radii: Vec<f64> = (0..centre_count).map(|row| radii.at(row, 0)).collect();
-    let mut widest = 0.0f64;
-    for (row, radius) in radii.iter().enumerate() {
-        if !(radius.is_finite() && *radius >= 0.0) {
-            return Err(PyValueError::new_err(format!("centre {row} has a radius of {radius}")));
-        }
-        widest = widest.max(*radius);
+        xs.push(x);
+        ys.push(y);
+    }
+    Ok((xs, ys))
+}
+
+/// Points read once, to ask many times which of them are near what.
+///
+/// The grid over them is built by the first question with enough centres to
+/// be worth it, and kept.
+#[pyclass(module = "pyguara.pyguara_core_rs")]
+pub struct NativePoints {
+    xs: Vec<f64>,
+    ys: Vec<f64>,
+    grid: Grid,
+    /// The size of the grid's cells, or 0 before there is one.
+    cell: f64,
+    near: Vec<u32>,
+}
+
+#[pymethods]
+impl NativePoints {
+    /// Copy `count` points, two `f64` a row.
+    ///
+    /// Raises:
+    ///     ValueError: For a coordinate that is not finite.
+    #[new]
+    fn new(python: Python<'_>, points: &Bound<'_, PyAny>, count: usize) -> PyResult<Self> {
+        let (xs, ys) = split(python, points, count, "point")?;
+        Ok(Self { xs, ys, grid: Grid::default(), cell: 0.0, near: Vec::new() })
     }
 
-    let (mut found, mut of): (Vec<i64>, Vec<i64>) = (Vec::new(), Vec::new());
-    if centre_count <= FEW_CENTRES {
-        // Measuring every point costs less than indexing them.
-        for centre in 0..centre_count {
-            let (x, y, reach) = (centre_x[centre], centre_y[centre], radii[centre] * radii[centre]);
-            for point in 0..point_count {
-                let (across, down) = (point_x[point] - x, point_y[point] - y);
-                if across * across + down * down <= reach {
-                    found.push(point as i64);
-                }
-            }
-            of.resize(found.len(), centre as i64);
+    /// How many points there are.
+    fn __len__(&self) -> usize {
+        self.xs.len()
+    }
+
+    /// Which points lie within reach of which centres.
+    ///
+    /// `centres` are two `f64` a row, and `radii` one a centre. A distance
+    /// equal to the radius counts. Returns two arrays of `i64` as bytes, the
+    /// point and the centre of each pair, ordered by centre and then by
+    /// point.
+    ///
+    /// Raises:
+    ///     ValueError: For a coordinate that is not finite, or a radius that
+    ///         is negative or not finite.
+    fn near<'py>(
+        &mut self,
+        python: Python<'py>,
+        centres: &Bound<'py, PyAny>,
+        radii: &Bound<'py, PyAny>,
+        count: usize,
+    ) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyBytes>)> {
+        let (centre_x, centre_y) = split(python, centres, count, "centre")?;
+        let column = Column::<f64>::of(radii, count, 1, "radius")?;
+        let values = column.values(python)?;
+        let radii: Vec<f64> = (0..count).map(|row| values.at(row, 0)).collect();
+        if let Some(row) = radii.iter().position(|radius| !(radius.is_finite() && *radius >= 0.0)) {
+            return Err(PyValueError::new_err(format!("centre {row} has a radius of {}", radii[row])));
         }
-    } else if point_count > 0 {
+
+        let (mut found, mut of): (Vec<i64>, Vec<i64>) = (Vec::new(), Vec::new());
+        if count <= FEW_CENTRES {
+            // Measuring every point costs less than indexing them.
+            for centre in 0..count {
+                let (x, y, reach) = (centre_x[centre], centre_y[centre], radii[centre] * radii[centre]);
+                for (point, (at_x, at_y)) in self.xs.iter().zip(&self.ys).enumerate() {
+                    let (across, down) = (at_x - x, at_y - y);
+                    if across * across + down * down <= reach {
+                        found.push(point as i64);
+                    }
+                }
+                of.resize(found.len(), centre as i64);
+            }
+        } else if !self.xs.is_empty() {
+            self.index(&radii);
+            for centre in 0..count {
+                self.grid.neighbours(
+                    centre_x[centre], centre_y[centre], radii[centre], &self.xs, &self.ys, &mut self.near,
+                );
+                self.near.sort_unstable();
+                found.extend(self.near.iter().map(|&point| i64::from(point)));
+                of.resize(found.len(), centre as i64);
+            }
+        }
+        Ok((
+            PyBytes::new(python, bytemuck::cast_slice(&found)),
+            PyBytes::new(python, bytemuck::cast_slice(&of)),
+        ))
+    }
+}
+
+impl NativePoints {
+    /// Build the grid, unless the one there suits these radii.
+    fn index(&mut self, radii: &[f64]) {
+        let widest = radii.iter().copied().fold(0.0, f64::max);
         // Cells the size of a typical radius, and never so small that the
         // widest one spans hundreds of them.
-        let mut sorted = radii.clone();
+        let mut sorted = radii.to_vec();
         sorted.sort_by(f64::total_cmp);
-        let cell = sorted[centre_count / 2].max(widest / 16.0).max(1e-3);
-        let mut grid = Grid::default();
-        grid.build(&point_x, &point_y, cell);
-        let mut near = Vec::new();
-        for centre in 0..centre_count {
-            grid.neighbours(centre_x[centre], centre_y[centre], radii[centre], &point_x, &point_y, &mut near);
-            near.sort_unstable();
-            found.extend(near.iter().map(|&point| i64::from(point)));
-            of.resize(found.len(), centre as i64);
+        let cell = sorted[sorted.len() / 2].max(widest / 16.0).max(1e-3);
+        if self.cell < cell / 4.0 || self.cell > cell * 4.0 || self.cell < widest / 16.0 {
+            self.grid.build(&self.xs, &self.ys, cell);
+            self.cell = cell;
         }
     }
-    Ok((
-        PyBytes::new(python, bytemuck::cast_slice(&found)),
-        PyBytes::new(python, bytemuck::cast_slice(&of)),
-    ))
 }

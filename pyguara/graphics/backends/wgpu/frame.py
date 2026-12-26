@@ -4,8 +4,8 @@ All three draw into one `NativeGpu` frame, in the order they are
 called, so they hold one `GpuFrame` between them: the native device,
 and the two caches that turn CPU-side pixels into GPU textures.
 
-Text is rasterised in Rust (`NativeFont`) once per string, in white,
-cached as a texture and tinted by the instance colour when drawn.
+Text is rasterised in Rust (`NativeFont`) once per glyph, in white, packed
+with the others into a texture and tinted by the instance colour when drawn.
 
 Nothing is freed in the middle of a frame. An eviction queues the
 texture id, and `after_frame` frees it once the frame is rendered.
@@ -15,13 +15,14 @@ from __future__ import annotations
 
 import math
 import sys
-import weakref
 from collections import OrderedDict
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from pyguara import native
 from pyguara.graphics import fonts
 from pyguara.graphics.backends.wgpu.textures import ImageTexture
+from pyguara.graphics.owned_cache import OwnedCache
 from pyguara.log import get_logger
 
 if TYPE_CHECKING:
@@ -31,15 +32,15 @@ if TYPE_CHECKING:
 
 logger = get_logger(__name__)
 
-# How many distinct strings stay rasterised. A HUD is a few dozen; a room
-# full of damage numbers, each a different value, is a few hundred.
-TEXT_CACHE_LIMIT = 1024
+# How many fonts stay open: each size, style and face is one. An interface
+# scaled to its window asks for a new size at every step of a resize.
+FONT_CACHE_LIMIT = 64
+
+# How many strings' sizes are remembered before they are all forgotten.
+TEXT_SIZES_KEPT = 4096
 
 FontKey = tuple[int, bool, bool, "Font | None"]
 """Size, bold, italic."""
-
-GlyphRun = tuple[int, int, int]
-"""Texture id, width and height of one rasterised string."""
 
 ImageRun = tuple[int, int, int]
 """Texture id, width and height of one uploaded image."""
@@ -171,8 +172,8 @@ class GpuFrame:
             window: `(kind, window, display)` naming a native window to
                 present to -- see `NativeGpu.for_window`. None renders
                 offscreen only. If the window cannot be drawn to, this
-                logs why and carries on offscreen, so `gpu.has_surface`
-                is what says which happened.
+                logs why and carries on offscreen, and the window stays
+                blank: `gpu.has_surface` says which happened.
             vsync: Wait for the display's refresh when presenting.
             smooth_shapes: Draw circles, lines and rounded corners with
                 smooth edges, at the exact place asked for.
@@ -188,10 +189,10 @@ class GpuFrame:
             try:
                 gpu = extension.NativeGpu.for_window(*window, width, height, vsync)
             except (RuntimeError, ValueError) as error:
-                logger.warning(
-                    f"wgpu could not draw to the {window[0]} window directly "
-                    f"({error}); rendering offscreen and copying each frame "
-                    f"to it instead, which is much slower."
+                logger.error(
+                    f"wgpu could not draw to the {window[0]} window "
+                    f"({error}); rendering offscreen, so the window will "
+                    f"stay blank."
                 )
         if gpu is None:
             gpu = extension.NativeGpu(width, height)
@@ -200,12 +201,22 @@ class GpuFrame:
         self.gpu.smooth_shapes = smooth_shapes
         how = "to the window" if self.gpu.has_surface else "offscreen"
         logger.info(f"wgpu renderer on {self.gpu.adapter}, drawing {how}")
-        self._fonts: dict[FontKey, Any] = {}
-        self._text: OrderedDict[tuple[FontKey, str], GlyphRun] = OrderedDict()
-        self._images: dict[tuple[int, bool], tuple[weakref.ref[object], ImageRun]] = {}
-        self._doomed: list[int] = []
+        self._fonts: OrderedDict[FontKey, Any] = OrderedDict()
+        self._sizes: dict[
+            tuple[str, int, bool, bool, Font | None], tuple[int, int]
+        ] = {}
+        # Never replaced: the caches below hold the list, not this frame, for
+        # a cycle would leave the device open until the collector runs.
+        doomed: list[tuple[Callable[[int], None], int]] = []
+        self._doomed = doomed
+        self._images: OwnedCache[ImageRun] = OwnedCache(
+            lambda run: doomed.append((gpu.destroy_texture, run[0]))
+        )
         self._font_generation = fonts.fallback_generation()
         self._white: int | None = None
+        # Textures for what is uploaded every frame, by size.
+        self._scratch_free: dict[tuple[int, int], list[int]] = {}
+        self._scratch_used: list[tuple[tuple[int, int], int]] = []
 
     # -- primitives ---------------------------------------------------------
 
@@ -276,60 +287,74 @@ class GpuFrame:
             if faces:
                 font.set_fallbacks(faces)
             self._fonts[key] = font
+            if len(self._fonts) > FONT_CACHE_LIMIT:
+                self._fonts.popitem(last=False)
+        else:
+            self._fonts.move_to_end(key)
         return font
 
     def _follow_fallbacks(self) -> None:
-        """Drop every font and cached string when the fallback faces change.
+        """Drop every font when the fallback faces change.
 
-        A string rasterised before a fallback was set holds missing-glyph
-        boxes; it must be drawn again, not served from the cache.
+        A glyph rasterised before a fallback was set is a missing-glyph box;
+        a new font draws it again.
         """
         generation = fonts.fallback_generation()
         if generation == self._font_generation:
             return
         self._font_generation = generation
         self._fonts.clear()
-        for texture, _, _ in self._text.values():
-            self._doomed.append(texture)
-        self._text.clear()
+        self._sizes.clear()
 
-    def text(
+    def text_size(
         self,
         text: str,
         size: int,
         bold: bool = False,
         italic: bool = False,
         face: Font | None = None,
-    ) -> GlyphRun | None:
-        """Return the texture holding a string, rasterising it if new.
+    ) -> tuple[int, int]:
+        """Return the size `text` would draw a string at, in pixels.
+
+        Remembered, because a widget asks for the same strings every frame.
+        """
+        self._follow_fallbacks()
+        key = (text, size, bold, italic, face)
+        found = self._sizes.get(key)
+        if found is None:
+            if len(self._sizes) >= TEXT_SIZES_KEPT:
+                self._sizes.clear()
+            width, height = self.font(size, bold, italic, face).size(text)
+            found = self._sizes[key] = (int(width), int(height))
+        return found
+
+    def text(
+        self,
+        text: str,
+        x: int,
+        y: int,
+        color: Color,
+        size: int,
+        bold: bool = False,
+        italic: bool = False,
+        face: Font | None = None,
+    ) -> None:
+        """Draw a string with its top-left corner at `(x, y)`.
 
         Args:
             text: What to draw.
+            x: Left edge, in pixels.
+            y: Top edge, in pixels.
+            color: Its colour.
             size: Font size.
             bold: Bold style.
             italic: Italic style.
             face: A game's font, or None for the default face.
-
-        Returns:
-            `(texture, width, height)`, or None for a string with no
-            pixels -- empty, or all of it zero-width.
         """
-        self._follow_fallbacks()
-        key = ((size, bold, italic, face), text)
-        found = self._text.get(key)
-        if found is not None:
-            self._text.move_to_end(key)
-            return found
-        pixels, width, height = self.font(size, bold, italic, face).render(text)
-        if width == 0 or height == 0:
-            return None
-        texture = self.gpu.create_texture(width, height, pixels)
-        run = (texture, width, height)
-        self._text[key] = run
-        if len(self._text) > TEXT_CACHE_LIMIT:
-            _, (evicted, _, _) = self._text.popitem(last=False)
-            self._doomed.append(evicted)
-        return run
+        if not text or color.a == 0:
+            return
+        font = self.font(size, bold, italic, face)
+        self.gpu.text(font, text, x, y, color.r, color.g, color.b, color.a)
 
     # -- images ------------------------------------------------------------
 
@@ -358,23 +383,16 @@ class GpuFrame:
         if owner is None:
             _warn_unusable(texture)
             return None
-        key = (id(owner), smooth)
-        found = self._images.get(key)
-        if found is not None and found[0]() is owner:
-            return found[1]
-        pixels, width, height = _pixels(owner)
-        uploaded: int = self.gpu.create_texture(width, height, pixels, smooth)
-        run = (uploaded, width, height)
 
-        # `id()` is reused once an image is collected, so the entry has to
-        # go when the image does or a new one would inherit its pixels.
-        def forget(_: weakref.ref[object]) -> None:
-            gone = self._images.pop(key, None)
-            if gone is not None:
-                self._doomed.append(gone[1][0])
+        def upload() -> ImageRun:
+            pixels, width, height = _pixels(owner)
+            return (
+                self.gpu.create_texture(width, height, pixels, smooth),
+                width,
+                height,
+            )
 
-        self._images[key] = (weakref.ref(owner, forget), run)
-        return run
+        return self._images.get(owner, upload, smooth)
 
     def white(self) -> int:
         """Return a 1x1 opaque white texture: what solid triangles sample."""
@@ -382,11 +400,12 @@ class GpuFrame:
             self._white = int(self.gpu.create_texture(1, 1, b"\xff\xff\xff\xff"))
         return self._white
 
-    def once_rgba(self, pixels: bytes, width: int, height: int) -> int:
-        """Upload RGBA pixels for this frame only.
+    def scratch(self, pixels: bytes, width: int, height: int) -> int:
+        """Upload RGBA rows for this frame only, into a texture kept for them.
 
-        For pixels made on the spot -- a polygon rasterised on the CPU --
-        that nothing will ask for again.
+        For what is made anew every frame, such as the shadow map. The texture
+        may be taller than asked for; the rows are its first ones. Every call
+        in a frame gets another texture, so each keeps what it was given.
 
         Args:
             pixels: RGBA bytes, top row first.
@@ -394,16 +413,41 @@ class GpuFrame:
             height: Height in pixels.
 
         Returns:
-            A texture id, freed after the frame is drawn.
+            A texture id, good until the frame is drawn.
         """
-        texture: int = self.gpu.create_texture(width, height, pixels)
-        self._doomed.append(texture)
+        tall = 1
+        while tall < height:
+            tall *= 2
+        free = self._scratch_free.get((width, tall))
+        texture = free.pop() if free else self.gpu.create_texture(width, tall)
+        self._scratch_used.append(((width, tall), texture))
+        self.gpu.write_texture(texture, 0, 0, width, height, pixels)
         return texture
 
     # -- frame boundary ----------------------------------------------------
 
+    def free_later(self, destroy: Callable[[int], None], native_id: int) -> None:
+        """Free something once the frame being built is drawn.
+
+        Safe from any thread, and from the garbage collector.
+
+        Args:
+            destroy: The `NativeGpu` method that frees it.
+            native_id: Its id.
+        """
+        self._doomed.append((destroy, native_id))
+
     def after_frame(self) -> None:
         """Free what was evicted while the last frame was being built."""
-        for texture in self._doomed:
-            self.gpu.destroy_texture(texture)
-        self._doomed.clear()
+        # What this frame did not ask for goes, so the most lights there ever
+        # were do not hold their memory for good.
+        for unused in self._scratch_free.values():
+            self._doomed += [(self.gpu.destroy_texture, texture) for texture in unused]
+        self._scratch_free = {}
+        for size, texture in self._scratch_used:
+            self._scratch_free.setdefault(size, []).append(texture)
+        self._scratch_used.clear()
+        # One at a time: a collection while these are freed may add more.
+        while self._doomed:
+            destroy, native_id = self._doomed.pop()
+            destroy(native_id)

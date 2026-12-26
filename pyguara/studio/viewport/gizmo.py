@@ -29,7 +29,7 @@ from pyguara.log import get_logger
 from pyguara.studio.agent.journal import Actor
 from pyguara.studio.commands.base import CompositeCommand, EditCommand, EditError
 from pyguara.studio.commands.entity import SetField
-from pyguara.studio.panels.base import PanelContext
+from pyguara.studio.panels.base import PanelContext, SessionProvider
 from pyguara.studio.session import StudioSession
 from pyguara.studio.viewport.panel import ViewportOverlay, ViewportState
 from pyguara.studio.viewport.picking import screen_to_world, world_to_panel
@@ -120,10 +120,12 @@ class _DragState:
             `(position, rotation, scale)` relative to its parent.
         pivot: The primary entity's starting position, which rotation and
             scale are measured about.
+        session: The session the drag began in.
         start_angle: The cursor's angle about the pivot at drag start.
         start_distance: The cursor's distance from the pivot at drag start.
     """
 
+    session: StudioSession
     mode: GizmoMode
     axis: Axis
     origin: Vector2
@@ -140,18 +142,18 @@ class TransformGizmo(ViewportOverlay):
 
     def __init__(
         self,
-        session: StudioSession,
+        session_provider: SessionProvider,
         *,
         mode: GizmoMode = GizmoMode.TRANSLATE,
     ) -> None:
         """Initialize the gizmo.
 
         Args:
-            session: Where completed drags are applied, so a drag is
-                undoable and journaled like any other edit.
+            session_provider: Returns the session completed drags are applied
+                to, so a drag is undoable and journaled like any other edit.
             mode: The mode to start in.
         """
-        self._session = session
+        self._session_provider = session_provider
         self._mode = mode
         self._drag: _DragState | None = None
         self._hovered: Axis | None = None
@@ -208,7 +210,15 @@ class TransformGizmo(ViewportOverlay):
             not also pick or marquee with it.
         """
         manager = context.entity_manager
+        session = self._session_provider()
+        if self._drag is not None and self._drag.session is not session:
+            # The scene was switched under the drag.
+            self.cancel()
         if manager is None or not state.has_geometry:
+            return False
+        if session is None or session.playing:
+            # A playing game is not editable, so there is nothing to grab.
+            self.cancel()
             return False
 
         self._handle_mode_keys()
@@ -229,7 +239,7 @@ class TransformGizmo(ViewportOverlay):
         if self._drag is not None:
             self._continue_drag(context, manager, state, camera)
         else:
-            self._maybe_begin_drag(context, manager, state, camera, handles)
+            self._maybe_begin_drag(context, session, state, camera, handles)
 
         self._draw_handles(draw_list, state, centre, handles)
         return self._drag is not None
@@ -257,7 +267,7 @@ class TransformGizmo(ViewportOverlay):
     def _maybe_begin_drag(
         self,
         context: PanelContext,
-        manager: EntityManager,
+        session: StudioSession,
         state: ViewportState,
         camera: Camera2D,
         handles: list[_Handle],
@@ -266,11 +276,12 @@ class TransformGizmo(ViewportOverlay):
 
         Args:
             context: The world and selection.
-            manager: The world.
+            session: The session the drag will edit.
             state: The viewport's geometry.
             camera: The camera the frame was rendered with.
             handles: This frame's handles, in panel coordinates.
         """
+        manager = session.world
         cursor = self._cursor_in_panel(state)
         self._hovered = self._handle_under(handles, cursor)
 
@@ -302,6 +313,7 @@ class TransformGizmo(ViewportOverlay):
         pivot = pivot_transform.world_position
         offset = origin - pivot
         self._drag = _DragState(
+            session=session,
             mode=self._mode,
             axis=self._hovered,
             origin=origin,
@@ -463,7 +475,7 @@ class TransformGizmo(ViewportOverlay):
             commands[0] if len(commands) == 1 else CompositeCommand(label, commands)
         )
         try:
-            self._session.apply(edit, actor=Actor.HUMAN, action=drag.mode.value)
+            drag.session.apply(edit, actor=Actor.HUMAN, action=drag.mode.value)
         except EditError as exc:
             # The world is already back at the starting values, so a
             # refused edit leaves the drag simply undone.
@@ -535,7 +547,7 @@ class TransformGizmo(ViewportOverlay):
         Args:
             drag: The abandoned drag.
         """
-        manager = self._session.world
+        manager = drag.session.world
         for entity_id, (position, rotation, scale) in drag.start_values.items():
             transform = self._transform_of(manager, entity_id)
             if transform is None:

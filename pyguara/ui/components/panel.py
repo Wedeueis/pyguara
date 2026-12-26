@@ -23,7 +23,18 @@ class Panel(Widget):
         self.border_width = border_width
 
     def render(self, renderer: UIRenderer) -> None:
-        """Render the panel background and border."""
+        """Render the panel, then the children on top of it."""
+        self.render_face(renderer)
+        for child in self.children:
+            if child.visible:
+                child.render(renderer)
+
+    def render_face(self, renderer: UIRenderer) -> None:
+        """Draw the panel's own background and border, without the children.
+
+        Args:
+            renderer: The UI renderer to draw through.
+        """
         # A panel is a card sitting on the canvas, not the canvas itself --
         # `surface_card` is what separates it from the background behind it.
         bg_color = self._color or self.theme.colors.surface_card
@@ -40,10 +51,3 @@ class Panel(Widget):
             width=self.border_width,
             border_radius=radius,
         )
-
-        # Children, which a panel used to lay out and then never draw --
-        # so a panel with contents rendered as an empty box unless the
-        # caller added the contents as a separate root beside it.
-        for child in self.children:
-            if child.visible:
-                child.render(renderer)

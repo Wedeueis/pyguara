@@ -65,7 +65,9 @@ jobs:
       # every job that installs the project needs a toolchain now, and the
       # cache is what keeps that from costing a minute each time.
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+        # A release of its own: each new Clippy has new lints, which would
+        # fail a pull request that changed nothing.
+        uses: dtolnay/rust-toolchain@1.99.0
         with:
           components: clippy
 
@@ -88,8 +90,11 @@ jobs:
       - name: Linting (Ruff)
         run: make lint
 
-      - name: Unsafe blocks say why (Clippy)
+      - name: Linting (Clippy)
         run: make lint-rust
+
+      - name: Unit tests of the crate
+        run: make test-rust
 
       - name: Type Checking (Mypy)
         run: make type-check
@@ -102,6 +107,8 @@ jobs:
   tests:
     name: Tests & Coverage (py3.12)
     runs-on: ubuntu-latest
+    # A worker that dies can leave the others waiting for it.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
@@ -170,6 +177,7 @@ jobs:
   tests-py313:
     name: Tests (py3.13)
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     needs: scope
     if: needs.scope.outputs.full == 'true'
     steps:
@@ -217,6 +225,7 @@ jobs:
   tests-platforms:
     name: Tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     needs: scope
     strategy:
       fail-fast: false

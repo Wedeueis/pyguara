@@ -191,15 +191,15 @@ class PygameBackend:
                 if scale_x < 0 or scale_y < 0:
                     surf = pygame.transform.flip(surf, scale_x < 0, scale_y < 0)
 
-                # Apply rotation if needed
-                if i < len(batch.rotations) and batch.rotations[i] != 0.0:
-                    surf = pygame.transform.rotate(surf, -batch.rotations[i])
-
-                # Apply scale if needed
+                # Before the turn too: scaled after it, unevenly, an image
+                # is sheared.
                 if abs(scale_x) != 1.0 or abs(scale_y) != 1.0:
                     new_width = int(surf.get_width() * abs(scale_x))
                     new_height = int(surf.get_height() * abs(scale_y))
                     surf = pygame.transform.scale(surf, (new_width, new_height))
+
+                if i < len(batch.rotations) and batch.rotations[i] != 0.0:
+                    surf = pygame.transform.rotate(surf, -batch.rotations[i])
 
             if batch.colors_enabled and i < len(batch.colors):
                 rgba = batch.colors[i]

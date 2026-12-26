@@ -205,9 +205,8 @@ def test_context_change_dispatches_event_once(event_dispatcher: Any) -> None:
 def test_deadzone_filtering(event_dispatcher: Any) -> None:
     manager = InputManager(event_dispatcher, _StubInputBackend())
 
-    action = InputAction("move_x", ActionType.ANALOG, deadzone=0.2)
-    manager._registered_actions["move_x"] = action
-    manager._bindings.bind(InputDevice.GAMEPAD, 0, "move_x")  # Axis 0
+    manager.register_action("move_x", ActionType.ANALOG, deadzone=0.2)
+    manager.bind_input(InputDevice.GAMEPAD, GamepadAxis.LEFT_STICK_X, "move_x")
 
     events = []
     event_dispatcher.subscribe(OnActionEvent, lambda e: events.append(e.value))
@@ -221,9 +220,9 @@ def test_deadzone_filtering(event_dispatcher: Any) -> None:
     assert len(events) == 1
     assert events[0] == 0.0
 
-    # Large movement
+    # What is past the deadzone counts from 0 at its edge.
     manager._handle_axis(0, 0.8)
-    assert events[1] == 0.8
+    assert events[1] == pytest.approx(0.75)
 
 
 def test_dispatched_input_events_carry_a_real_timestamp(event_dispatcher: Any) -> None:

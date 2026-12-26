@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from pyguara.columnar import near
+from pyguara.columnar import Points, near
 from pyguara.common.types import Vector2
 
 
@@ -60,3 +60,26 @@ def test_what_has_no_place_is_refused(count: int) -> None:
         near(at[:2], centres, 1.0)
     with pytest.raises(ValueError, match="rows of x and y"):
         near(np.zeros((4, 3)), centres, 1.0)
+
+
+def test_points_are_read_once_and_asked_many_times() -> None:
+    rng = np.random.default_rng(4)
+    at = rng.random((2000, 2)) * 500
+    points = Points(at)
+    assert len(points) == 2000
+    # Radii far apart, so the grid of one question does not suit the next.
+    for count, radius in ((1, 40.0), (50, 5.0), (50, 6.0), (30, 400.0), (50, 0.5)):
+        around = rng.random((count, 2)) * 500
+        found, of = near(points, around, radius)
+        expected, expected_of = _every_pair(at, around, radius)
+        assert found.tolist() == expected.tolist()
+        assert of.tolist() == expected_of.tolist()
+
+
+def test_points_are_a_copy() -> None:
+    at = np.zeros((3, 2))
+    points = Points(at)
+    at += 100.0
+    assert near(points, Vector2(0, 0), 1.0)[0].tolist() == [0, 1, 2]
+    with pytest.raises(ValueError, match="point 0"):
+        Points([(np.inf, 0.0)])

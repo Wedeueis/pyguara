@@ -250,7 +250,6 @@ class CaveScene(Scene):
         view slides off the map at the edges and shows empty black -- which
         in a game about darkness is indistinguishable from a bug.
         """
-        assert self.camera is not None
         half_w, half_h = WINDOW_WIDTH / 2, WINDOW_HEIGHT / 2
         desired = Vector2(
             min(
@@ -320,7 +319,6 @@ class CaveScene(Scene):
         self._configure_lighting_passes()
 
     def _camera_offset(self) -> Vector2:
-        assert self.camera is not None
         return self.camera.position - Vector2(WINDOW_WIDTH / 2, WINDOW_HEIGHT / 2)
 
     def _configure_lighting_passes(self) -> None:
@@ -333,7 +331,6 @@ class CaveScene(Scene):
         where the camera is, and which wavefronts are active this frame.
         """
         graph = self.container.get(RenderGraph)
-        assert self.camera is not None
 
         rings = [
             PulseRing(

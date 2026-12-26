@@ -14,7 +14,7 @@ from imgui_bundle import imgui
 from pyguara.log import get_logger
 from pyguara.studio.agent.journal import Actor, JournalEntry
 from pyguara.studio.commands.base import EditError
-from pyguara.studio.panels.base import EditorPanel, PanelContext
+from pyguara.studio.panels.base import EditorPanel, PanelContext, SessionProvider
 from pyguara.studio.session import ApprovalMode, StudioSession
 
 logger = get_logger(__name__)
@@ -34,15 +34,17 @@ DEFAULT_VISIBLE_ENTRIES = 50
 class JournalPanel(EditorPanel):
     """Shows the action record, and any edits awaiting approval."""
 
-    def __init__(self, session: StudioSession, *, visible: bool = True) -> None:
+    def __init__(
+        self, session_provider: SessionProvider, *, visible: bool = True
+    ) -> None:
         """Initialize the panel.
 
         Args:
-            session: The session whose journal to show.
+            session_provider: Returns the session whose journal to show.
             visible: Whether it draws from the first frame.
         """
         super().__init__("Journal", visible=visible)
-        self._session = session
+        self._session_provider = session_provider
         self._failures_only = False
         self._visible_entries = DEFAULT_VISIBLE_ENTRIES
         self._reject_reason = ""
@@ -56,31 +58,35 @@ class JournalPanel(EditorPanel):
         """
         imgui.begin(self.title)
         try:
-            self._draw_mode_selector()
-            self._draw_pending()
+            session = self._session_provider()
+            if session is None:
+                imgui.text_disabled("No scene is open.")
+                return
+            self._draw_mode_selector(session)
+            self._draw_pending(session)
             imgui.separator()
             self._draw_filters()
-            self._draw_entries()
+            self._draw_entries(session)
         finally:
             imgui.end()
 
-    def _draw_mode_selector(self) -> None:
+    def _draw_mode_selector(self, session: StudioSession) -> None:
         """Draw the approval mode, and let it be changed."""
-        current = self._session.approval_mode
+        current = session.approval_mode
         imgui.text("Approval")
         imgui.same_line()
         for mode in ApprovalMode:
             imgui.same_line()
             if imgui.radio_button(mode.value, current is mode):
-                self._session.set_approval_mode(mode)
+                session.set_approval_mode(mode)
         if current is ApprovalMode.PLAN:
             imgui.text_disabled("Edits are described and nothing changes.")
         elif current is ApprovalMode.ASK:
             imgui.text_disabled("Edits wait for approval below.")
 
-    def _draw_pending(self) -> None:
+    def _draw_pending(self, session: StudioSession) -> None:
         """Draw each queued edit with the diff it would make."""
-        pending = self._session.pending
+        pending = session.pending
         if not pending:
             return
 
@@ -163,9 +169,9 @@ class JournalPanel(EditorPanel):
         if changed:
             self._visible_entries = max(5, count)
 
-    def _draw_entries(self) -> None:
+    def _draw_entries(self, session: StudioSession) -> None:
         """Draw the journal entries, newest last."""
-        journal = self._session.journal
+        journal = session.journal
         entries = (
             journal.failures()
             if self._failures_only
@@ -214,13 +220,17 @@ class JournalPanel(EditorPanel):
         Args:
             pending_id: The edit to approve.
         """
+        session = self._session_provider()
+        if session is None:
+            return
         try:
-            self._session.approve(pending_id)
+            session.approve(pending_id, actor=Actor.HUMAN)
         except EditError as exc:
             # The world can move between queueing and approval, in which
             # case the edit is refused -- which is the intended behaviour,
             # not an error to take the frame down with.
             logger.warning(f"Could not approve {pending_id}: {exc}")
+            self.report(str(exc), level="warning")
 
     def _reject(self, pending_id: str) -> None:
         """Discard a queued edit.
@@ -228,8 +238,12 @@ class JournalPanel(EditorPanel):
         Args:
             pending_id: The edit to reject.
         """
+        session = self._session_provider()
+        if session is None:
+            return
         try:
-            self._session.reject(pending_id, self._reject_reason)
+            session.reject(pending_id, self._reject_reason, actor=Actor.HUMAN)
             self._reject_reason = ""
         except EditError as exc:
             logger.warning(f"Could not reject {pending_id}: {exc}")
+            self.report(str(exc), level="warning")

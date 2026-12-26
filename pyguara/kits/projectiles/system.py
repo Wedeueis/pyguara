@@ -125,6 +125,11 @@ class ProjectileSystem:
         assert isinstance(hurtbox, Hurtbox)
         self._largest_radius = max(self._largest_radius, hurtbox.radius)
 
+    def cleanup(self) -> None:
+        """Stop watching for hurtboxes. Active projectiles are left as they are."""
+        self._entity_manager.unsubscribe_component_added(Hurtbox, self._note_radius)
+        self._entity_manager.unsubscribe_component_changed(Hurtbox, self._note_radius)
+
     def spawn(
         self,
         texture: Texture | None,
@@ -201,12 +206,12 @@ class ProjectileSystem:
         for projectile in self._pool:
             if not projectile.active:
                 continue
+            # The step its life runs out in is flown for what was left of it,
+            # so a shot covers the same ground at any tick rate.
+            flown = min(dt, max(projectile.life, 0.0))
             projectile.life -= dt
-            if projectile.life <= 0:
-                self._end(projectile, ProjectileEnd.EXPIRED)
-                continue
             start = projectile.position
-            end = start + projectile.velocity * dt
+            end = start + projectile.velocity * flown
             blocked = False
             if self._solids is not None and end != start:
                 wall = self._solids.raycast(start, end, self._solid_mask)
@@ -217,6 +222,8 @@ class ProjectileSystem:
                 self._end(projectile, ProjectileEnd.HIT)
             elif blocked:
                 self._end(projectile, ProjectileEnd.WALL)
+            elif projectile.life <= 0:
+                self._end(projectile, ProjectileEnd.EXPIRED)
 
     def clear(self) -> None:
         """Stop every active projectile, telling `on_end` about each."""

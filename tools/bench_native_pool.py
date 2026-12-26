@@ -38,7 +38,7 @@ sys.path.insert(0, str(_ROOT))
 from pyguara.common.random import RandomStream  # noqa: E402
 from pyguara.common.types import Color, Vector2  # noqa: E402
 from pyguara.graphics.components.particles import ParticleSystem  # noqa: E402
-from pyguara.graphics.types import ShapeBatch, ShapeKind  # noqa: E402
+from pyguara.graphics.types import RowBatch, ShapeBatch, ShapeKind  # noqa: E402
 from pyguara.graphics.vfx.sparks import Sparks  # noqa: E402
 from pyguara.native import native_module  # noqa: E402
 from tests.reference.particles import ReferenceParticles  # noqa: E402
@@ -79,6 +79,7 @@ class _Camera:
     """A camera with no zoom and no offset, so screen space is world space."""
 
     zoom = 1.0
+    rotation = 0.0
 
     def screen_offset(self, _viewport: object) -> Vector2:
         """No offset."""
@@ -98,6 +99,9 @@ class _SpriteSink:
     def render_batch(self, batch: object) -> None:
         """Consume the batch's destinations."""
         len(batch.destinations)  # type: ignore[attr-defined]
+
+    def render_rows(self, batch: RowBatch) -> None:
+        """Discard the rows."""
 
 
 class _ShapeSink:

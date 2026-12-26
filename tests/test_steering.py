@@ -5,6 +5,8 @@ SteeringAgent was built the same way (``behavior="wander"``), so the
 string-dispatch gaps went unseen.
 """
 
+import random
+
 import pytest
 
 from pyguara.ai.components import (
@@ -15,6 +17,7 @@ from pyguara.ai.components import (
 )
 from pyguara.ai.steering_system import SteeringSystem
 from pyguara.common.components import Transform
+from pyguara.common.random import RandomStream
 from pyguara.common.types import Vector2
 from pyguara.ecs.manager import EntityManager
 
@@ -142,24 +145,23 @@ class TestArriveSettles:
 
 
 class TestWanderState:
-    """Per-entity wander target persistence and its cleanup."""
+    """Where an agent is heading is its own, and comes from the given stream."""
 
-    def test_wander_target_persists_across_frames(self):
+    def test_an_agent_keeps_where_it_is_heading(self):
         em = EntityManager()
         e = _agent_entity(em, Vector2(0, 0), behavior="wander")
-        system = SteeringSystem(em)
-        system.update(1 / 60)
-        assert e.id in system._wander_targets
+        SteeringSystem(em).update(1 / 60)
+        assert e.get_component(SteeringAgent).wander_target is not None
 
-    def test_cleanup_clears_wander_targets(self):
-        em = EntityManager()
-        _agent_entity(em, Vector2(0, 0), behavior="wander")
-        system = SteeringSystem(em)
-        system.update(1 / 60)
-        assert system._wander_targets
-
-        system.cleanup()
-        assert system._wander_targets == {}
+    def test_the_same_seed_wanders_the_same_way(self):
+        ends = []
+        for _ in range(2):
+            em = EntityManager()
+            e = _agent_entity(em, Vector2(0, 0), behavior="wander")
+            random.seed()  # what the engine must not depend on
+            _run(SteeringSystem(em, rng=RandomStream(5)), frames=60)
+            ends.append(e.get_component(Transform).position)
+        assert ends[0] == ends[1]
 
 
 class TestTargetResolution:
@@ -182,3 +184,16 @@ class TestTargetResolution:
         # Advanced past the first waypoint toward the second.
         assert nav.current_index >= 1
         assert e.get_component(Transform).position.y > 20
+
+    def test_reaching_a_direct_target_is_no_progress_along_the_path(self):
+        em = EntityManager()
+        e = _agent_entity(
+            em, Vector2(0, 0), behavior="seek", target=Vector2(2, 0), max_speed=50
+        )
+        nav = Navigator(reach_threshold=8.0)
+        set_path(nav, [Vector2(500, 0), Vector2(500, 500)])
+        e.add_component(nav)
+
+        _run(SteeringSystem(em), frames=10)
+
+        assert nav.current_index == 0

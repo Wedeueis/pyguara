@@ -1,5 +1,6 @@
 """Audio system types and data structures."""
 
+import math
 from dataclasses import dataclass, field
 from enum import Enum, Flag, auto
 from itertools import count
@@ -33,6 +34,17 @@ class AudioBusType(Enum):
     VOICE = auto()
 
 
+def clamp_volume(volume: float) -> float:
+    """Return a volume held between 0 and 1.
+
+    Raises:
+        ValueError: If it is not a finite number, which has no nearest volume.
+    """
+    if not math.isfinite(volume):
+        raise ValueError(f"a volume must be a finite number, got {volume}")
+    return max(0.0, min(1.0, volume))
+
+
 @dataclass
 class AudioBus:
     """Represents an audio bus in the mixing hierarchy.
@@ -45,12 +57,14 @@ class AudioBus:
         volume: Local volume (0.0 to 1.0).
         muted: Whether the bus is muted.
         parent: Parent bus name (None for master).
+        paused: Whether what plays on it is held where it is.
     """
 
     name: str
     volume: float = 1.0
     muted: bool = False
     parent: str | None = None
+    paused: bool = False
 
     def get_effective_volume(self, parent_volume: float = 1.0) -> float:
         """Calculate effective volume considering mute state and parent.
@@ -273,14 +287,31 @@ class AudioBusManager:
         return self.buses.get(name)
 
     def set_bus_volume(self, name: str, volume: float) -> None:
-        """Set volume for a specific bus."""
+        """Set volume for a specific bus.
+
+        Raises:
+            ValueError: If the volume is not a finite number.
+        """
         if name in self.buses:
-            self.buses[name].volume = max(0.0, min(1.0, volume))
+            self.buses[name].volume = clamp_volume(volume)
 
     def set_bus_muted(self, name: str, muted: bool) -> None:
         """Mute or unmute a specific bus."""
         if name in self.buses:
             self.buses[name].muted = muted
+
+    def set_bus_paused(self, bus: AudioBusType, paused: bool) -> None:
+        """Pause or resume one bus, leaving what was asked of the others."""
+        self.buses[self.get_bus_for_type(bus)].paused = paused
+
+    def is_bus_paused(self, bus: AudioBusType) -> bool:
+        """Whether a bus is held, by itself or by one it feeds into."""
+        found: AudioBus | None = self.buses[self.get_bus_for_type(bus)]
+        while found is not None:
+            if found.paused:
+                return True
+            found = self.buses.get(found.parent) if found.parent else None
+        return False
 
     def get_effective_volume(self, bus_name: str) -> float:
         """Calculate effective volume for a bus considering the hierarchy.

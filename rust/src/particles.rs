@@ -21,16 +21,18 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
+use crate::drag::{share_of_a_step, Drag};
+use crate::sparks::check_share;
+use crate::table::{NativeTableRows, Placed, Region, Screen};
 use crate::Rgba;
-
-/// One texture's packed draw data: id, screen positions, tints, rotations
-/// in degrees, scales and source rect ids. A column none of the texture's
-/// particles needs (all white, all unturned at their own size, all of the
-/// texture) comes back empty.
-type TextureBatch = (u32, Vec<(f32, f32)>, Vec<Rgba>, Vec<f32>, Vec<(f32, f32)>, Vec<u32>);
 
 /// How many numbers `spawn` reads for each particle.
 const FIELDS: usize = 18;
+
+/// Where a row holds the share of speed kept over a sixtieth of a second,
+/// and the share lost over a second.
+const DAMPING: usize = 6;
+const DRAG: usize = 7;
 
 /// The source rect id that stands for the whole texture.
 const WHOLE: u32 = 0;
@@ -48,8 +50,8 @@ pub struct NativeParticlePool {
     vel_y: Vec<f32>,
     acc_x: Vec<f32>,
     acc_y: Vec<f32>,
+    /// The share of speed kept over a sixtieth of a second, drag included.
     damping: Vec<f32>,
-    drag: Vec<f32>,
     delay: Vec<f32>,
     life: Vec<f32>,
     life_total: Vec<f32>,
@@ -108,7 +110,7 @@ impl NativeParticlePool {
     /// Free slots are *searched for*, not overwritten, and the burst stops
     /// when the pool is full, dropping the remainder rather than evicting a
     /// live particle.
-    fn place(
+    fn fill(
         &mut self,
         texture_id: u32,
         rows: impl Iterator<Item = [f32; FIELDS]>,
@@ -120,7 +122,9 @@ impl NativeParticlePool {
             return spawned;
         }
         let mut searched = 0usize;
-        for row in rows {
+        for mut row in rows {
+            // Both slow a particle by a share, so one share does for the two.
+            row[DAMPING] *= share_of_a_step(row[DRAG]);
             while searched < self.capacity && self.active[self.next] {
                 self.next = (self.next + 1) % self.capacity;
                 searched += 1;
@@ -137,7 +141,7 @@ impl NativeParticlePool {
                 self.acc_x[i],
                 self.acc_y[i],
                 self.damping[i],
-                self.drag[i],
+                _,
                 self.life[i],
                 self.delay[i],
                 self.rotation[i],
@@ -164,6 +168,15 @@ impl NativeParticlePool {
     }
 }
 
+/// Refuse a row that no motion could come of.
+fn check_row(row: &[f32; FIELDS]) -> PyResult<()> {
+    check_share("damping", row[DAMPING])?;
+    if (0.0..=1.0).contains(&row[DRAG]) {
+        return Ok(());
+    }
+    Err(PyValueError::new_err(format!("drag must be from 0 to 1, got {}", row[DRAG])))
+}
+
 /// Refuse a column that is neither empty nor one entry for each particle.
 fn same_length(name: &str, given: usize, wanted: usize) -> PyResult<()> {
     if given == 0 || given == wanted {
@@ -187,7 +200,6 @@ impl NativeParticlePool {
             acc_x: vec![0.0; capacity],
             acc_y: vec![0.0; capacity],
             damping: vec![1.0; capacity],
-            drag: vec![0.0; capacity],
             delay: vec![0.0; capacity],
             life: vec![0.0; capacity],
             life_total: vec![1.0; capacity],
@@ -220,6 +232,9 @@ impl NativeParticlePool {
     /// velocity and rotation; `lives` and `delays` too, unless they are
     /// empty and the row's stand for all. Otherwise as `spawn`, with one
     /// tint for all.
+    ///
+    /// Raises:
+    ///     ValueError: As `spawn`.
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (
         texture_id, shared, vel_x, vel_y, rotations,
@@ -237,6 +252,7 @@ impl NativeParticlePool {
         rects: Vec<u32>,
         tint: Option<(Rgba, Rgba)>,
     ) -> PyResult<usize> {
+        check_row(&shared)?;
         let count = vel_x.len().min(vel_y.len()).min(rotations.len());
         same_length("lives", lives.len(), count)?;
         same_length("delays", delays.len(), count)?;
@@ -248,7 +264,7 @@ impl NativeParticlePool {
             row[9] = delays.get(index).copied().unwrap_or(row[9]);
             row
         });
-        Ok(self.place(texture_id, rows, &rects, |_| tint))
+        Ok(self.fill(texture_id, rows, &rects, |_| tint))
     }
 
     /// Spawn particles into free slots, one crossing for the whole burst.
@@ -262,6 +278,10 @@ impl NativeParticlePool {
     ///
     /// Returns how many were spawned: those the pool had no room for are
     /// dropped.
+    ///
+    /// Raises:
+    ///     ValueError: If a `damping` is negative or not finite, a drag is
+    ///         not from 0 to 1, or a column has another length.
     #[pyo3(signature = (texture_id, rows, rects=Vec::new(), tints=Vec::new()))]
     fn spawn(
         &mut self,
@@ -272,123 +292,103 @@ impl NativeParticlePool {
     ) -> PyResult<usize> {
         same_length("rects", rects.len(), rows.len())?;
         same_length("tints", tints.len(), rows.len())?;
-        Ok(self.place(texture_id, rows.into_iter(), &rects, |index| tints.get(index).copied()))
+        rows.iter().try_for_each(check_row)?;
+        Ok(self.fill(texture_id, rows.into_iter(), &rects, |index| tints.get(index).copied()))
     }
 
     /// Advance every live particle by `dt`.
     ///
-    /// In this order: wait out the delay, expire, accelerate, damp, drag,
+    /// In this order: wait out the delay, expire, accelerate, damp,
     /// integrate, rotate, scale. A delay that ends inside the tick leaves
-    /// the rest of the tick to move in. The GIL is released -- nothing in
-    /// here touches a Python object, which is the point.
+    /// the rest of the tick to move in. `damping` is the speed kept over a
+    /// sixtieth of a second, whatever `dt` is. The GIL is released: nothing
+    /// in here touches a Python object.
     fn update(&mut self, py: Python<'_>, dt: f32) {
         py.detach(|| {
+            let mut whole = Drag::over(1.0, dt);
             for i in 0..self.capacity {
                 if !self.active[i] {
                     continue;
                 }
-                let mut dt = dt;
+                let mut left = dt; // of the tick, to move in
                 if self.delay[i] > 0.0 {
                     self.delay[i] -= dt;
                     if self.delay[i] > 0.0 {
                         continue;
                     }
-                    dt = -self.delay[i];
+                    left = -self.delay[i];
                     self.delay[i] = 0.0;
                 }
-                self.life[i] -= dt;
+                self.life[i] -= left;
                 if self.life[i] <= 0.0 {
                     self.active[i] = false;
                     continue;
                 }
-                self.vel_x[i] = (self.vel_x[i] + self.acc_x[i] * dt) * self.damping[i];
-                self.vel_y[i] = (self.vel_y[i] + self.acc_y[i] * dt) * self.damping[i];
-                if self.drag[i] > 0.0 {
-                    // A share lost each second, so any frame rate loses as much.
-                    let kept = (1.0 - self.drag[i]).max(0.0).powf(dt);
-                    self.vel_x[i] *= kept;
-                    self.vel_y[i] *= kept;
-                }
-                self.pos_x[i] += self.vel_x[i] * dt;
-                self.pos_y[i] += self.vel_y[i] * dt;
-                self.rotation[i] += self.angular_velocity[i] * dt;
-                self.scale_x[i] += self.scale_vel_x[i] * dt;
-                self.scale_y[i] += self.scale_vel_y[i] * dt;
+                let share = self.damping[i];
+                let drag = if left == dt {
+                    whole = whole.of(share, dt);
+                    whole
+                } else {
+                    Drag::over(share, left)
+                };
+                // The acceleration is slowed with the velocity it adds to.
+                drag.step(&mut self.pos_x[i], &mut self.vel_x[i], self.acc_x[i] * share);
+                drag.step(&mut self.pos_y[i], &mut self.vel_y[i], self.acc_y[i] * share);
+                self.rotation[i] += self.angular_velocity[i] * left;
+                self.scale_x[i] += self.scale_vel_x[i] * left;
+                self.scale_y[i] += self.scale_vel_y[i] * left;
             }
         });
     }
 
-    /// Group live particles by texture, placed in screen space.
+    /// Place the live particles on the screen, one run for each texture.
     ///
-    /// One entry per texture: positions as `world * zoom + offset`, tints,
-    /// rotations, scales and source rect ids. The scale is the particle's
-    /// own; the camera's zoom is the batch's, not multiplied in here.
+    /// Textures come in the order their first drawn slot does. The slot
+    /// spawned longest ago comes first, so a newer particle covers an older
+    /// one. One still waiting out its delay is left out. A scale that has
+    /// shrunk past zero is gone, not mirrored. `camera` is as
+    /// `place_table_rows` takes it, and `regions` holds what each source
+    /// rect id stands for.
     ///
-    /// The slot spawned longest ago comes first, so a newer particle covers
-    /// an older one. One still waiting out its delay is left out.
-    fn pack_for_render(
+    /// Raises:
+    ///     ValueError: If a particle shows a source rect `regions` lacks.
+    fn place(
         &self,
         py: Python<'_>,
-        zoom: f32,
-        offset_x: f32,
-        offset_y: f32,
-    ) -> Vec<TextureBatch> {
+        camera: (f64, f64, f64, f64, f64, f64),
+        regions: Vec<Option<Region>>,
+    ) -> PyResult<NativeTableRows> {
         py.detach(|| {
-            let mut order: Vec<u32> = Vec::new();
-            let mut batches: Vec<TextureBatch> = Vec::new();
-            let mut tinted: Vec<bool> = Vec::new();
-            let mut shaped: Vec<bool> = Vec::new();
-
-            for step in 0..self.capacity {
-                let i = if step < self.capacity - self.next {
-                    self.next + step
-                } else {
-                    step - (self.capacity - self.next)
-                };
+            let screen = Screen::of(camera);
+            let mut groups: Vec<(u32, Vec<Placed>)> = Vec::new();
+            for i in (self.next..self.capacity).chain(0..self.next) {
                 if !self.active[i] || self.delay[i] > 0.0 {
                     continue;
                 }
-                let id = self.texture_id[i];
-                let slot = match order.iter().position(|candidate| *candidate == id) {
+                let region = self.rect_id[i];
+                if region as usize >= regions.len() {
+                    return Err(PyValueError::new_err(format!(
+                        "a particle shows source rect {region}, and there are {}",
+                        regions.len()
+                    )));
+                }
+                let texture = self.texture_id[i];
+                let group = match groups.iter().position(|(held, _)| *held == texture) {
                     Some(found) => found,
                     None => {
-                        order.push(id);
-                        batches.push((id, Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new()));
-                        tinted.push(false);
-                        shaped.push(false);
-                        order.len() - 1
+                        groups.push((texture, Vec::new()));
+                        groups.len() - 1
                     }
                 };
-                let tint = self.tint(i);
-                let turn = self.rotation[i];
-                // A scale that has shrunk past zero is gone, not mirrored.
-                let scale = (self.scale_x[i].max(0.0), self.scale_y[i].max(0.0));
-                let entry = &mut batches[slot];
-                entry.1.push((
-                    self.pos_x[i] * zoom + offset_x,
-                    self.pos_y[i] * zoom + offset_y,
-                ));
-                entry.2.push(tint);
-                entry.3.push(turn);
-                entry.4.push(scale);
-                if self.rect_id[i] != WHOLE || !entry.5.is_empty() {
-                    // The first to show a part makes room for those before it.
-                    entry.5.resize(entry.1.len() - 1, WHOLE);
-                    entry.5.push(self.rect_id[i]);
-                }
-                tinted[slot] |= tint != WHITE;
-                shaped[slot] |= turn != 0.0 || scale != (1.0, 1.0);
+                let placed = screen.place(
+                    (f64::from(self.pos_x[i]), f64::from(self.pos_y[i])),
+                    f64::from(self.rotation[i]),
+                    (f64::from(self.scale_x[i].max(0.0)), f64::from(self.scale_y[i].max(0.0))),
+                    self.tint(i),
+                );
+                groups[group].1.push(placed.showing(region));
             }
-            for (slot, batch) in batches.iter_mut().enumerate() {
-                if !tinted[slot] {
-                    batch.2.clear();
-                }
-                if !shaped[slot] {
-                    batch.3.clear();
-                    batch.4.clear();
-                }
-            }
-            batches
+            Ok(NativeTableRows::by_texture(groups, &regions, screen))
         })
     }
 

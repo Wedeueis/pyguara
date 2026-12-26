@@ -5,13 +5,13 @@ from bisect import bisect_right
 from collections.abc import Callable, Iterable, Sequence
 
 from pyguara.common.types import Vector2
-from pyguara.graphics.atlas import AtlasTexture
 from pyguara.graphics.components.camera import Camera2D
 from pyguara.graphics.pipeline.batch import Batcher, turn_with_camera
 from pyguara.graphics.pipeline.queue import RenderQueue
 from pyguara.graphics.pipeline.viewport import Viewport
 from pyguara.graphics.protocols import IRenderer, Renderable, RowBatchRenderer
 from pyguara.graphics.types import RenderBatch, RenderCommand, RowBatch
+from pyguara.resources.atlas import AtlasTexture
 
 BatchSource = Callable[[Camera2D, Viewport], Iterable[RenderBatch | RowBatch]]
 """Builds ready-made batches for a frame, given its camera and viewport."""
@@ -152,6 +152,7 @@ class RenderSystem:
 
         Draws over what the frame already holds: the frame's own clear, a
         colour the scene cleared to, or a scene beneath this one's layer.
+        Afterwards drawing goes to the whole target again.
 
         Args:
             camera: The active camera for the scene.
@@ -201,6 +202,7 @@ class RenderSystem:
             else:
                 self._backend.render_batch(batch.as_render_batch(camera.zoom))
         self._backend.end_frame()
+        self._backend.reset_viewport()
 
         # 5. Cleanup
         # We clear the queue so it's ready for the next frame

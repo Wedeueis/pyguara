@@ -8,6 +8,7 @@ from pyguara.ecs.manager import EntityManager
 from pyguara.events.dispatcher import EventDispatcher
 from pyguara.physics.components import Collider, ExtraColliders, RigidBody
 from pyguara.physics.protocols import IPhysicsBody, IPhysicsEngine
+from pyguara.physics.types import BodyType
 
 
 class _Mirror:
@@ -23,6 +24,13 @@ class _Mirror:
         self.transform = transform
         self.position = transform.world_position
         self.rotation = transform.world_rotation
+
+
+def _interpolate(transform: Transform) -> None:
+    """Have a transform drawn between ticks, starting from where it is."""
+    transform.interpolate = True
+    transform.previous_position = transform.position
+    transform.previous_rotation = transform.rotation
 
 
 class PhysicsSystem:
@@ -56,6 +64,8 @@ class PhysicsSystem:
         self._entity_manager = entity_manager
         self._dispatcher = event_dispatcher
         self._mirrors: dict[str, _Mirror] = {}
+        # How many of them are disabled, for entities out of the query.
+        self._parked = 0
         self._pending_teardown: list[IPhysicsBody] = []
         self._stale_shapes: set[str] = set()
         self._stale_bodies: set[str] = set()
@@ -93,7 +103,9 @@ class PhysicsSystem:
 
     def _retire(self, entity_id: str, body: RigidBody) -> None:
         """Forget an entity's body and queue it for destruction."""
-        self._mirrors.pop(entity_id, None)
+        mirror = self._mirrors.pop(entity_id, None)
+        if mirror is not None and not mirror.enabled:
+            self._parked -= 1
         if body._body_handle is not None:
             self._pending_teardown.append(body._body_handle)
             body._body_handle = None
@@ -136,6 +148,7 @@ class PhysicsSystem:
             if not mirror.enabled:
                 rb._body_handle.set_enabled(True)
                 mirror.enabled = True
+                self._parked -= 1
             # By identity: a position the game set is a new object, and one
             # this system wrote is the very object it remembers.
             position = transform.world_position
@@ -151,7 +164,7 @@ class PhysicsSystem:
 
         if self._stale_bodies or self._stale_shapes:
             self._apply_edits()
-        if seen != len(self._mirrors):
+        if seen + self._parked != len(self._mirrors):
             self._park_missing()
 
     def _apply_edits(self) -> None:
@@ -171,6 +184,9 @@ class PhysicsSystem:
                     body.continuous,
                 )
                 mirror.body_type = body.body_type
+                moves = body.body_type is not BodyType.STATIC
+                if moves and not mirror.transform.interpolate:
+                    _interpolate(mirror.transform)
                 # Its mass is applied along with its shapes.
                 self._stale_shapes.add(entity_id)
         for entity_id in self._stale_shapes:
@@ -201,6 +217,7 @@ class PhysicsSystem:
                 if handle is not None:
                     handle.set_enabled(False)
                 mirror.enabled = False
+                self._parked += 1
 
     def update(self, dt: float) -> None:
         """Advance the physics simulation and sync transforms.
@@ -239,9 +256,9 @@ class PhysicsSystem:
         # display not locked to that rate. Opt in here rather than asking
         # every game to remember: the system that makes a transform
         # fixed-stepped is the one that knows it needs interpolating.
-        transform.interpolate = True
-        transform.previous_position = transform.position
-        transform.previous_rotation = transform.rotation
+        # A static body does not move, so there is nothing to draw between.
+        if rb.body_type is not BodyType.STATIC:
+            _interpolate(transform)
 
         body_handle = self._engine.create_body(
             entity.id,
@@ -300,6 +317,7 @@ class PhysicsSystem:
         for mirror in self._mirrors.values():
             mirror.body._body_handle = None
         self._mirrors.clear()
+        self._parked = 0
         self._pending_teardown.clear()
         if self._engine.world_id == self._world_id:
             self._engine.cleanup()

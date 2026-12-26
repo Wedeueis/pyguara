@@ -167,17 +167,17 @@ class ConfigValidator:
                     f"Use at least {MIN_SCREEN_HEIGHT}.",
                 )
             )
-        if display.fps_target <= 0:
+        if display.fps_target < 0:
             issues.append(
                 ValidationIssue(
                     ValidationSeverity.CRITICAL,
                     "display",
                     "fps_target",
-                    f"FPS target must be positive, got {display.fps_target}.",
-                    "Use 60 unless you have a reason not to.",
+                    f"FPS target cannot be negative, got {display.fps_target}.",
+                    "Use 60, or 0 for no cap.",
                 )
             )
-        elif display.fps_target < MIN_COMFORTABLE_FPS:
+        elif 0 < display.fps_target < MIN_COMFORTABLE_FPS:
             issues.append(
                 ValidationIssue(
                     ValidationSeverity.WARNING,

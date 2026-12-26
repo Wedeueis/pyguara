@@ -64,6 +64,10 @@ class SteamMessagesApi(Protocol):
         """Send one message to a peer."""
         ...
 
+    def close_session(self, steam_id: int) -> bool:
+        """End a session with a peer, which then has to ask for another."""
+        ...
+
     def receive(self) -> list[tuple[int, bytes]]:
         """Take the messages waiting."""
         ...
@@ -175,6 +179,8 @@ class SteamTransport(NativeTransport):
         self._last = clock()
         self._allowed: set[int] = set()
         self._pending: dict[int, None] = {}
+        # Told goodbye, and closed once that has had a frame to leave.
+        self._closing: list[int] = []
         self._failures: list[tuple[int, int, str]] = []
 
     @classmethod
@@ -248,18 +254,26 @@ class SteamTransport(NativeTransport):
         if not self.is_host:
             return
         self._allowed.add(steam_id)
+        if steam_id in self._closing:
+            self._closing.remove(steam_id)
         self.endpoint.allow(steam_id)
         if steam_id in self._pending:
             del self._pending[steam_id]
             self._steam.accept_session(steam_id)
 
     def revoke(self, steam_id: int) -> None:
-        """Stop admitting a Steam ID, dropping it if connected."""
+        """Stop admitting a Steam ID, dropping it if connected.
+
+        Its session with Steam is closed on the next `poll`, after the goodbye.
+        """
         if not self.is_host:
             return
         self._allowed.discard(steam_id)
         self._pending.pop(steam_id, None)
         self.endpoint.revoke(steam_id)
+        self._flush()
+        if steam_id not in self._closing:
+            self._closing.append(steam_id)
 
     def handle(self, callback: tuple[Any, ...]) -> None:
         """Take one tuple from `NativeSteam.run_callbacks()`; others ignored."""
@@ -305,6 +319,9 @@ class SteamTransport(NativeTransport):
                 del self._pending[next(iter(self._pending))]
 
     def _pump(self) -> None:
+        closing, self._closing = self._closing, []
+        for steam_id in closing:
+            self._steam.close_session(steam_id)
         for source, data in self._steam.receive():
             self.endpoint.receive(str(source), data)
         now = self._clock()

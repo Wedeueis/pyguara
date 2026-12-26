@@ -228,13 +228,19 @@ class SystemManager:
     def cleanup(self) -> None:
         """Clean up and drop every system, leaving the manager empty.
 
-        Systems supporting `CleanupSystem` get `cleanup()` called. The manager
-        is reusable afterwards: registering again and calling `initialize()`
+        Systems supporting `CleanupSystem` get `cleanup()` called; one that
+        raises is logged, and the rest are still cleaned up. The manager is
+        reusable afterwards: registering again and calling `initialize()`
         works as it did the first time.
         """
         for _, system in self._systems:
             if isinstance(system, CleanupSystem):
-                system.cleanup()
+                try:
+                    system.cleanup()
+                except Exception as error:
+                    logger.exception(
+                        error, f"{type(system).__name__} failed to clean up."
+                    )
 
         self._systems = []
         self._systems_by_type.clear()

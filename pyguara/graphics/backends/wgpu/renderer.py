@@ -15,8 +15,10 @@ from typing import Any
 
 from pyguara.common.types import Color, Rect, Vector2
 from pyguara.graphics.backends.wgpu.frame import GpuFrame
+from pyguara.graphics.owned_cache import OwnedCache
 from pyguara.graphics.types import RenderBatch, RowBatch, ShapeBatch
 from pyguara.log import get_logger
+from pyguara.native import require_extension
 from pyguara.resources.font import Font
 from pyguara.resources.types import Texture
 
@@ -50,7 +52,7 @@ def _settle(center: float, drawn: float) -> float:
 
     An odd-sized image centred on a whole pixel is such a one, and which
     texel its pixels show would be decided by rounding error. `settle` in
-    `rust/src/gpu.rs` is the same.
+    `rust/src/gpu/primitives.rs` is the same.
     """
     edge = center - abs(drawn) / 2
     if abs(edge - math.floor(edge) - 0.5) < 1e-3:
@@ -69,6 +71,7 @@ class WgpuRenderer:
         """
         self._frame = frame
         self._gpu = frame.gpu
+        self._native_rows = require_extension("the renderer").NativeShapeRows
         # The size the world is drawn at. Not the window's: with
         # `keep_aspect` the game renders at its configured size and the
         # graph scales that into the window, whose size the graph gives the
@@ -76,9 +79,10 @@ class WgpuRenderer:
         self._size = (int(frame.gpu.width), int(frame.gpu.height))
         self._warned_material = False
         self._shapes: int | None = None
-        # Compiled materials, by the identity of their `SpriteShader`; the
-        # shader is held too, so its id cannot be reused while cached.
-        self._materials: dict[int, tuple[object, int]] = {}
+        # Compiled materials, each while its `SpriteShader` lives.
+        self._materials: OwnedCache[int] = OwnedCache(
+            lambda effect: frame.free_later(frame.gpu.destroy_material, effect)
+        )
 
     @property
     def width(self) -> int:
@@ -98,7 +102,7 @@ class WgpuRenderer:
 
     def clear(self, color: Color) -> None:
         """Clear the target, or the current viewport, with a colour."""
-        self._gpu.clear(color.r, color.g, color.b, 255)
+        self._gpu.clear(color.r, color.g, color.b, color.a)
 
     def set_viewport(self, viewport: Rect) -> None:
         """Restrict drawing to a region."""
@@ -174,19 +178,7 @@ class WgpuRenderer:
         font: Font | None = None,
     ) -> None:
         """Draw a text string, in screen space (see `IRenderer.draw_text`)."""
-        if not text or color.a == 0:
-            return
-        run = self._frame.text(text, size, face=font)
-        if run is None:
-            return
-        texture, width, height = run
-        self._gpu.quad(
-            texture,
-            int(position.x) + width / 2, int(position.y) + height / 2,
-            width / 2, height / 2,
-            0, 0, width, height, 0.0,
-            color.r, color.g, color.b, color.a,
-        )  # fmt: skip
+        self._frame.text(text, int(position.x), int(position.y), color, size, face=font)
 
     def draw_texture(
         self,
@@ -279,13 +271,12 @@ class WgpuRenderer:
         if material is None:
             return False
         shader = material.shader
-        found = self._materials.get(id(shader))
-        if found is None:
-            effect = self._gpu.create_material(
+        compiled = self._materials.get(
+            shader,
+            lambda: self._gpu.create_material(
                 shader.wgsl_source(), shader.uniform_bytes, shader.texture
-            )
-            found = (shader, effect)
-            self._materials[id(shader)] = found
+            ),
+        )
         texture = None
         if shader.texture:
             image = self._frame.image(material.texture, _smooth(material.texture))
@@ -294,7 +285,7 @@ class WgpuRenderer:
                     f"material '{shader.name}' samples a texture, and has none"
                 )
             texture = image[0]
-        self._gpu.set_material(found[1], shader.pack(material.uniforms), texture)
+        self._gpu.set_material(compiled, shader.pack(material.uniforms), texture)
         return True
 
     def render_shapes(self, batch: ShapeBatch) -> None:
@@ -316,20 +307,21 @@ class WgpuRenderer:
             self._shapes = self._gpu.create_effect(
                 SHAPES.wgsl_source(), 0, SHAPES.uniform_bytes, list(SHAPES.floats)
             )
-        rows = np.asarray(batch.instances, dtype="<f4")
         width, height = self._gpu.current_size
+        uniforms = SHAPES.pack(
+            {
+                "u_projection": projection(width, height),
+                "u_smooth": 1.0 if self._gpu.smooth_shapes else 0.0,
+            }
+        )
+        into, blend = self._gpu.current_target, 2  # alpha, as shapes are blended
+        rows = batch.instances
+        if isinstance(rows, self._native_rows):
+            self._gpu.shape_rows(self._shapes, into, rows, uniforms, blend)
+            return
+        packed = np.asarray(rows, dtype="<f4")
         self._gpu.instanced(
-            self._shapes,
-            self._gpu.current_target,
-            rows.tobytes(),
-            len(rows),
-            SHAPES.pack(
-                {
-                    "u_projection": projection(width, height),
-                    "u_smooth": 1.0 if self._gpu.smooth_shapes else 0.0,
-                }
-            ),
-            2,  # alpha, as every shape is blended
+            self._shapes, into, packed.tobytes(), len(packed), uniforms, blend
         )
 
     def resize(self, width: int, height: int) -> None:
@@ -385,6 +377,8 @@ def sprites_one_by_one(frame: GpuFrame, batch: RenderBatch) -> None:
             width, height = int(region.width), int(region.height)
         turn = turns[index] if index < len(turns) else 0.0
         scale_x, scale_y = scales[index] if index < len(scales) else (1.0, 1.0)
+        if width <= 0 or height <= 0:
+            continue
         drawn_width = width * scale_x * batch.zoom
         drawn_height = height * scale_y * batch.zoom
         if not batch.centered:
@@ -394,12 +388,13 @@ def sprites_one_by_one(frame: GpuFrame, batch: RenderBatch) -> None:
             if turn != 0.0:
                 radians = math.radians(turn)
                 cos, sin = abs(math.cos(radians)), abs(math.sin(radians))
-                # pygame turns first and scales the turned box; the box that
-                # bounds the result is what the destination anchors. Its size
-                # ignores the sign: a negative scale flips the image inside
-                # the box, not the box.
-                box_width = (width * cos + height * sin) * (abs(drawn_width) / width)
-                box_height = (width * sin + height * cos) * (abs(drawn_height) / height)
+                # The box that bounds the turned image is what the
+                # destination anchors. Its size ignores the sign: a negative
+                # scale flips the image inside the box, not the box.
+                box_width, box_height = (
+                    box_width * cos + box_height * sin,
+                    box_width * sin + box_height * cos,
+                )
             x, y = x + box_width / 2, y + box_height / 2
         elif turn == 0.0:
             x, y = _settle(x, drawn_width), _settle(y, drawn_height)

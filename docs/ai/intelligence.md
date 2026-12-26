@@ -17,6 +17,10 @@ PyGuara features a professional-grade Behavior Tree (BT) implementation, perfect
     *   **ParallelNode**: Runs children simultaneously.
 *   **Decorators**:
     *   `InverterNode`, `RepeaterNode`, `SucceederNode`, `UntilFailNode`.
+    *   `CooldownNode(seconds, child)`: fails for that long after its child
+        finishes, so a selector takes the next option. The cooldown outlasts
+        the end of the run it was in, and passes only on ticks that reach the
+        node. `clear()` ends one early, and `BehaviorTree.reset()` ends them all.
 
 ### Usage Example
 
@@ -57,7 +61,8 @@ For simpler logic, use the FSM system.
     state)` registers a state; `set_initial_state(name)` and a state's
     `update()` return value drive transitions by name. An unknown name is
     logged as a warning and ignored -- the machine is not left in a half-
-    transitioned state.
+    transitioned state. An event posted with `post_event()`, from anywhere, is
+    delivered once, on the next update.
 
 ## 🧭 Pathfinding & Steering
 
@@ -67,21 +72,26 @@ For simpler logic, use the FSM system.
     (`ManhattanDistance`, `EuclideanDistance`, `DiagonalDistance`,
     `OctileDistance`), `smooth_path`, and `world_to_grid_coords` /
     `path_to_world_coords` (both floor toward negative infinity, so a non-zero
-    grid `offset` works).
+    grid `offset` works). `OctileDistance` and `EuclideanDistance` never
+    overestimate, so the path found is the shortest, unless a cell's weight is
+    below 1. A smoothed path cuts no solid corner, as a step in the grid does not.
 *   **Steering**: `SteeringSystem` runs an entity's `SteeringAgent` each frame.
     `SteeringAgent.behavior` is a `SteeringBehaviorType`: `SEEK`, `ARRIVE`,
     `FLEE`, `WANDER`, `PURSUIT`, `EVADE`. `PURSUIT` and `EVADE` intercept or
     dodge a *moving* target -- set `SteeringAgent.target_velocity` alongside
     `target`. An unknown behavior string is rejected when the component is
-    built.
+    built. A `target` takes precedence over the entity's `Navigator` path, which
+    keeps its place meanwhile. A scene's agents wander by the `"steering"` stream
+    of its `RandomService`, so a replay wanders as the recording did.
 *   **Navmesh**: `NavMesh` holds convex polygons you supply and connects those
     that share a full edge; `NavMeshPathfinder.find_path` runs A* over the
-    polygon graph and returns polygon-center waypoints. Funnel string-pulling
-    and partial-edge portals are not yet implemented.
+    polygon graph and returns the shortest path inside the polygons it chose,
+    bending only at corners. Edges shared only in part do not connect.
 
 ## 📝 Blackboard
 
 The **Blackboard** pattern allows different AI systems (or nodes in a BT) to share data (e.g., "TargetPosition", "AlertLevel") without tight coupling.
+`delete(key)` forgets one, and `clear()` all of them.
 
 ## Flocking in a level with walls
 

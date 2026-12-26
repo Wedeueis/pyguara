@@ -1,5 +1,9 @@
 """Tests for platformer controller system."""
 
+from typing import Any
+
+import pytest
+
 from pyguara.common.components import Transform
 from pyguara.common.types import Vector2
 from pyguara.ecs.manager import EntityManager
@@ -8,7 +12,7 @@ from pyguara.kits.platformer_movement.controller import (
     PlatformerInput,
     PlatformerState,
 )
-from pyguara.kits.platformer_movement.system import PlatformerSystem
+from pyguara.kits.platformer_movement.system import PlatformerSystem, apply_knockback
 from pyguara.physics.backends.rapier_impl import RapierEngine
 from pyguara.physics.components import CharacterBody, Collider
 from pyguara.physics.types import ShapeType
@@ -408,3 +412,84 @@ class TestPlatformerUsagePatterns:
         controller.on_wall_left = True
         assert controller.can_wall_jump() is False
         assert controller.is_wall_sliding() is False
+
+
+class _Block:
+    """An engine whose world is one solid box."""
+
+    def __init__(self, centre: Vector2, half: Vector2) -> None:
+        self._centre, self._half = centre, half
+
+    def overlap_box(
+        self, centre: Vector2, half: Vector2, **options: object
+    ) -> str | None:
+        apart_x = abs(centre.x - self._centre.x) >= half.x + self._half.x
+        apart_y = abs(centre.y - self._centre.y) >= half.y + self._half.y
+        return None if apart_x or apart_y else "block"
+
+
+class TestAnyTickRate:
+    """The same second of play, at whatever rate it is stepped."""
+
+    @staticmethod
+    def _character(
+        engine: Any, half: Vector2 = Vector2(12, 20), **tuning: float
+    ) -> tuple[PlatformerSystem, PlatformerController, CharacterBody, Transform]:
+        manager = EntityManager()
+        entity = manager.create_entity()
+        transform = entity.add_component(Transform(position=Vector2(0, 0)))
+        controller = entity.add_component(PlatformerController(**tuning))
+        body = entity.add_component(CharacterBody())
+        entity.add_component(
+            Collider(shape_type=ShapeType.BOX, dimensions=[half.x * 2, half.y * 2])
+        )
+        return PlatformerSystem(manager, engine), controller, body, transform
+
+    @staticmethod
+    def _engine() -> RapierEngine:
+        engine = RapierEngine()
+        engine.initialize(Vector2(0, 0))
+        return engine
+
+    def test_running_up_to_speed(self) -> None:
+        speeds = []
+        for rate in (30, 60, 120):
+            system, controller, body, _ = self._character(self._engine())
+            for _ in range(rate // 10):
+                controller.pending_input = PlatformerInput(move=1.0)
+                system.update(1 / rate)
+            speeds.append(body.velocity.x)
+
+        assert speeds == pytest.approx([speeds[1]] * 3)
+        assert 0 < speeds[1] < 200.0 * 0.7
+
+    def test_a_knockback_fading(self) -> None:
+        speeds = []
+        for rate in (30, 60, 120):
+            system, _, body, _ = self._character(self._engine())
+            apply_knockback(body, Vector2(500, 0), 1.0)
+            for _ in range(rate // 5):
+                system.update(1 / rate)
+            speeds.append(body.velocity.x)
+
+        assert speeds == pytest.approx([500 * 0.9**12] * 3)
+
+    @pytest.mark.parametrize("half_height", [6.0, 20.0, 64.0])
+    def test_a_wall_is_met_by_the_upper_body_of_any_size(
+        self, half_height: float
+    ) -> None:
+        for wall_y, seen in ((-half_height / 2, True), (half_height * 0.75, False)):
+            engine = _Block(Vector2(18, wall_y), Vector2(5, half_height / 8))
+            system, controller, _, _ = self._character(engine, Vector2(12, half_height))
+            system.update(1 / 60)
+
+            assert controller.on_wall_right is seen
+
+
+def test_a_jump_on_the_ground_beside_a_wall_is_an_ordinary_one() -> None:
+    controller = PlatformerController()
+    controller.on_wall_left = True
+    controller.is_grounded = True
+
+    assert controller.can_jump()
+    assert not controller.can_wall_jump()

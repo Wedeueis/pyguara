@@ -56,10 +56,6 @@ class PlantComponent(BaseComponent):
     states can decide `infested` transitions from the plant's own component
     without holding a reference to the grid."""
 
-    def __post_init__(self) -> None:
-        """Initialize the component."""
-        super().__init__()
-
 
 STARTING_CREDITS = 150.0
 """The PRD's own figure for a new game's Sementes."""
@@ -97,10 +93,6 @@ class PlayerEconomy(BaseComponent):
     inventory: dict[str, int] = field(default_factory=dict)
     unlocked_tech: set[str] = field(default_factory=set)
 
-    def __post_init__(self) -> None:
-        """Initialize the component."""
-        super().__init__()
-
 
 @dataclass
 class GardenConditions(BaseComponent):
@@ -122,10 +114,6 @@ class GardenConditions(BaseComponent):
     organic_resolutions: int = 0
     chemical_resolutions: int = 0
 
-    def __post_init__(self) -> None:
-        """Initialize the component."""
-        super().__init__()
-
 
 @dataclass
 class AutomationComponent(BaseComponent):
@@ -145,10 +133,6 @@ class AutomationComponent(BaseComponent):
     kind: str = "solar_panel"
     powered: bool = True
     timer: float = 0.0
-
-    def __post_init__(self) -> None:
-        """Initialize the component."""
-        super().__init__()
 
 
 def add_credits(economy: PlayerEconomy, amount: float) -> None:

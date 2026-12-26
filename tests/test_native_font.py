@@ -88,7 +88,10 @@ def test_a_letter_that_reaches_below_the_line_keeps_its_foot(bold: bool) -> None
         ours = extension.NativeFont.from_bytes(path.read_bytes(), size)
         theirs = pygame.font.Font(str(path), size)
         assert ours.size("gjpqy")[1] == theirs.size("gjpqy")[1], size
-        assert ours.render("gjpqy")[2] == ours.size("gjpqy")[1], size
+        pixels, width, height = ours.render("gjpqy")
+        assert height == ours.size("gjpqy")[1], size
+        if height > ours.height:
+            assert any(pixels[-width * 4 :][3::4]), f"the foot is cut off at {size}"
         assert ours.size("ace")[1] == ours.height, size
         deeper += ours.size("gjpqy")[1] > ours.height
     assert deeper

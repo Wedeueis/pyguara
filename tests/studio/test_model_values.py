@@ -141,7 +141,7 @@ class TestDecodeByType:
         assert decode([3, 4], Vector2) == Vector2(3, 4)
 
     def test_vector2_from_nonsense_is_refused(self) -> None:
-        with pytest.raises(ValueError, match="Expected a Vector2"):
+        with pytest.raises(ValueError, match="expected a Vector2"):
             decode("over there", Vector2)
 
     def test_color_from_an_object(self) -> None:
@@ -155,11 +155,11 @@ class TestDecodeByType:
 
     def test_an_int_into_a_bool_field_is_refused(self) -> None:
         """`bool(2)` is True, which would be a silent coercion."""
-        with pytest.raises(ValueError, match="Expected true or false"):
+        with pytest.raises(ValueError, match="expected true or false"):
             decode(2, bool)
 
     def test_a_bool_into_a_number_field_is_refused(self) -> None:
-        with pytest.raises(ValueError, match="Expected a number"):
+        with pytest.raises(ValueError, match="expected a number"):
             decode(True, float)
 
     def test_a_whole_float_into_an_int_field_is_accepted(self) -> None:
@@ -167,14 +167,14 @@ class TestDecodeByType:
         assert decode(3.0, int) == 3
 
     def test_a_fractional_float_into_an_int_field_is_refused(self) -> None:
-        with pytest.raises(ValueError, match="Expected an integer"):
+        with pytest.raises(ValueError, match="expected an integer"):
             decode(3.5, int)
 
     def test_an_int_into_a_float_field_is_accepted(self) -> None:
         assert decode(3, float) == 3.0
 
     def test_a_number_into_a_string_field_is_refused(self) -> None:
-        with pytest.raises(ValueError, match="Expected a string"):
+        with pytest.raises(ValueError, match="expected a string"):
             decode(3, str)
 
 
@@ -196,7 +196,7 @@ class TestDecodeEnums:
     def test_an_unknown_member_names_the_valid_ones(self) -> None:
         """The error is the agent's correction path, so it has to carry
         the alternatives."""
-        with pytest.raises(ValueError, match="Valid values: SOUR, SWEET"):
+        with pytest.raises(ValueError, match="SWEET, SOUR"):
             decode("salty", Flavour)
 
 
@@ -228,7 +228,7 @@ class TestDecodeNestedDataclasses:
     def test_a_non_object_is_refused(self) -> None:
         from pyguara.physics.types import PhysicsMaterial
 
-        with pytest.raises(ValueError, match="Expected an object"):
+        with pytest.raises(ValueError, match="expected an object"):
             decode("slippery", PhysicsMaterial)
 
 

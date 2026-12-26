@@ -82,6 +82,10 @@ nothing about it is bit-exact.
 - Sabotage: gravity applied before drag in `rust/src/sparks.rs` fails 7
   golden tests and 3 reference tests.
 
+Both effect pools move by `rust/src/drag.rs`, which lands a step of any length
+where steps of a sixtieth of a second would. The recordings and the references
+step by a sixtieth; `tests/test_effect_pools.py` holds the other rates to them.
+
 **`ParticleSystem` is the third**, and the same shape as `Sparks`:
 `tests/golden/particles.json` (eight scenarios, compared to 0.001),
 `tests/reference/particles.py`, and `tests/test_particles_reference.py`.
@@ -153,15 +157,29 @@ each held to something other than itself:
 - `place_table_rows`: `tests/integration/test_table_scene.py` compares the
   frame with the same picture drawn as `Sprite`s, pixel for pixel, on both
   renderers.
-- `points_near`: `tests/test_near.py` compares it with measuring every pair.
+- `NativePoints`, behind `near` and `Points`: `tests/test_near.py` compares it
+  with measuring every pair.
 
-It reads the columns through the buffer protocol and keeps no reference to them
-after the call.
+Both read the columns through the buffer protocol and keep no reference to them
+after the call. `NativePoints` keeps a copy.
+
+**The mixer is in two halves (`mixer.rs`, `mixer/engine.rs`).** The `Engine`
+is moved into the audio callback, where nothing may lock, allocate, free or
+wait. The game's half reaches it through one queue and takes back the memory
+of ended sounds through another. Whatever the audio thread needs is allocated
+in `engine::link()`. `rendering_neither_allocates_nor_frees` counts both while
+sounds start, duck, fade and end; extend it with a new command. Never put a
+type that owns memory in a `Voice` without a way to retire it.
 
 ```bash
 uv sync                              # maturin is the backend; this builds it
 make native                          # rebuild in place after editing Rust
+make test-rust                       # the crate's own unit tests
 ```
+
+A `#[test]` in the crate is for what Python cannot reach, such as code that
+runs on another thread. Everything else is tested through the extension that
+ships, in `tests/`.
 
 `make native` is `maturin develop --release`, and the `--release` matters:
 `maturin develop` alone produces a *debug* build, which is slower than the
@@ -173,9 +191,12 @@ silently unused.
 **The extension is required.** Bootstrap calls
 `pyguara.native.require_extension()` before it builds anything, so a
 missing or broken extension stops the game at startup with an error that
-lists where it looked. `pyguara.native.describe()` says where it was
-loaded from, `pyguara.native.status()` returns the same as fields, and
-Studio's `project_overview` reports it.
+lists where it looked, and what each library it found there said.
+`pyguara.native.describe()` says where it was loaded from,
+`pyguara.native.status()` returns the same as fields, and Studio's
+`project_overview` reports it. The extension carries the package version it
+was built for as `__version__`; `describe()` says so when it is not the
+installed one, which means a checkout moved on without a rebuild.
 
 `PerformanceConfig.native_acceleration` and `PYGUARA_NO_NATIVE`, which
 chose between the two stores, are gone with the second store. A config
@@ -273,9 +294,15 @@ See `docs/adr/0003-native-core-spike.md` for why this is an accelerator
 rather than a rewrite, and `0006-shipping-the-native-extension.md` for why
 it ships in the wheel and what that costs.
 
+**`make lint-rust` runs Clippy with its default lints**, on the tests too, and
+any warning fails it, in CI as well. CI names the release of Rust it uses for
+this, so a new Clippy's lints arrive when somebody raises that number. Answer
+a finding in the code; `#[allow]` one only where the lint is wrong about it,
+as `too_many_arguments` is about a method Python calls with keywords.
+
 **Unsafe code says why it is sound.** The crate denies
-`unsafe_op_in_unsafe_fn` and warns on `clippy::undocumented_unsafe_blocks`;
-`make lint-rust`, run in CI, makes the second an error. Each `unsafe` block
+`unsafe_op_in_unsafe_fn` and warns on `clippy::undocumented_unsafe_blocks`,
+which `make lint-rust` makes an error. Each `unsafe` block
 and `unsafe impl` carries a `// SAFETY:` comment naming the invariant it
 relies on. Most of the crate's `unsafe` is in two places:
 
@@ -286,5 +313,5 @@ relies on. Most of the crate's `unsafe` is in two places:
   (`tests/fakes/fake_steam_api.c`) that returns short callbacks,
   unterminated strings, nulls and a message count past the buffer. A new
   callback or accessor gets a case there.
-- `mixer.rs` shares its state with the audio thread only through one
-  `Mutex`, and the ALSA handle is owned by one thread at a time.
+- `mixer/device_alsa.rs` calls ALSA through functions it looks up. The
+  handle is owned by one value, `Pcm`, which closes it when dropped.

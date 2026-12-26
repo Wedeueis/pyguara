@@ -32,10 +32,6 @@ class MoveState(BaseComponent):
     pending_direction: Cell | None = None
     move_timer: float = 0.0
 
-    def __post_init__(self) -> None:
-        """Initialize the component."""
-        super().__init__()
-
 
 @dataclass
 class Food(BaseComponent):
@@ -52,17 +48,9 @@ class Food(BaseComponent):
     food_type: str = "larva"
     cell: Cell = (0, 0)
 
-    def __post_init__(self) -> None:
-        """Initialize the component."""
-        super().__init__()
-
 
 @dataclass
 class Score(BaseComponent):
     """Player score tracking."""
 
     value: int = 0
-
-    def __post_init__(self) -> None:
-        """Initialize the component."""
-        super().__init__()

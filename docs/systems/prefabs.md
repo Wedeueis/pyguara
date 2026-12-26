@@ -12,14 +12,18 @@ loaded from `.prefab` / `.prefab.json` / `.prefab.yaml` files.
    `extends` path, an optional `children` list, `tags`, and a `version`.
 2. **`ComponentRegistry`** (`pyguara.prefabs.registry`) — maps a component
    *name* to its class so `{"Transform": {...}}` can be turned into a
-   `Transform` instance. The bootstrap registers every core engine component
-   (`Transform`, `Tag`, `RigidBody`, `Collider`, the AI/animation/audio
-   components, `PrefabInstance`, …) on a process-global registry, exposed
-   through DI as `ComponentRegistry`.
+   `Transform` instance. Each application has its own, exposed through DI as
+   `ComponentRegistry`, with every core engine component registered on it. It
+   is a `child()` of the process-wide registry that `register_component` and
+   `get_component_registry()` write to: it has what that one has, now or
+   later, and adds to it without changing it.
 3. **`PrefabLoader`** / **`PrefabCache`** (`pyguara.prefabs.loader`) — read a
    file into `PrefabData`. `PrefabLoader` is also registered with the
    `ResourceManager` for the `.prefab` extension. `PrefabCache` adds a
-   path→`PrefabData` cache and is the DI-registered singleton.
+   path→`PrefabData` cache and is the DI-registered singleton. What it
+   returns is shared, so its data refuses to change: take a
+   `copy.deepcopy()` to work on. A missing file is `None`; one that is not a
+   prefab raises `ValueError` naming it.
 4. **`PrefabFactory`** (`pyguara.prefabs.factory`) — instantiates a
    `PrefabData` into an entity. One is created per scene in
    `Scene.resolve_dependencies()`, bound to that scene's `EntityManager` and
@@ -44,15 +48,22 @@ entity = self.prefab_factory.create(goblin)
 `registry.create(name, data)` builds one component:
 
 - **Dataclass components** are filled field by field, converting by the
-  field's type. A field typed `X | None` converts as `X`.
+  field's type, as `pyguara.common.codec` does for scene files, the
+  configuration and Studio too. A field typed `X | None` converts as `X`,
+  and the items of a list, a tuple, a set or a dictionary as what it is
+  declared to hold.
   - **`Vector2`:** `{"x": ..., "y": ...}` or `[x, y]`.
   - **`Color`:** `{"r", "g", "b"}` with an optional `"a"`, `[r, g, b]` or
     `[r, g, b, a]`, or `"#rrggbb"` / `"#rrggbbaa"`.
+  - **`Rect`:** `{"x", "y", "width", "height"}` or `[x, y, width, height]`.
   - **`Enum`:** a member name (case-insensitive) or a raw member value.
-  - **Anything else** is taken as written.
-- **Data that does not fit its type raises `ValueError`**, naming the type:
-  a vector missing `"y"`, a colour with two channels, a channel that is a
-  string. Nothing falls back to zero or keeps the raw dict.
+  - **Another dataclass:** an object of its fields. One left out keeps its
+    default.
+  - **Anything else** is taken as written, as a copy: two entities from one
+    prefab share nothing but resources.
+- **Data that does not fit its type raises `ValueError`**, naming the field
+  and the type: a vector missing `"y"`, a colour with two channels, a channel
+  that is a string. Nothing falls back to zero or keeps the raw dict.
 - **A field whose annotation names a type imported only for type
   checking** cannot be converted. Its other fields still work, and data
   that sets it raises, naming the field.
@@ -83,8 +94,13 @@ resolved first, then the child's `components` are **deep-merged** over them:
 nested dicts merge key by key, so a child can override
 `Transform.position.x` alone and inherit `y` and `scale`.
 
-A resolver is required for `extends` to do anything — the per-scene factory
-has one. An `extends` chain that refers back to a prefab already being
+`tags` are those of both. `children` are the parent's and then the child
+prefab's own; one with the same `name` as an inherited child takes its place.
+
+A prefab that `extends` one that does not load, or a factory with no resolver
+to load it, raises `ValueError` — the per-scene factory has one. What a chain
+comes to is worked out once and kept until `PrefabCache.invalidate(path)` is
+called for a file in it. An `extends` chain that refers back to a prefab already being
 resolved raises `ValueError` naming the cycle (`a -> b -> a`) instead of
 recursing until the stack runs out.
 
@@ -152,8 +168,8 @@ the prefab is built:
   every component of the prefab and its children, with each child's
   overrides. Run them as a game loads, to fail on a missing texture then
   rather than mid-level; the resources stay cached for the real spawn.
-- **The registry is process-wide**, so in a process that builds several
-  applications, the most recent one's resource manager serves it.
+- **Each application loads with its own `ResourceManager`**, so two in one
+  process do not serve each other's files.
 
 ## File format
 
@@ -242,8 +258,8 @@ the ECS.
 | An object whose `type` has no prefab raises | A silently unspawned enemy is found by noticing a room is empty. Use `ignore_types` for what the game handles itself |
 | An object with no `type` is skipped | It names nothing |
 | `Transform` goes at the object's **centre** | A collider is centred on its transform. Tile objects, whose corner is the bottom left, and rotated objects are handled |
-| A sized rectangle or a circle shapes any `Collider` or `TriggerVolume` in the prefab | So a door is the size it was drawn |
-| A polygon or polyline on a prefab with a collider raises | `Collider.dimensions` cannot carry vertices, and a bounding box would collide where nothing is drawn |
+| A sized rectangle, a circle, a polygon or a polyline shapes any `Collider` or `TriggerVolume` in the prefab | So a door is the size it was drawn |
+| An ellipse that is not a circle raises on a prefab with a collider | Only a circle can collide, and a bounding box would collide where nothing is drawn |
 | Objects and layers hidden in the editor are skipped | `include_hidden=True` to spawn them |
 
 **Properties.** A custom property named `Component.field` overrides that field,
@@ -322,7 +338,7 @@ elite = factory.create_from_path("elite_goblin")
 - **Where a variant works:** `variants.resolver(base)` wraps a prefab
   resolver. Any lookup through the factory can then name a variant
   wherever it takes a prefab path: `create_from_path`, a spawn table's
-  choice, a child, or another variant's `base`.
+  choice, a child, what a prefab `extends`, or another variant's `base`.
 - **What a variant resolves to:**
   - its base's component data, with the base's `extends` chain already
     applied;

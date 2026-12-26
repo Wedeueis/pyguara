@@ -15,7 +15,7 @@ from typing import Any
 from pyguara.log import get_logger
 from pyguara.persistence.manager import PersistenceManager
 from pyguara.persistence.migration import MigrationManager
-from pyguara.persistence.storage import FileStorageBackend
+from pyguara.persistence.storage import FileStorageBackend, require_directory_name
 
 logger = get_logger(__name__)
 
@@ -54,14 +54,18 @@ class MultiScopePersistence:
 
         Returns:
             One `PersistenceManager` per scope.
+
+        Raises:
+            ValueError: If a scope's name is not that of a single directory.
         """
+        names = [require_directory_name(name, "A scope name") for name in scope_names]
         return cls(
             {
                 name: PersistenceManager(
                     FileStorageBackend(base_path=os.path.join(base_path, name)),
                     (migrations or {}).get(name),
                 )
-                for name in scope_names
+                for name in names
             }
         )
 

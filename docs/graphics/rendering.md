@@ -24,7 +24,9 @@ World Pass → Light Pass → Composite Pass → Post-Process Pass → Final Pas
 
 The `FramebufferManager` handles FBO lifecycle:
 - Automatic creation on first request
-- Resize handling when window dimensions change
+- Resize handling when window dimensions change. A buffer asked for with a
+  `width` or `height` of its own keeps it; a minimised window, which reports a
+  size of zero, resizes nothing
 - Proper cleanup on shutdown
 
 ## Core Pipeline
@@ -36,8 +38,8 @@ The rendering process within each pass follows these stages:
     wholly outside the camera's view; see [Culling](#culling).
 2.  **Queueing**: Items are stored in a `RenderQueue`.
 3.  **Sorting**: The queue is sorted by **layer, sort group, depth, material**
-    — in that order. See [Depth ordering](#depth-ordering).
-4.  **Batching**: The `Batcher` groups compatible draw calls (same material) into `RenderBatch` objects.
+    — in that order, then by texture. See [Depth ordering](#depth-ordering).
+4.  **Batching**: The `Batcher` groups compatible draw calls (same texture and material) into `RenderBatch` objects.
 5.  **Execution**: The backend (e.g., `WgpuRenderer`) executes the batches.
 
 ## Culling
@@ -71,7 +73,7 @@ the same sprites as a `RenderBatch`. See
 
 ## Depth ordering
 
-Four keys, most significant first:
+Most significant first:
 
 | Key | What it is for |
 | --- | --- |
@@ -79,6 +81,7 @@ Four keys, most significant first:
 | `sort_group` | A cluster that must sort as one unit within its layer |
 | depth | `z_index`, or world Y when `y_sort` is on |
 | material | Groups by shader **among things already at equal depth** |
+| texture, then blending | Groups by texture among things alike in all of the above, in the order each texture was first submitted |
 
 ### Y-sort
 
@@ -119,8 +122,33 @@ different materials drew in material order rather than depth order — y-sorting
 could not have worked at all in a scene with more than one material.
 
 Depth is a correctness constraint and batching is an optimisation, so depth
-wins. Material still breaks ties at equal depth, which is where the batching
-actually comes from: a tilemap row, a crowd of identical particles.
+wins. Material and texture break ties at equal depth, which is where the
+batching actually comes from: a tilemap row, a crowd of identical particles.
+
+So give two sprites that overlap different depths, or different sort groups,
+if one has to be in front: at equal depth, submitting it later is not enough.
+
+## Isometric grids
+
+`pyguara.graphics.isometric.IsometricGrid` converts between a square grid with
+height and world positions. It is arithmetic only: drawing stays with the caller.
+
+```python
+from pyguara.graphics.isometric import IsometricGrid
+
+grid = IsometricGrid(tile_width=64, tile_height=32, step_height=12)
+feet = grid.to_world(3, 5, height=2)          # centre of the tile's top
+cell = grid.pick(camera.screen_to_world(mouse), height_of, max_height=8)
+```
+
+- **`depth(x, y)`** orders the drawing. Draw each column, then whatever stands on
+  it, in ascending depth, and near things cover far ones.
+- **`pick`** finds the column under a point, taking height into account: a tall
+  column in front wins over the tile it hides.
+- **`covering`** lists the columns that hide a tile, to fade them when a unit is
+  standing behind.
+
+`height_of(cell)` returns a cell's height, or `None` where there is no ground.
 
 ## Material System
 
@@ -224,7 +252,7 @@ or a collider one follows, call `entity_manager.notify_component_changed()`.
 | Type | Shape |
 |------|-------|
 | `POINT` | Radial gradient from the centre, shaped by `falloff`. The default. |
-| `DIRECTIONAL` | Parallel rays — the quad is lit evenly, with no distance falloff. `radius` bounds the area rather than shaping it, so a scene-wide sun is a directional light with a large radius. |
+| `DIRECTIONAL` | Parallel rays — the whole screen is lit evenly, wherever the entity is. `radius` and `falloff` are not read. |
 | `SPOT` | A `POINT` masked to a cone of `spot_angle` degrees (the **full** opening, so 60 reaches 30 either side) pointed along `spot_direction`. |
 
 ```python
@@ -336,7 +364,7 @@ Shipped effects:
 
 | Effect | What it does |
 | --- | --- |
-| `BloomEffect` | Bleeds a halo out of anything past a brightness threshold. |
+| `BloomEffect` | Bleeds a halo out of anything past a brightness threshold: faint just past it, full from 1.5 times it. Worked out at half the screen's width and height. |
 | `HeatHazeEffect` | Refracts the frame with rising hot air, with dust drifting through it. `gust()` kicks up a cloud that settles on its own. |
 | `StormEffect` | Procedural rain, sheet lightning and forked bolts. |
 | `VignetteEffect` | Darkens the edges of the frame. |
@@ -417,7 +445,10 @@ player shakes against the world on a fast display.
 `position` is where the camera is; `view_position` is where it *looks* this
 frame, which is `position` plus the current shake. Every transform is expressed
 against `view_position`, so a shake moves the picture without moving the
-camera.
+camera. Its `frequency` is how many times a second the view is thrown a new way.
+
+A `smooth_time`, of a follow or of framing, is how long the camera takes to
+close about two thirds of its distance, at any frame rate.
 
 #### Framing
 
@@ -483,6 +514,9 @@ Defines the drawable region on the screen. Used for:
 - Minimaps.
 - Aspect ratio enforcement (Letterboxing).
 
+`RenderSystem.flush(camera, viewport)` draws the scene into one, and afterwards
+drawing goes to the whole target again.
+
 ### Geometry
 Procedural shapes (`Box`, `Circle`) that lazy-generate their textures. This allows them to be batched alongside standard sprites.
 
@@ -525,6 +559,15 @@ The engine uses the `IRenderer` protocol, allowing for different implementations
 - **PygameBackend**: CPU-based `pygame-ce` rendering. Uses stub implementations for advanced features (renders fully lit, no post-processing). Needs the `pygame` extra: `pip install 'pyguara[pygame]'`.
 - **HeadlessBackend**: Discards draw calls. Useful for CI/CD and server-side simulation.
 
+### When the GPU fails
+
+An error the GPU reports is raised as a `RuntimeError` by the call that caused
+it, or by `Window.present()` at the end of the frame at the latest; the next
+frame starts empty. A device that is **lost** -- unplugged, or reset by its
+driver -- raises on every frame from then on, and `NativeGpu.lost` says why. If
+the window itself cannot be drawn to, the engine logs an error saying it stays
+blank and renders offscreen.
+
 ### Graceful Degradation
 
 When using Pygame backend, advanced graphics features gracefully degrade:
@@ -561,7 +604,7 @@ fonts.set_fallback_fonts([
 - **Put the face for the player's language first.** Chinese and Japanese
   share Han characters but draw some of them differently, so `直` from the
   Chinese face looks wrong to a Japanese reader. Set the list again when
-  the language changes; both renderers redraw their cached text.
+  the language changes; both renderers draw their glyphs again.
 - **Line height stays Liberation Sans's**, so a label does not grow
   because it holds a CJK character. Noto Sans CJK fits inside it.
 - **Single-face `.ttf` or `.otf` files only**, not `.ttc` collections: the

@@ -12,7 +12,6 @@ specific one, and otherwise take `IRenderer` from the DI container.
 """
 
 from pyguara.graphics.animation_system import AnimationSystem
-from pyguara.graphics.atlas import Atlas, AtlasRegion, AtlasTexture
 from pyguara.graphics.components.animation import (
     AnimationClip,
     AnimationState,
@@ -58,6 +57,7 @@ from pyguara.graphics.types import (
     ShapeKind,
 )
 from pyguara.graphics.window import Window
+from pyguara.resources.atlas import Atlas, AtlasRegion, AtlasTexture
 
 __all__ = [
     # Components

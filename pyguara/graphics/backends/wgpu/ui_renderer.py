@@ -172,23 +172,11 @@ class WgpuUIRenderer:
         font: Font | None = None,
     ) -> None:
         """Draw a text string, in `font` or the default face."""
-        if not text or color.a == 0:
-            return
         x, y = int(position.x), int(position.y)
         if (view := self._view) is not None:
             x, y = view.point(x, y)
             size = view.length(size)
-        run = self._frame.text(text, size, bold, italic, font)
-        if run is None:
-            return
-        texture, width, height = run
-        self._gpu.quad(
-            texture,
-            x + width / 2, y + height / 2,
-            width / 2, height / 2,
-            0, 0, width, height, 0.0,
-            color.r, color.g, color.b, color.a,
-        )  # fmt: skip
+        self._frame.text(text, x, y, color, size, bold, italic, font)
 
     def draw_texture(
         self,
@@ -229,8 +217,7 @@ class WgpuUIRenderer:
         font: Font | None = None,
     ) -> tuple[int, int]:
         """Calculate the width and height of a string."""
-        width, height = self._frame.font(size, bold, italic, font).size(text)
-        return (int(width), int(height))
+        return self._frame.text_size(text, size, bold, italic, font)
 
     def get_line_height(self, size: int, *, font: Font | None = None) -> int:
         """Return the font's own line advance, leading included."""

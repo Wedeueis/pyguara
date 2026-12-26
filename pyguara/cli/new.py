@@ -10,11 +10,12 @@ import keyword
 import re
 import sys
 from pathlib import Path
+from typing import Any
 
 import click
-from PIL import Image, ImageDraw
 
 import pyguara
+from pyguara.cli._pillow import pillow_image
 from pyguara.cli.studio import instructions_command
 
 _PYPROJECT = """\
@@ -115,7 +116,7 @@ class MainScene(Scene):
         entity.add_component(Transform(position=position))
         entity.add_component(Sprite(texture=self.load(str(ASSETS / f"{{name}}.png"))))
         entity.add_component(RigidBody(linear_damping=damping, fixed_rotation=True))
-        entity.add_component(Collider(dimensions=[48, 48]))
+        entity.add_component(Collider.box(48, 48))
 
     def fixed_update(self, fixed_dt: float) -> None:
         """Move the hero the way the keys point."""
@@ -236,9 +237,11 @@ def scaffold(directory: Path, name: str) -> list[Path]:
     return written
 
 
-def _picture(color: tuple[int, int, int]) -> Image.Image:
+def _picture(color: tuple[int, int, int]) -> Any:
     """Draw a square of a colour, with a darker rim, to start from."""
-    image = Image.new("RGB", (48, 48), color)
+    image = pillow_image().new("RGB", (48, 48), color)
+    from PIL import ImageDraw
+
     rim = tuple(channel * 5 // 8 for channel in color)
     ImageDraw.Draw(image).rectangle((0, 0, 47, 47), outline=rim, width=4)
     return image

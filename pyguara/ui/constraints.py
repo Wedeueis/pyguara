@@ -123,7 +123,10 @@ class LayoutConstraints:
         max_size: Maximum size (width, height) in pixels
         width_percent: Width as percentage of parent (0.0-1.0)
         height_percent: Height as percentage of parent (0.0-1.0)
-        keep_aspect_ratio: Maintain aspect ratio when resizing
+        keep_aspect_ratio: Keep the element's own width to height ratio. With
+            one percentage the other side follows it; with both, the element
+            is the largest that fits inside them. `min_size` and `max_size`
+            scale both sides together.
     """
 
     anchor: UIAnchor = UIAnchor.TOP_LEFT
@@ -144,6 +147,8 @@ class LayoutConstraints:
         element_rect: Rect,
         parent_rect: Rect,
         element_size: Vector2 | None = None,
+        *,
+        aspect: Vector2 | None = None,
     ) -> Rect:
         """Apply constraints to position and size an element.
 
@@ -151,9 +156,15 @@ class LayoutConstraints:
             element_rect: Current element rectangle
             parent_rect: Parent container rectangle
             element_size: Optional desired size (overrides element_rect size)
+            aspect: A size whose shape `keep_aspect_ratio` keeps. Defaults to
+                the element's.
 
         Returns:
             New rectangle with constraints applied
+
+        Raises:
+            ValueError: If `keep_aspect_ratio` is set and the shape to keep
+                has no width or no height.
         """
         # Calculate available space (parent minus margins)
         available_rect = Rect(
@@ -167,27 +178,12 @@ class LayoutConstraints:
         if element_size is None:
             element_size = Vector2(element_rect.width, element_rect.height)
 
-        # Calculate new width
-        new_width = element_size.x
-        if self.width_percent is not None:
-            new_width = available_rect.width * self.width_percent
-
-        # Calculate new height
-        new_height = element_size.y
-        if self.height_percent is not None:
-            new_height = available_rect.height * self.height_percent
-
-        # Apply size constraints
-        if self.min_size:
-            new_width = max(new_width, self.min_size.x)
-            new_height = max(new_height, self.min_size.y)
-
-        if self.max_size:
-            new_width = min(new_width, self.max_size.x)
-            new_height = min(new_height, self.max_size.y)
-
-        # Create new element_size with constrained dimensions
-        element_size = Vector2(new_width, new_height)
+        if self.keep_aspect_ratio:
+            element_size = self._proportional_size(
+                available_rect, element_size, element_size if aspect is None else aspect
+            )
+        else:
+            element_size = self._free_size(available_rect, element_size)
 
         # Calculate position based on anchor
         position = self._calculate_anchor_position(
@@ -200,6 +196,49 @@ class LayoutConstraints:
         return Rect(
             int(position.x), int(position.y), int(element_size.x), int(element_size.y)
         )
+
+    def _free_size(self, available_rect: Rect, size: Vector2) -> Vector2:
+        """Return the constrained size, each side on its own."""
+        width, height = size.x, size.y
+        if self.width_percent is not None:
+            width = available_rect.width * self.width_percent
+        if self.height_percent is not None:
+            height = available_rect.height * self.height_percent
+        if self.min_size:
+            width = max(width, self.min_size.x)
+            height = max(height, self.min_size.y)
+        if self.max_size:
+            width = min(width, self.max_size.x)
+            height = min(height, self.max_size.y)
+        return Vector2(width, height)
+
+    def _proportional_size(
+        self, available_rect: Rect, size: Vector2, aspect: Vector2
+    ) -> Vector2:
+        """Return the constrained size, in the proportions of `aspect`.
+
+        Raises:
+            ValueError: If `aspect` has no width or no height.
+        """
+        if aspect.x <= 0 or aspect.y <= 0:
+            raise ValueError(
+                "keep_aspect_ratio needs an element with a width and a height, "
+                f"not {aspect.x} x {aspect.y}"
+            )
+        scales = [
+            available * percent / side
+            for available, percent, side in (
+                (available_rect.width, self.width_percent, aspect.x),
+                (available_rect.height, self.height_percent, aspect.y),
+            )
+            if percent is not None
+        ]
+        scale = min(scales) if scales else size.x / aspect.x
+        if self.min_size:
+            scale = max(scale, self.min_size.x / aspect.x, self.min_size.y / aspect.y)
+        if self.max_size:
+            scale = min(scale, self.max_size.x / aspect.x, self.max_size.y / aspect.y)
+        return Vector2(round(aspect.x * scale), round(aspect.y * scale))
 
     def _calculate_anchor_position(
         self, available_rect: Rect, element_size: Vector2, anchor: UIAnchor

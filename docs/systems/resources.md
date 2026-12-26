@@ -41,11 +41,15 @@ manager.index_directory("assets")
 hero = manager.load("hero", Texture)          # -> assets/chars/hero.png
 ```
 
-Both the stem (`hero`) and the full filename (`hero.png`) are indexed. If two
-files under the tree share a stem (`chars/hero.png` and `fx/hero.png`), the
-bare name is **ambiguous**: it is dropped and a warning names both paths. The
-full-name keys still work, so load the colliding asset as `"hero.png"` or by
-its full path.
+Both the stem (`hero`) and the full filename (`hero.png`) are indexed. A name
+two files have is **ambiguous** and names neither: `hero.png` for
+`chars/hero.png` and `fx/hero.png`, or `hero` for `hero.png` and `hero.wav`.
+A warning gives both paths, and loading it raises `AmbiguousResourceError`,
+which lists every file that has it. Load one of them by its path.
+
+A path has one cache key however it is spelled: `./assets//hero.png` is
+`assets/hero.png`, with forward slashes on every platform. A relative and an
+absolute path to the same file are two keys, so use one kind throughout.
 
 ## Lifecycle: reference counting
 
@@ -128,8 +132,10 @@ Three rules decide what gets evicted:
   drawn. A budget smaller than what is pinned is therefore exceeded, and said
   so in the log once rather than every frame.
 - **The resource just loaded is never evicted** to make room for itself.
-- **A resource of unknown size is left alone.** Evicting it frees an unknown
-  amount, which is not a step towards a target.
+- **A resource of unknown size is left alone,** unless it is what keeps
+  something with a size: an atlas goes, and then its pages do. Evicting
+  anything else of unknown size frees an unknown amount, which is not a step
+  towards a target.
 
 ### `size_bytes`, and what "unknown" means
 
@@ -151,6 +157,26 @@ where the memory is. Override `size_bytes` on a resource that can do better.
 
 `set_cache_budget(0)` keeps nothing unpinned — a real thing to want between
 levels.
+
+## Loading without a hitch: `load_async`, `preload`
+
+```python
+batch = resources.preload([("town.png", Texture), ("town.ogg", AudioClip)])
+# each frame, which the application's own loop does with `pump()`
+bar.value = batch.progress
+```
+
+- `load_async(name, type)` returns a `LoadRequest` at once and reads nothing.
+  Watch its `state`; `resource` or `error` is set at the end. `preload`
+  queues several and returns a `LoadBatch`.
+- `pump(budget_ms)`, called once a frame by the application, uploads what has
+  been decoded. It finishes at least one load if any is ready, then stops
+  starting more once the budget is spent.
+- A loader with a separate decode that releases the GIL, such as the image
+  loader, decodes on a worker thread, where its `.meta` is read too.
+- Asking twice for a resource that is still loading reads it once, and a
+  `load()` in the meantime is the one everybody gets.
+- `wait_for(batch)` blocks until a batch is done.
 
 ## Hot reload: `reload`
 
@@ -178,8 +204,9 @@ that need it after load.
 ```
 
 `type` may be omitted when the extension implies it (`.png` → `texture`,
-`.ogg` → `audio`). Unknown fields are ignored; an invalid file logs a warning
-and is treated as "no meta". The `MetaLoader` caches by path and re-reads
+`.ogg` → `audio`). Unknown fields are ignored; a file that is not a JSON
+object logs a warning and is treated as "no meta". With asset hot reload on,
+editing, adding or deleting a sidecar reloads its asset. The `MetaLoader` caches by path and re-reads
 when the file's mtime changes; `MetaLoader.invalidate(path)` forces a re-read
 and `save_meta()` writes one back.
 
@@ -196,7 +223,7 @@ JSON region map and returns an `Atlas`, cached under `json_path`. A second
 call returns the same atlas. The atlas depends on its page textures, so
 they stay loaded while it is cached, and reloading a page rebuilds it.
 
-Each call pins the atlas; drop each with `unload(json_path)`. A malformed
+Unlike `load()`, each call pins the atlas; drop each with `unload(json_path)`. A malformed
 region map raises `InvalidMetadataError` with line/column info.
 
 What a sprite's sidecar gave `pyguara atlas` comes back on its region:
@@ -345,6 +372,9 @@ assets.mount_pack("Reclaimer.pak", root=game_dir)
   atlases, prefabs, sprite sheets, Tiled and LDtk maps, themes, music,
   locale files (`pyguara.i18n` and `pyguara i18n check`) and fallback fonts.
 
+`assets.region(path)` says where a file's bytes lie on disk, inside a pack or
+not, for something that streams a file rather than reads it.
+
 A loader of your own should read with `assets.read_bytes(path)`,
 `assets.read_text(path)` or `assets.open(path)`. One that calls `open()`
 itself still works for loose files, but not packed ones.
@@ -354,3 +384,6 @@ itself still works for loose files, but not packed ones.
 `get_cache_stats()` returns `{"resource_count", "total_references",
 "total_bytes", "budget_bytes", "resources": {path: {"type", "ref_count",
 "size_bytes"}}}` — useful for a debug overlay or a leak check between scenes.
+
+`cached(path)` returns a resource if it is loaded and None if it is not,
+without loading it.

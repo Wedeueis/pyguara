@@ -37,9 +37,21 @@ _INT16 = (-32768, 32767)
 
 _INT32 = (-(2**31), 2**31 - 1)
 
+# A field as the native interpolator takes it: one it reads itself, by its kind,
+# or a size with the functions that decode and blend it.
+type _FieldSpec = (
+    tuple[str, str, float, float | None]
+    | tuple[int, Callable[[bytes], Any], Callable[[Any, Any, float], Any] | None]
+)
+
 
 class FieldCodec(Protocol):
-    """How one field is packed. All codecs hold plain integers on the wire."""
+    """How one field is packed. All codecs hold plain integers on the wire.
+
+    Both sides compare codecs by class name and format. One whose settings
+    change what its integers mean says so in a `signature` string, as
+    `Quantised` does with its step, so that a different setting is noticed.
+    """
 
     format: str
     interpolates: bool
@@ -112,6 +124,7 @@ class Quantised(_Codec):
         if not step > 0:
             raise ValueError("step must be positive")
         self._step = step
+        self.signature = repr(float(step))
         self.format = "i" if wide else "h"
         self._low, self._high = _INT32 if wide else _INT16
 
@@ -160,6 +173,7 @@ class QuantisedVector(_Codec):
         if not step > 0:
             raise ValueError("step must be positive")
         self._step = step
+        self.signature = repr(float(step))
         self.format = "ii" if wide else "hh"
         self._low, self._high = _INT32 if wide else _INT16
         self._snap_squared = None if snap_distance is None else snap_distance**2
@@ -167,10 +181,12 @@ class QuantisedVector(_Codec):
     def encode(self, value: Any) -> tuple[int, ...]:
         """See `FieldCodec.encode`."""
         step, low, high = self._step, self._low, self._high
-        return (
-            self._clamp(value.x / step, low, high),
-            self._clamp(value.y / step, low, high),
-        )
+        x, y = value.x / step, value.y / step
+        # Nearly every value fits, and this runs per entity per snapshot. A NaN
+        # is not between any two numbers.
+        if low <= x <= high and low <= y <= high:
+            return round(x), round(y)
+        return self._clamp(x, low, high), self._clamp(y, low, high)
 
     def decode(self, packed: tuple[int, ...], start: int = 0) -> Any:
         """See `FieldCodec.decode`."""
@@ -244,6 +260,8 @@ class _Integer(_Codec):
 
     def encode(self, value: float) -> tuple[int, ...]:
         """See `FieldCodec.encode`."""
+        if type(value) is int and self._low <= value <= self._high:
+            return (value,)
         return (self._clamp(value, self._low, self._high),)
 
     def decode(self, packed: tuple[int, ...], start: int = 0) -> int:
@@ -311,6 +329,7 @@ class EnumField(_Codec):
         if len(self._members) > 256:
             raise ValueError("An enum field holds at most 256 members")
         self._positions = {member: i for i, member in enumerate(self._members)}
+        self.signature = "|".join(member.name for member in self._members)
 
     def encode(self, value: Any) -> tuple[int, ...]:
         """See `FieldCodec.encode`."""
@@ -441,14 +460,7 @@ class EventLayout:
             )
             self._slices.append((name, codec, position, isinstance(codec, EntityRef)))
             position += width
-        self.signature = (
-            f"{event_type.__name__}("
-            + ",".join(
-                f"{name}:{codec.format}{_extra_signature(codec)}"
-                for name, codec in self._fields
-            )
-            + ")"
-        )
+        self.signature = _signature(event_type, self._fields)
 
     def encode(self, event: Any, net_id_of: Callable[[str], int | None]) -> bytes:
         """Pack an event.
@@ -497,9 +509,16 @@ class EventLayout:
         return sum(codec.saturated for _, codec in self._fields)
 
 
-def _extra_signature(codec: FieldCodec) -> str:
-    extra = getattr(codec, "signature", None)
-    return f"[{extra}]" if isinstance(extra, str) else ""
+def _signature(owner: type, fields: list[tuple[str, FieldCodec]]) -> str:
+    """Describe a layout as text: what both sides must have alike to agree."""
+    described = []
+    for name, codec in fields:
+        settings = getattr(codec, "signature", None)
+        described.append(
+            f"{name}:{type(codec).__name__}:{codec.format}"
+            + (f"[{settings}]" if isinstance(settings, str) else "")
+        )
+    return f"{owner.__name__}({','.join(described)})"
 
 
 class ComponentSchema:
@@ -528,13 +547,7 @@ class ComponentSchema:
         self._struct = struct.Struct("<" + "".join(c.format for c in fields.values()))
         self.size = self._struct.size
         self.interpolates = any(c.interpolates for c in fields.values())
-        self.signature = (
-            f"{component_type.__name__}("
-            + ",".join(
-                f"{name}:{c.format}{_extra_signature(c)}" for name, c in self._fields
-            )
-            + ")"
-        )
+        self.signature = _signature(component_type, self._fields)
         self._slices: list[tuple[str, FieldCodec, int, int]] = []
         position = 0
         for name, codec in self._fields:
@@ -542,14 +555,14 @@ class ComponentSchema:
             width = len(struct.unpack("<" + codec.format, bytes(count)))
             self._slices.append((name, codec, position, width))
             position += width
+        self._encoders = [(name, codec.encode) for name, codec in self._fields]
         self._decoders = [(codec.decode, start) for _, codec, start, _ in self._slices]
-        self._blenders = [(name, codec.blend) for name, codec, _, _ in self._slices]
 
     def encode(self, component: Any) -> bytes:
         """Pack a live component."""
         packed: list[int] = []
-        for name, codec in self._fields:
-            packed.extend(codec.encode(getattr(component, name)))
+        for name, encode in self._encoders:
+            packed += encode(getattr(component, name))
         return self._struct.pack(*packed)
 
     def decode(self, data: bytes, offset: int) -> tuple[Any, ...]:
@@ -568,41 +581,29 @@ class ComponentSchema:
         packed = self._struct.unpack_from(data, offset)
         return tuple([decode(packed, start) for decode, start in self._decoders])
 
-    def apply(self, component: Any, values: tuple[Any, ...]) -> None:
-        """Write decoded values to a component."""
-        for (name, _, _, _), value in zip(self._slices, values, strict=True):
-            setattr(component, name, value)
-
-    def write_blended(
-        self,
-        component: Any,
-        older: tuple[Any, ...],
-        newer: tuple[Any, ...],
-        amount: float,
-    ) -> None:
-        """Write values `amount` of the way from `older` to `newer` to a component.
-
-        A field that did not change between the two is written as it is, without
-        computing anything, since many never do: a flock's rotation, say.
-        """
-        for (name, blend), old, new in zip(self._blenders, older, newer, strict=True):
-            setattr(component, name, old if old == new else blend(old, new, amount))
-
-    def native_spec(
-        self,
-    ) -> tuple[int, list[tuple[str, str, float, float | None]] | None]:
+    def native_spec(self) -> tuple[int, list[_FieldSpec]]:
         """Describe this component to `NativeInterpolator`.
 
         Returns:
-            Its size in bytes, and its fields if every one of them can be
-            interpolated natively, or None when any cannot.
+            Its size in bytes, and its fields: what the codec's `native_field`
+            gives, or else the codec's own functions, to be called.
         """
-        fields = []
+        fields: list[_FieldSpec] = []
         for _, codec in self._fields:
             describe = getattr(codec, "native_field", None)
-            if describe is None:
-                return self.size, None
-            fields.append(describe())
+            if describe is not None:
+                fields.append(describe())
+                continue
+            packing = struct.Struct("<" + codec.format)
+            fields.append(
+                (
+                    packing.size,
+                    lambda data, codec=codec, packing=packing: codec.decode(
+                        packing.unpack(data)
+                    ),
+                    codec.blend if codec.interpolates else None,
+                )
+            )
         return self.size, fields
 
     def native_writer(self) -> Callable[..., None]:
@@ -741,18 +742,12 @@ class ReplicationSchema:
         return self._by_type.get(component_type)
 
     def fingerprint(self) -> int:
-        """Return a hash of the wire layout, so two sides can check they agree."""
+        """Return a hash of the layout, so two sides can check they agree.
+
+        Of the fields' names and packing, and of what a packed value means: a
+        quantised field's step, an enum's members in order.
+        """
         layout = ";".join(c.signature for c in self.components)
         if self.events:
             layout += ";events:" + ";".join(e.signature for e in self.events)
         return zlib.crc32(layout.encode())
-
-    def payload_size(self, mask: int) -> int | None:
-        """Return the bytes a record with this mask holds, or None if it is invalid.
-
-        Args:
-            mask: Which components the record carries. It may come from the network.
-        """
-        if mask >> len(self.components):
-            return None
-        return sum(c.size for c in self.components if mask >> c.index & 1)

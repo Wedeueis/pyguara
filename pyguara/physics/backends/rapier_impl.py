@@ -32,6 +32,8 @@ logger = get_logger(__name__)
 DEFAULT_SUBSTEPS = 4
 
 _FULL_MASK = 0xFFFFFFFF
+# What a box with no layer of its own is on: it meets everything.
+_ANY_LAYER = (_FULL_MASK, _FULL_MASK, 0)
 
 _KINDS = {BodyType.STATIC: 0, BodyType.KINEMATIC: 1, BodyType.DYNAMIC: 2}
 
@@ -46,6 +48,17 @@ _JOINT_KINDS = {
 
 # Collision event kinds, as `NativePhysicsWorld.take_events` reports them.
 _BEGIN, _PERSIST, _END = 0, 1, 2
+
+
+def _native_layer(layer: CollisionLayer | None) -> tuple[int, int, int] | None:
+    """Give a layer as the native world takes it."""
+    if layer is None:
+        return None
+    return (
+        layer.category & _FULL_MASK,
+        layer.mask & _FULL_MASK,
+        layer.group & _FULL_MASK,
+    )
 
 
 class RapierBody:
@@ -110,7 +123,7 @@ class RapierBody:
         self._engine._world().set_body_enabled(self._handle, enabled)
 
     def apply_force(self, force: Vector2, point: Vector2 | None = None) -> None:
-        """Apply a force at a point in the body's frame, for the next solver step."""
+        """Apply a force at a point in the body's frame, for all of the next step."""
         px, py = (point.x, point.y) if point else (0.0, 0.0)
         self._engine._world().apply_force(self._handle, force.x, force.y, px, py)
 
@@ -467,8 +480,17 @@ class RapierEngine:
         ignore_entity_id: int | str | None = None,
     ) -> RaycastHit | None:
         """Return the nearest solid hit along a segment, or None."""
-        hits = self.raycast_all(start, end, mask, ignore_entity_id)
-        return hits[0] if hits else None
+        if self._native is None:
+            return None
+        hit = self._native.raycast(
+            start.x,
+            start.y,
+            end.x,
+            end.y,
+            mask & _FULL_MASK,
+            self._slot_of(ignore_entity_id),
+        )
+        return None if hit is None else self._hit(start, *hit)
 
     def raycast_all(
         self,
@@ -498,16 +520,26 @@ class RapierEngine:
             if slot in seen:
                 continue
             seen.add(slot)
-            point = Vector2(x, y)
-            hits.append(
-                RaycastHit(
-                    position=point,
-                    normal=Vector2(normal_x, normal_y),
-                    distance=start.distance_to(point),
-                    entity_id=self._entity_of(slot),
-                )
-            )
+            hits.append(self._hit(start, x, y, normal_x, normal_y, slot))
         return hits
+
+    def _hit(
+        self,
+        start: Vector2,
+        x: float,
+        y: float,
+        normal_x: float,
+        normal_y: float,
+        slot: int,
+    ) -> RaycastHit:
+        """Describe where a ray from `start` met a body."""
+        point = Vector2(x, y)
+        return RaycastHit(
+            position=point,
+            normal=Vector2(normal_x, normal_y),
+            distance=start.distance_to(point),
+            entity_id=self._entity_of(slot),
+        )
 
     def overlap_box(
         self,
@@ -515,9 +547,25 @@ class RapierEngine:
         half_extents: Vector2,
         mask: int = _FULL_MASK,
         ignore_entity_id: int | str | None = None,
+        *,
+        layer: CollisionLayer | None = None,
+        moving: Vector2 | None = None,
     ) -> int | str | None:
         """Return the first entity whose solid shape overlaps a box, or None."""
-        found = self.overlap_box_all(centre, half_extents, mask, ignore_entity_id)
+        if self._native is None:
+            return None
+        found = self._entities(
+            self._native.overlap_box(
+                centre.x,
+                centre.y,
+                half_extents.x,
+                half_extents.y,
+                mask & _FULL_MASK,
+                self._slot_of(ignore_entity_id),
+                _native_layer(layer),
+                None if moving is None else (moving.x, moving.y),
+            )
+        )
         return found[0] if found else None
 
     def sweep_box(
@@ -527,6 +575,7 @@ class RapierEngine:
         delta: Vector2,
         remainder: Vector2,
         ignore_entity_id: int | str | None = None,
+        layer: CollisionLayer | None = None,
     ) -> tuple[float, float, float, float, int | str | None, int | str | None] | None:
         """Run a whole `CharacterMover.move` natively.
 
@@ -539,6 +588,7 @@ class RapierEngine:
             delta: Desired movement.
             remainder: Sub-pixel motion carried in.
             ignore_entity_id: Body to disregard.
+            layer: The box's own layer, or None to be stopped by every solid.
 
         Returns:
             `(x, y, remainder_x, remainder_y, blocking_x, blocking_y)`, or
@@ -568,6 +618,7 @@ class RapierEngine:
             remainder.x,
             remainder.y,
             self._slot_of(ignore_entity_id),
+            _native_layer(layer),
         )
         if swept is None:
             return None
@@ -606,6 +657,7 @@ class RapierEngine:
                 float,
                 float,
                 int | str,
+                CollisionLayer | None,
             ]
         ],
         delta_time: float,
@@ -616,7 +668,7 @@ class RapierEngine:
         Args:
             rows: Per body, `(centre_x, centre_y, offset_x, offset_y, half_x,
                 half_y, velocity_x, velocity_y, remainder_x, remainder_y,
-                entity_id)`, as `TopDownSystem` builds them.
+                entity_id, layer)`, as `TopDownSystem` builds them.
             delta_time: Length of the step in seconds.
             skin: What the mover shrinks its probe by on each side.
 
@@ -628,7 +680,10 @@ class RapierEngine:
         if self._native is None:
             return None
         slots = self._slots
-        native_rows = [(*row[:10], slots.get(row[10])) for row in rows]
+        native_rows = [
+            (*row[:10], slots.get(row[10]), _native_layer(row[11]) or _ANY_LAYER)
+            for row in rows
+        ]
         steps: list[tuple[float, float, float, float] | None] = (
             self._native.step_bodies(native_rows, delta_time, skin)
         )
@@ -740,17 +795,22 @@ class RapierEngine:
         damping: float,
         max_force: float,
         collide_connected: bool,
+        *,
+        axis: Vector2 = Vector2(1.0, 0.0),
+        ratio: float = 1.0,
+        motor_speed: float = 0.0,
     ) -> Any:
         """Join two bodies with the constraint `joint_type` names.
 
         `PIN` is a rod at the anchors' current distance; `DISTANCE` is a
         stiff spring when its limits are equal and distance limits when
-        not; `SPRING` rests at `min_distance`; `SLIDER` is distance limits;
-        `GEAR` holds the relative rotation; `MOTOR` holds the relative
-        spin at zero.
+        not; `SPRING` rests at `min_distance`. `SLIDER`, `GEAR` and `MOTOR`
+        start from how the bodies are turned when the joint is made.
 
         Raises:
             TypeError: If either handle is not one of this backend's bodies.
+            ValueError: For a setting that is not finite, or a slider whose
+                axis has no direction.
             NotImplementedError: For a `max_force` on anything but a motor,
                 which Rapier can limit only on a motor.
         """
@@ -778,6 +838,9 @@ class RapierEngine:
             damping,
             max_force,
             collide_connected,
+            (axis.x, axis.y),
+            ratio,
+            motor_speed,
         )
         return RapierJoint(handle, joint_type)
 

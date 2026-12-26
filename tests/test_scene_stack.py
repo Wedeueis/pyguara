@@ -747,6 +747,7 @@ class TestPopDuringTransition:
         manager.register(b)
         manager.switch_to("a")
         manager.switch_to("b", FadeTransition(TransitionConfig(duration=1.0)))
+        manager.update(0.6)
 
         manager.cleanup()
 

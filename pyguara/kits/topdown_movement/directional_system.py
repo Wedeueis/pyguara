@@ -51,9 +51,10 @@ class DirectionalAnimationSystem:
                 from direction, which a delta does not change -- and kept
                 for the `SystemManager` signature.
         """
+        previous, self._last_positions = self._last_positions, {}
         for entity in self._entity_manager.get_entities_with(DirectionalAnimator):
             directional = entity.get_component(DirectionalAnimator)
-            velocity = self._velocity_of(entity)
+            velocity = self._velocity_of(entity, previous)
 
             facing = facing_from_vector(velocity, directional.clips.ways)
             if facing is not None:
@@ -65,11 +66,14 @@ class DirectionalAnimationSystem:
                     directional.clips.clip_name(directional.action, directional.facing),
                 )
 
-    def _velocity_of(self, entity: Entity) -> Vector2:
+    def _velocity_of(
+        self, entity: Entity, positions: dict[str, tuple[float, float]]
+    ) -> Vector2:
         """Return the direction an entity is moving in.
 
         Args:
             entity: The entity to measure.
+            positions: Where each entity was on the last tick.
 
         Returns:
             The body's velocity, or the per-tick `Transform` delta for an
@@ -85,7 +89,7 @@ class DirectionalAnimationSystem:
 
         transform = entity.get_component(Transform)
         current = (float(transform.position.x), float(transform.position.y))
-        previous = self._last_positions.get(entity.id)
+        previous = positions.get(entity.id)
         self._last_positions[entity.id] = current
         if previous is None:
             return Vector2(0, 0)

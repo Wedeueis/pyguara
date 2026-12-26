@@ -20,6 +20,7 @@
 //! the two backends draw one typeface.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use ab_glyph_rasterizer::{Rasterizer, point};
@@ -43,6 +44,27 @@ fn defaults() -> &'static [Arc<[u8]>; 4] {
     FACES.get_or_init(|| [REGULAR, BOLD, ITALIC, BOLD_ITALIC].map(Arc::from))
 }
 
+/// What a glyph looks like, worked out only when it is first drawn: a string
+/// that is only measured needs its box.
+#[derive(Default)]
+enum Ink {
+    /// Nothing to draw, as for a space.
+    #[default]
+    None,
+    Outline(Path),
+    Coverage(Vec<u8>),
+}
+
+/// A glyph of a string, where it goes: pixels from the string's top left.
+pub(crate) struct Placed {
+    pub(crate) x: i32,
+    pub(crate) y: i32,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    /// Rows of the bitmap above the string's top, which are not drawn.
+    pub(crate) skipped: u32,
+}
+
 /// One glyph at one size, hinted: where its bitmap sits and what it covers.
 #[derive(Default)]
 struct Glyph {
@@ -54,7 +76,7 @@ struct Glyph {
     height: usize,
     /// The hinted advance, whole pixels.
     advance: f32,
-    coverage: Vec<u8>,
+    ink: Ink,
     /// Which face drew it: 0 the font's own, then its fallbacks in order.
     face: usize,
 }
@@ -228,13 +250,27 @@ impl Face {
             HintingOptions::default(),
         )
         .map_err(|error| PyOSError::new_err(format!("the font cannot be hinted: {error}")))?;
-        drop(font);
         Ok(Self { data, index, hinting })
     }
 }
 
+/// How many glyphs a font keeps: more than any one language's text is written
+/// in at a time.
+const GLYPH_LIMIT: usize = 4096;
+
+/// How many pairs of characters a font keeps the kerning of.
+const KERNING_LIMIT: usize = 16_384;
+
+/// Tells apart what each font rasterises, for those that keep it elsewhere.
+fn next_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 #[pyclass(unsendable)]
 pub struct NativeFont {
+    /// Unlike any other font's, and new whenever the faces change.
+    id: u64,
     /// The font's own face first, then its fallbacks in order.
     faces: Vec<Face>,
     px: f32,
@@ -244,6 +280,7 @@ pub struct NativeFont {
     descent: i32,
     line: i32,
     glyphs: HashMap<char, Glyph>,
+    kerning: HashMap<(char, char), f32>,
 }
 
 impl NativeFont {
@@ -266,8 +303,17 @@ impl NativeFont {
         let descent = ascent - (metrics.ascent - metrics.descent).ceil() as i32;
         let line = (metrics.ascent - metrics.descent + metrics.leading).ceil() as i32;
         let scale = px / f32::from(metrics.units_per_em.max(1));
-        drop(font);
-        Ok(Self { faces: vec![face], px, scale, ascent, descent, line, glyphs: HashMap::new() })
+        Ok(Self {
+            id: next_id(),
+            faces: vec![face],
+            px,
+            scale,
+            ascent,
+            descent,
+            line,
+            glyphs: HashMap::new(),
+            kerning: HashMap::new(),
+        })
     }
 
     fn glyph_id(&self, character: char) -> GlyphId {
@@ -285,7 +331,7 @@ impl NativeFont {
         (0, GlyphId::default())
     }
 
-    fn rasterise_glyph(&self, character: char) -> Glyph {
+    fn measure_glyph(&self, character: char) -> Glyph {
         let (face_index, id) = self.face_for(character);
         let face = &self.faces[face_index];
         let font = face.font();
@@ -317,21 +363,86 @@ impl NativeFont {
             width,
             height,
             advance,
-            coverage: rasterise(&path, left, bottom, width, height),
+            ink: Ink::Outline(path),
             face: face_index,
         }
     }
 
     fn glyph(&mut self, character: char) -> &Glyph {
         if !self.glyphs.contains_key(&character) {
-            let made = self.rasterise_glyph(character);
+            if self.glyphs.len() >= GLYPH_LIMIT {
+                self.glyphs.clear();
+            }
+            let made = self.measure_glyph(character);
             self.glyphs.insert(character, made);
         }
         &self.glyphs[&character]
     }
 
-    /// Kerning between two characters, in pixels, from the `kern` table.
+    /// Which font this is, for keeping its glyphs by.
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// A glyph's size and its coverage, top row first.
+    pub(crate) fn coverage(&mut self, character: char) -> (u32, u32, &[u8]) {
+        self.glyph(character);
+        let Some(glyph) = self.glyphs.get_mut(&character) else {
+            unreachable!("the glyph was just measured");
+        };
+        if let Ink::Outline(path) = &glyph.ink {
+            // The box starts at the outline's lowest corner, in whole pixels.
+            let (left, bottom) = (glyph.xmin as f32, glyph.ymin as f32);
+            glyph.ink = Ink::Coverage(rasterise(path, left, bottom, glyph.width, glyph.height));
+        }
+        let drawn: &[u8] = match &glyph.ink {
+            Ink::Coverage(coverage) => coverage,
+            _ => &[],
+        };
+        (glyph.width as u32, glyph.height as u32, drawn)
+    }
+
+    /// Where each glyph of a string that has pixels goes.
+    pub(crate) fn placed(&mut self, text: &str) -> Vec<(char, Placed)> {
+        let (places, left, _) = self.layout(text);
+        let ascent = self.ascent;
+        places
+            .into_iter()
+            .filter_map(|(character, x)| {
+                let glyph = self.glyph(character);
+                // `ymin` is the bitmap's bottom edge above the baseline.
+                let top = ascent - (glyph.ymin + glyph.height as i32);
+                let bottom = top + glyph.height as i32;
+                if glyph.width == 0 || bottom <= top.max(0) {
+                    return None;
+                }
+                let placed = Placed {
+                    x: x - left,
+                    y: top.max(0),
+                    width: glyph.width as u32,
+                    height: (bottom - top.max(0)) as u32,
+                    skipped: (-top).max(0) as u32,
+                };
+                Some((character, placed))
+            })
+            .collect()
+    }
+
+    /// Kerning between two characters, in pixels.
     fn kerning(&mut self, left: char, right: char) -> f32 {
+        if let Some(&known) = self.kerning.get(&(left, right)) {
+            return known;
+        }
+        if self.kerning.len() >= KERNING_LIMIT {
+            self.kerning.clear();
+        }
+        let found = self.read_kerning(left, right);
+        self.kerning.insert((left, right), found);
+        found
+    }
+
+    /// Kerning between two characters, from the `kern` table.
+    fn read_kerning(&mut self, left: char, right: char) -> f32 {
         // Kerning pairs are per face: none across a change of face.
         if self.glyph(left).face != 0 || self.glyph(right).face != 0 {
             return 0.0;
@@ -437,6 +548,8 @@ impl NativeFont {
         self.faces.truncate(1);
         self.faces.extend(built);
         self.glyphs.clear();
+        self.kerning.clear();
+        self.id = next_id();
         Ok(())
     }
 
@@ -490,33 +603,22 @@ impl NativeFont {
     ///     `(pixels, width, height)`: RGBA, top row first. The width is 0
     ///     for a string with nothing to draw.
     fn render<'py>(&mut self, py: Python<'py>, text: &str) -> (Bound<'py, PyBytes>, i32, i32) {
-        let (placed, left, right) = self.layout(text);
-        let (width, height) = (right - left, self.extent(text));
+        let (width, height) = self.size(text);
         if width <= 0 || height <= 0 {
             return (PyBytes::new(py, &[]), 0, height.max(0));
         }
-        let (width_u, height_u) = (width as usize, height as usize);
-        let mut alpha = vec![0u8; width_u * height_u];
-        let ascent = self.ascent;
-        for (character, x) in placed {
-            let glyph = self.glyph(character);
-            // `ymin` is the bitmap's bottom edge above the baseline.
-            let top = ascent - (glyph.ymin + glyph.height as i32);
-            let x = x - left;
-            for row in 0..glyph.height {
-                let y = top + row as i32;
-                if y < 0 || y >= height {
-                    continue;
-                }
-                for column in 0..glyph.width {
-                    let at = x + column as i32;
-                    if at < 0 || at >= width {
-                        continue;
-                    }
-                    let index = y as usize * width_u + at as usize;
+        let width_u = width as usize;
+        let mut alpha = vec![0u8; width_u * height as usize];
+        for (character, place) in self.placed(text) {
+            let (_, _, coverage) = self.coverage(character);
+            let wide = place.width as usize;
+            for row in 0..place.height as usize {
+                let from = (row + place.skipped as usize) * wide;
+                let to = (row + place.y as usize) * width_u + place.x as usize;
+                for (drawn, &over) in alpha[to..to + wide].iter_mut().zip(&coverage[from..from + wide]) {
                     // Overlapping glyphs keep the stronger coverage, as
                     // SDL_ttf's blended renderer does.
-                    alpha[index] = alpha[index].max(glyph.coverage[row * glyph.width + column]);
+                    *drawn = (*drawn).max(over);
                 }
             }
         }
@@ -525,5 +627,22 @@ impl NativeFont {
             pixels.extend_from_slice(&[255, 255, 255, value]);
         }
         (PyBytes::new(py, &pixels), width, height)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Ink, NativeFont};
+
+    #[test]
+    fn measuring_draws_nothing_and_drawing_does_it_once() {
+        let mut font = NativeFont::new(20, false, false).expect("the default face opens");
+        assert!(font.size("Ag").0 > 0);
+        assert!(font.glyphs.values().all(|glyph| matches!(glyph.ink, Ink::Outline(_))));
+
+        let (width, height, coverage) = font.coverage('A');
+        assert_eq!(coverage.len() as u32, width * height);
+        assert!(matches!(font.glyphs[&'A'].ink, Ink::Coverage(_)));
+        assert!(matches!(font.glyphs[&'g'].ink, Ink::Outline(_)));
     }
 }

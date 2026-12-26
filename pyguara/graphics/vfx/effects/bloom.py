@@ -1,7 +1,7 @@
 """Bloom post-processing effect.
 
 Creates a glowing halo around bright areas by:
-1. Extracting bright pixels (threshold pass)
+1. Extracting bright pixels, at half size (threshold pass)
 2. Blurring the bright pixels (Gaussian blur)
 3. Adding the blur back to the original (composite pass)
 """
@@ -21,20 +21,26 @@ if TYPE_CHECKING:
 THRESHOLD = FullscreenShader(
     "bloom_threshold",
     inputs=("u_texture",),
-    uniforms=(Uniform("u_threshold"),),
+    uniforms=(Uniform("u_threshold"), Uniform("u_texel_size", "vec2")),
+    # The four pixels that become one are judged each by itself. Judged by their
+    # average, a line a pixel wide would be too dark to glow.
     wgsl="""
+fn bright(at: vec2<f32>) -> vec3<f32> {
+    let color = textureSample(u_texture, input_sampler, at).rgb;
+    let luminance = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
+    // Nothing at the threshold, all of it half as far again. The knee has a
+    // least width: smoothstep between two equal edges is not a number.
+    let knee = max(params.u_threshold * 0.5, 0.0001);
+    return color * smoothstep(params.u_threshold, params.u_threshold + knee, luminance);
+}
+
 @fragment
 fn fragment(in: Varying) -> @location(0) vec4<f32> {
-    let color = textureSample(u_texture, input_sampler, in.uv);
-    let luminance = dot(color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
-    if (luminance > params.u_threshold) {
-        // Soft knee - gradual transition
-        let knee = params.u_threshold * 0.5;
-        var soft = clamp((luminance - params.u_threshold + knee) / (2.0 * knee), 0.0, 1.0);
-        soft = soft * soft;
-        return vec4<f32>(color.rgb * soft, 1.0);
-    }
-    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    let across = vec2<f32>(0.5, 0.0) * params.u_texel_size;
+    let down = vec2<f32>(0.0, 0.5) * params.u_texel_size;
+    let sum = bright(in.uv - across - down) + bright(in.uv + across - down)
+        + bright(in.uv - across + down) + bright(in.uv + across + down);
+    return vec4<f32>(sum * 0.25, 1.0);
 }
 """,
 )
@@ -66,8 +72,9 @@ COMPOSITE = FullscreenShader(
     "bloom_composite",
     inputs=("u_scene", "u_bloom"),
     uniforms=(Uniform("u_intensity"),),
-    # The tonemap is `bloom_composite.frag`'s: identity below the knee,
-    # asymptotic to 1.0 above it. See that file for why.
+    # The tonemap is the identity below the knee, so mid-tones keep the
+    # brightness they were lit for, and asymptotic to 1.0 above it, so two
+    # over-bright pixels stay different.
     wgsl="""
 const KNEE: f32 = 0.8;
 
@@ -92,7 +99,8 @@ class BloomEffect(PostProcessEffect):
     """Bloom effect for glowing bright areas.
 
     Parameters:
-        threshold: Brightness level above which pixels glow (default: 0.8).
+        threshold: Brightness level above which pixels glow (default: 0.8),
+            faintly just past it and fully from 1.5 times it.
         intensity: Strength of the glow (default: 1.0).
         blur_passes: Number of blur iterations (default: 2).
     """
@@ -127,8 +135,10 @@ class BloomEffect(PostProcessEffect):
 
         # Bloom's scratch buffers are part of the HDR chain: they carry the
         # bright pass's output, which is where values above 1.0 would live.
-        fbo_manager.declare(self._bright_fbo_name, dtype=HDR_DTYPE)
-        fbo_manager.declare(self._blur_fbo_name, dtype=HDR_DTYPE)
+        # Half as wide and high: what is about to be blurred has no detail to
+        # lose, and there is a quarter as much of it.
+        for name in (self._bright_fbo_name, self._blur_fbo_name):
+            fbo_manager.declare(name, dtype=HDR_DTYPE, scale=0.5)
 
     def apply(
         self,
@@ -145,13 +155,15 @@ class BloomEffect(PostProcessEffect):
         """
         bright_fbo = self._fbo_manager.get_or_create(self._bright_fbo_name)
         blur_fbo = self._fbo_manager.get_or_create(self._blur_fbo_name)
+        # A pixel of the screen, not of the smaller buffers, so that the glow
+        # is as wide whatever they measure.
         texel_size = (1.0 / input_fbo.width, 1.0 / input_fbo.height)
 
         # Pass 1: Extract bright pixels
         device.run(
             THRESHOLD,
             {"u_texture": input_fbo},
-            {"u_threshold": self.threshold},
+            {"u_threshold": self.threshold, "u_texel_size": texel_size},
             bright_fbo,
         )
 

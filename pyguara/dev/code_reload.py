@@ -13,10 +13,13 @@ turns it on.
 
 from __future__ import annotations
 
+import ast
+import builtins
 import importlib
 import sys
 import threading
 import time
+import tokenize
 import traceback
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -66,12 +69,78 @@ def reload_problem(module: ModuleType) -> str | None:
         if not isinstance(value, type) or value.__module__ != module.__name__:
             continue
         if not callable(getattr(value, "update", None)):
-            return (
-                f"it defines {value.__name__}, which is not a system; only a "
-                f"module that defines nothing but systems can be reloaded. "
-                f"Move {value.__name__} to a module of its own."
-            )
+            return _not_a_system(value.__name__)
     return None
+
+
+def source_problem(source: str, module: ModuleType) -> str | None:
+    """Return why a module's edited source cannot be reloaded, without running it.
+
+    The rule `reload_problem()` applies once it has run, as far as reading
+    can tell: a class is a system if it, or a base it can be traced to,
+    defines `update`. One with a base that cannot be traced is let through.
+
+    Args:
+        source: The new source.
+        module: The module as it is now, for what its names refer to.
+
+    Returns:
+        The reason, or None.
+
+    Raises:
+        SyntaxError: If it is not Python.
+    """
+    systems: dict[str, bool] = {}
+    for node in ast.parse(source, module.__file__ or "<unknown>").body:
+        if not isinstance(node, ast.ClassDef):
+            continue
+        defined = {
+            name
+            for item in node.body
+            for name in (
+                [item.name]
+                if isinstance(item, ast.FunctionDef)
+                else [t.id for t in _targets(item) if isinstance(t, ast.Name)]
+            )
+        }
+        bases = [_base_updates(base, systems, module) for base in node.bases]
+        # A keyword, such as a metaclass, or a decorator may add anything.
+        known = not node.keywords and None not in bases
+        systems[node.name] = "update" in defined or True in bases or not known
+        if not systems[node.name]:
+            return _not_a_system(node.name)
+    return None
+
+
+def _targets(statement: ast.stmt) -> list[ast.expr]:
+    if isinstance(statement, ast.Assign):
+        return statement.targets
+    return [statement.target] if isinstance(statement, ast.AnnAssign) else []
+
+
+def _base_updates(
+    base: ast.expr, systems: dict[str, bool], module: ModuleType
+) -> bool | None:
+    """Whether a base class has an `update`, or None if it cannot be traced."""
+    if isinstance(base, ast.Subscript):
+        return _base_updates(base.value, systems, module)
+    path = ast.unparse(base).split(".")
+    if path[0] in systems:
+        return systems[path[0]]
+    found: Any = getattr(module, path[0], getattr(builtins, path[0], None))
+    for name in path[1:]:
+        found = getattr(found, name, None)
+    if not isinstance(found, type):
+        return None
+    return callable(getattr(found, "update", None))
+
+
+def _not_a_system(name: str) -> str:
+    return (
+        f"it defines {name}, which is not a system; only a "
+        f"module that defines nothing but systems can be reloaded. "
+        f"Move {name} to a module of its own."
+    )
 
 
 class SystemCodeReloader:
@@ -175,7 +244,9 @@ class SystemCodeReloader:
 
         All or nothing: if the import raises, the module turns out to define
         something other than systems, a class cannot be swapped, or an
-        `on_reload()` raises, the module and every system are put back.
+        `on_reload()` raises, the module and every system are put back. What
+        the module did outside itself as it ran is not, so what can be told
+        from its source is refused before it runs.
 
         Args:
             name: The module's name, as in `sys.modules`.
@@ -187,13 +258,18 @@ class SystemCodeReloader:
         if module is None:
             return self._failed(name, "it is not imported")
         snapshot = dict(vars(module))
+        problem = None
         try:
-            importlib.reload(module)
+            if module.__file__ is not None:
+                with tokenize.open(module.__file__) as handle:
+                    problem = source_problem(handle.read(), module)
+            if problem is None:
+                importlib.reload(module)
+                problem = reload_problem(module)
         except Exception as error:  # noqa: BLE001 -- the game's code, reported
             _restore(module, snapshot)
             return self._failed(name, _describe(error))
 
-        problem = reload_problem(module)
         if problem is not None:
             _restore(module, snapshot)
             return self._failed(name, problem)
@@ -213,7 +289,7 @@ class SystemCodeReloader:
                         f"keeps its old code"
                     )
                     continue
-                system.__class__ = new
+                _become(system, new)
                 swapped.append((system, old))
             for system, _ in swapped:
                 hook = getattr(system, "on_reload", None)
@@ -250,6 +326,21 @@ class SystemCodeReloader:
             name = self._watched.get(path)
             if name is not None and name not in self._pending:
                 self._pending.append(name)
+
+
+def _become(system: Any, new: type) -> None:
+    """Make a live system an instance of a new class.
+
+    Raises:
+        TypeError: If instances of the two are laid out differently.
+    """
+    try:
+        system.__class__ = new
+    except TypeError as error:
+        raise TypeError(
+            f"a live {new.__name__} cannot become the new one: its __slots__ or "
+            f"its bases changed. Restart to use it ({error})"
+        ) from error
 
 
 def _is_engine(name: str) -> bool:

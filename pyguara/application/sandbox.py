@@ -8,9 +8,6 @@ surface. Authoring (selecting, editing, undo) is `pyguara.studio`.
 
 from pyguara.application.application import Application
 from pyguara.di.container import DIContainer
-from pyguara.events.input import KeyDownEvent
-from pyguara.events.lifecycle import QuitEvent
-from pyguara.events.window import WindowResizeEvent
 from pyguara.input import keys
 from pyguara.tools.debugger import PhysicsDebugger
 from pyguara.tools.event_monitor import EventMonitor
@@ -87,42 +84,11 @@ class SandboxApplication(Application):
             self._tool_manager.clear()
         super().shutdown()
 
-    def _process_input(self, frame_time: float) -> None:
-        """Process input events, prioritizing developer tools."""
-        self._begin_replay_frame(frame_time)
-
-        for event in self._window.poll_events():
-            # 1. Update Internal State (Quit, resize)
-            if isinstance(event, QuitEvent):
-                self._is_running = False
-                self._event_dispatcher.dispatch(QuitEvent(source=self))
-                continue
-
-            if isinstance(event, WindowResizeEvent):
-                self._event_dispatcher.dispatch(event)
-                continue
-
-            # 2. Tool Manager (High Priority)
-            if self._tool_manager and self._tool_manager.process_event(event):
-                continue
-
-            # 3. Game Input Manager (Normal Priority). While a replay drives
-            # the game, real input is swallowed so both runs see the same
-            # events (mirrors the base Application's behavior).
-            if self._replay_controls is not None:
-                if isinstance(event, KeyDownEvent):
-                    self._replay_controls.handle_key(event.key_code)
-            elif self._replay_player is None:
-                self._input_manager.process_event(event)
-
-        self._end_replay_frame(frame_time)
-
-    def _fixed_update(self, fixed_dt: float) -> None:
-        """Fixed-rate update for physics and game logic."""
-        # 1. Standard Fixed Update (Physics, Game Logic)
-        super()._fixed_update(fixed_dt)
-
-        # Tools don't typically need fixed updates, but could be extended
+    def _takes_input(self, event: object) -> bool:
+        """Offer an input event to the tools, then to what the base puts above."""
+        if self._tool_manager is not None and self._tool_manager.process_event(event):
+            return True
+        return super()._takes_input(event)
 
     def _update(self, dt: float) -> None:
         """Variable-rate update for UI and tools."""

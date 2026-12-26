@@ -22,8 +22,9 @@ os.environ["SDL_AUDIODRIVER"] = "dummy"
 import pygame
 import pytest
 
-from pyguara.application.application import Application, EditorInputSink
+from pyguara.application.application import Application
 from pyguara.application.bootstrap import create_headless_application
+from pyguara.application.protocols import EditorInputSink
 from pyguara.events.input import KeyDownEvent, MouseButtonEvent
 from pyguara.input import keys
 from pyguara.studio.layer import EditorLayer
@@ -66,10 +67,8 @@ def _wire(app: Application, sink: object | None, events: list[Any]) -> list[Any]
     game_saw: list[Any] = []
     app._input_manager.process_event = game_saw.append  # type: ignore[method-assign]
 
-    # `_editor_layer` resolves from the container and caches the answer;
-    # setting the cache directly is what attaching a real editor amounts to.
-    app._editor_layer_checked = True
-    app._editor_layer_cache = sink  # type: ignore[assignment]
+    if sink is not None:
+        app._container.register_instance(EditorLayer, sink)  # type: ignore[type-var]
     return game_saw
 
 

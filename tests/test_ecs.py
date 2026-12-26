@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 
 import pytest
 
-from pyguara.ecs.component import BaseComponent, StrictComponent, pure_query
+from pyguara.ecs.component import BaseComponent, pure_query
 from pyguara.ecs.entity import Entity
 from pyguara.ecs.events import EntityDestroyed
 from pyguara.ecs.manager import EntityManager
@@ -372,11 +372,11 @@ def test_base_component_allows_properties() -> None:
 
 
 def test_strict_component_data_only_passes() -> None:
-    """StrictComponent should allow data-only components."""
+    """BaseComponent should allow data-only components."""
 
     # This should not raise any exception
     @dataclass
-    class StrictDataComponent(StrictComponent):
+    class StrictDataComponent(BaseComponent):
         x: float = 0.0
         y: float = 0.0
         name: str = ""
@@ -388,10 +388,10 @@ def test_strict_component_data_only_passes() -> None:
 
 
 def test_strict_component_raises_on_logic_methods() -> None:
-    """StrictComponent should raise TypeError when logic methods are detected."""
+    """BaseComponent should raise TypeError when logic methods are detected."""
     with pytest.raises(TypeError, match="has logic methods"):
 
-        class StrictComponentWithLogic(StrictComponent):
+        class BaseComponentWithLogic(BaseComponent):
             def __init__(self) -> None:
                 super().__init__()
                 self.value = 0
@@ -402,10 +402,10 @@ def test_strict_component_raises_on_logic_methods() -> None:
 
 
 def test_strict_component_raises_with_method_names() -> None:
-    """StrictComponent error should list the offending method names."""
+    """BaseComponent error should list the offending method names."""
     with pytest.raises(TypeError, match="calculate"):
 
-        class ComponentWithCalculate(StrictComponent):
+        class ComponentWithCalculate(BaseComponent):
             def __init__(self) -> None:
                 super().__init__()
 
@@ -414,10 +414,10 @@ def test_strict_component_raises_with_method_names() -> None:
 
 
 def test_strict_component_allows_properties() -> None:
-    """StrictComponent should allow properties."""
+    """BaseComponent should allow properties."""
 
     # This should not raise
-    class StrictWithProperty(StrictComponent):
+    class StrictWithProperty(BaseComponent):
         def __init__(self) -> None:
             super().__init__()
             self._cached = None
@@ -952,7 +952,7 @@ def test_a_pure_query_does_not_excuse_its_neighbours() -> None:
 
 def test_strict_component_accepts_class_keyword_arguments() -> None:
     """__init_subclass__ must forward class kwargs rather than swallow them, so
-    StrictComponent composes with mixins that use them."""
+    BaseComponent composes with mixins that use them."""
     received: dict[str, object] = {}
 
     class KwargMixin:
@@ -961,7 +961,7 @@ def test_strict_component_accepts_class_keyword_arguments() -> None:
             super().__init_subclass__(**kwargs)
 
     @dataclass
-    class Tagged(StrictComponent, KwargMixin, marker="ok"):
+    class Tagged(BaseComponent, KwargMixin, marker="ok"):
         value: int = 0
 
     assert received["marker"] == "ok"

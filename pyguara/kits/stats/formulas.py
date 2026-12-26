@@ -44,7 +44,12 @@ def mitigation_from_defense(defense: float, scaling: float) -> float:
     Returns:
         Mitigation fraction, 0.0-1.0. Multiply incoming damage by
         `1 - mitigation_from_defense(...)` to get the damage that lands.
+
+    Raises:
+        ValueError: If `scaling` is not positive.
     """
+    if not scaling > 0:
+        raise ValueError(f"scaling must be positive, got {scaling}")
     if defense <= 0:
         return 0.0
     return defense / (defense + scaling)

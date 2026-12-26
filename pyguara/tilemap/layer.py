@@ -38,7 +38,8 @@ class TileLayer:
             map whose layers have no fixed extent, which may start anywhere.
         visible: Whether to draw it. A hidden layer still collides.
         opacity: From 0, invisible, to 1.
-        offset: Where the layer is drawn from the map's corner, in pixels.
+        offset: Where the layer is from the map's corner, in pixels, for the
+            picture and for the body a `TileCollision` makes.
         parallax: How far it moves with the camera, per axis: 1 with the
             map, 0 fixed to the screen.
         tint: Multiplied into the tiles when they are drawn.
@@ -91,6 +92,7 @@ class TileLayer:
         self.tint = tint if tint is not None else Color(255, 255, 255)
         self.properties: Mapping[str, Any] = properties if properties else {}
         self._orientations = dict(orientations) if orientations else {}
+        self._turned = any(o & FLIP_DIAGONAL for o in self._orientations.values())
         if tiles is None:
             self._tiles = [[EMPTY_GID] * width for _ in range(height)]
         else:
@@ -106,6 +108,14 @@ class TileLayer:
     def revision(self) -> int:
         """How many times a tile has been set, for noticing a change."""
         return self._revision
+
+    @property
+    def has_turned(self) -> bool:
+        """Whether a tile has ever been turned on its side in this layer.
+
+        Such a tile is as wide as it was tall.
+        """
+        return self._turned
 
     def copy(self) -> TileLayer:
         """Return a layer with the same tiles, which changes on its own."""
@@ -165,6 +175,7 @@ class TileLayer:
         self._tiles[y][x] = gid
         if orientation:
             self._orientations[cell] = orientation
+            self._turned = self._turned or bool(orientation & FLIP_DIAGONAL)
         else:
             self._orientations.pop(cell, None)
         self._collision_rects = None
@@ -202,6 +213,8 @@ class TileLayer:
         self, matches: Callable[[int], bool], tile_size: tuple[int, int]
     ) -> list[Rect]:
         """Cover the tiles a test accepts with as few rectangles as merging finds.
+
+        They are where the cells are: the layer's `offset` is not added.
 
         Args:
             matches: Whether a gid is to be covered. Asked once per gid.

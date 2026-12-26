@@ -11,8 +11,8 @@ from click.testing import CliRunner
 from PIL import Image
 
 from pyguara.cli.atlas_generator import AtlasGenerator, atlas
-from pyguara.graphics.atlas import Atlas
 from pyguara.graphics.ninepatch import NinePatchMetrics
+from pyguara.resources.atlas import Atlas
 from pyguara.resources.exceptions import InvalidMetadataError
 from pyguara.resources.manager import ResourceManager
 

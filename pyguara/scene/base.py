@@ -45,9 +45,11 @@ from pyguara.log import get_logger
 from pyguara.prefabs.factory import PrefabFactory
 from pyguara.prefabs.loader import PrefabCache
 from pyguara.prefabs.registry import ComponentRegistry
+from pyguara.random.service import RandomService
 from pyguara.resources.manager import ResourceManager
 from pyguara.resources.types import Resource, Texture
 from pyguara.systems.manager import SystemManager
+from pyguara.systems.phases import Phase
 from pyguara.tilemap.components import TilemapView
 from pyguara.tilemap.renderer import TilemapRenderer
 from pyguara.tilemap.system import TilemapSystem
@@ -56,19 +58,19 @@ from pyguara.tilemap.tilemap import Tilemap
 # Priority band reserved for engine-registered systems on a scene's
 # SystemManager (TilemapSystem=110, TweenSystem=120, SteeringSystem=150,
 # AISystem=200, AudioSourceSystem=250, AnimationSystem=300). Game/scene
-# systems should register at >=500.
+# systems should register at `Phase.LOGIC` or later.
 ENGINE_SYSTEM_PRIORITY_MIN = 100
 ENGINE_SYSTEM_PRIORITY_MAX = 399
-GAME_SYSTEM_PRIORITY_MIN = 500
+GAME_SYSTEM_PRIORITY_MIN = Phase.LOGIC
 
 # What `use_physics()` and `use_lighting()` register, after the game's own
 # systems so that this tick's decisions are in this tick's simulation, and a
 # light is where its carrier ends up. A system that reads the result of the
-# physics step goes between the last two.
-TRIGGER_SYSTEM_PRIORITY = 890
-JOINT_SYSTEM_PRIORITY = 895
-PHYSICS_SYSTEM_PRIORITY = 900
-LIGHTING_SYSTEM_PRIORITY = 950
+# physics step goes between the last two, at `Phase.POST`.
+TRIGGER_SYSTEM_PRIORITY = Phase.PHYSICS - 10
+JOINT_SYSTEM_PRIORITY = Phase.PHYSICS - 5
+PHYSICS_SYSTEM_PRIORITY = Phase.PHYSICS
+LIGHTING_SYSTEM_PRIORITY = Phase.PRESENTATION
 
 
 logger = get_logger(__name__)
@@ -130,23 +132,16 @@ class Scene:
         self.entity_manager = EntityManager()
         self.system_manager = SystemManager()
 
-        # Built in resolve_dependencies(), which needs the DI container for
-        # AudioSourceSystem's dependencies and the active IRenderer backend.
-        #
-        # **The camera this scene renders with.** Not "a camera the base
-        # class happens to provide": everything that has to turn a world
-        # position into a screen one from outside the frame reads this --
-        # Studio's viewport, its picking, and the transform gizmo. A scene
-        # that overrides `render()` and draws with a camera of its own must
-        # assign it here, or those draw in the wrong place while the frame
-        # itself looks right, which is a confusing way to find out.
-        self.camera: Camera2D | None = None
-        self.render_system: RenderSystem | None = None
+        # Built in resolve_dependencies() from the active renderer, and read
+        # through the properties below. Their names leave `_camera` and the
+        # like to the game's own scenes.
+        self._scene_camera: Camera2D | None = None
+        self._scene_render_system: RenderSystem | None = None
+        self._scene_prefab_factory: PrefabFactory | None = None
 
         # Whether `render()` skips sprites wholly outside the camera's view.
         # Off for a scene whose materials draw beyond a sprite's own box.
         self.cull_sprites = True
-        self.prefab_factory: PrefabFactory | None = None
 
         # New: Application will set this before on_enter
         self.container: DIContainer | None = None
@@ -176,13 +171,24 @@ class Scene:
         """Call by the Application/SceneManager to inject the container.
 
         Builds this scene's engine systems, camera, render system, prefab
-        factory, and DI scope (`self.scope`, for resolving `SCOPED`
-        registrations tied to this scene's lifetime) -- all live by the time
-        this returns, before `on_enter()` runs. Override this if you want to
-        grab additional services immediately; call
-        `super().resolve_dependencies(container)` first so the engine
-        defaults are in place.
+        factory, and DI scope (`self.scope`, for `SCOPED` services that live
+        as long as the scene), before `on_enter()` runs. An override calls
+        `super().resolve_dependencies(container)` first.
+
+        Called again with the same container while the scene is wired, it
+        changes nothing.
+
+        Raises:
+            RuntimeError: If the scene is still wired to another container.
         """
+        if self.scope is not None and not self.scope.disposed:
+            if container is self.container:
+                return
+            raise RuntimeError(
+                f"Scene {self.name!r} is already wired to another container; "
+                f"its systems and subscriptions are there. Exit it first, or "
+                f"make a new one."
+            )
         self.container = container
         self.scope = container.create_scope()
         if self._event_dispatcher is None:
@@ -205,14 +211,21 @@ class Scene:
             # tick, or every reader is one frame behind the animation they
             # can see on screen.
             (TweenSystem, 120, lambda: TweenSystem(self.entity_manager)),
-            (SteeringSystem, 150, lambda: SteeringSystem(self.entity_manager)),
+            (
+                SteeringSystem,
+                150,
+                lambda: SteeringSystem(
+                    self.entity_manager,
+                    rng=container.get(RandomService).stream("steering"),
+                ),
+            ),
             (AISystem, 200, lambda: AISystem(self.entity_manager)),
             (
                 AudioSourceSystem,
                 250,
                 lambda: AudioSourceSystem(
                     self.entity_manager,
-                    container.get(IAudioSystem),  # type: ignore[type-abstract]
+                    container.get(IAudioSystem),
                     container.get(ResourceManager),
                 ),
             ),
@@ -228,7 +241,7 @@ class Scene:
                 )
         self.system_manager.initialize()
 
-        backend = container.get(IRenderer)  # type: ignore[type-abstract]
+        backend = container.get(IRenderer)
         # Until the game moves it, a world position is a screen position.
         self.camera = Camera2D(backend.width, backend.height)
         self.camera.position = Vector2(backend.width / 2, backend.height / 2)
@@ -251,6 +264,62 @@ class Scene:
                     event.key, Tilemap
                 )
 
+    # -- What a scene draws and spawns with --------------------------------
+
+    @property
+    def camera(self) -> Camera2D:
+        """The camera this scene is drawn with.
+
+        Whatever turns a world position into a screen one from outside the
+        frame reads this, as the editor's viewport does. A scene that draws
+        with a camera of its own assigns it here.
+
+        Raises:
+            SceneNotReadyError: Before `resolve_dependencies()` has run.
+        """
+        if self._scene_camera is None:
+            raise self._not_ready("use its camera")
+        return self._scene_camera
+
+    @camera.setter
+    def camera(self, camera: Camera2D) -> None:
+        self._scene_camera = camera
+
+    @property
+    def has_camera(self) -> bool:
+        """Whether there is a camera yet; `camera` raises while there is not."""
+        return self._scene_camera is not None
+
+    @property
+    def render_system(self) -> RenderSystem:
+        """What `render()` submits the scene's sprites, maps and tables to.
+
+        Raises:
+            SceneNotReadyError: Before `resolve_dependencies()` has run.
+        """
+        if self._scene_render_system is None:
+            raise self._not_ready("draw")
+        return self._scene_render_system
+
+    @render_system.setter
+    def render_system(self, render_system: RenderSystem) -> None:
+        self._scene_render_system = render_system
+
+    @property
+    def prefab_factory(self) -> PrefabFactory:
+        """Creates this scene's entities from prefabs.
+
+        Raises:
+            SceneNotReadyError: Before `resolve_dependencies()` has run.
+        """
+        if self._scene_prefab_factory is None:
+            raise self._not_ready("create a prefab")
+        return self._scene_prefab_factory
+
+    @prefab_factory.setter
+    def prefab_factory(self, prefab_factory: PrefabFactory) -> None:
+        self._scene_prefab_factory = prefab_factory
+
     # -- What a scene switches on ------------------------------------------
 
     @property
@@ -266,7 +335,7 @@ class Scene:
             from pyguara.physics.collision_system import CollisionSystem
             from pyguara.physics.protocols import IPhysicsEngine
 
-            shared = self._service(IPhysicsEngine, "simulate physics")  # type: ignore[type-abstract]
+            shared = self._service(IPhysicsEngine, "simulate physics")
             self._physics_engine = shared.new_world()
             self._physics_engine.set_collision_system(
                 CollisionSystem(self.event_dispatcher)
@@ -308,11 +377,11 @@ class Scene:
         entities, dispatcher = self.entity_manager, self.event_dispatcher
         physics = PhysicsSystem(self.physics_engine, entities, dispatcher, gravity)
         self.system_manager.register(
-            TriggerSystem(entities, dispatcher, self.physics_engine),
+            TriggerSystem(entities, dispatcher, self.physics_engine, physics),
             priority=TRIGGER_SYSTEM_PRIORITY,
         )
         self.system_manager.register(
-            JointSystem(self.physics_engine, entities, dispatcher),
+            JointSystem(self.physics_engine, entities, dispatcher, physics),
             priority=JOINT_SYSTEM_PRIORITY,
         )
         self.system_manager.register(physics, priority=PHYSICS_SYSTEM_PRIORITY)
@@ -592,12 +661,16 @@ class Scene:
             SceneNotReadyError: If the scene has no container yet.
         """
         if self.container is None:
-            raise SceneNotReadyError(
-                f"Scene {self.name!r} cannot {purpose} before "
-                "resolve_dependencies() has run -- there is no container yet. "
-                "Ask in on_enter() or later."
-            )
+            raise self._not_ready(purpose)
         return self.container.get(service_type)
+
+    def _not_ready(self, purpose: str) -> SceneNotReadyError:
+        """Return the error for asking before `resolve_dependencies()` has run."""
+        return SceneNotReadyError(
+            f"Scene {self.name!r} cannot {purpose} before "
+            "resolve_dependencies() has run -- there is no container yet. "
+            "Ask in on_enter() or later."
+        )
 
     def on_exit(self) -> None:
         """Lifecycle hook: Called when scene is removed/swapped."""
@@ -665,21 +738,17 @@ class Scene:
         Override to add manual draws, calling
         `super().render(world_renderer, ui_renderer)` first.
         """
-        assert self.render_system is not None and self.camera is not None, (
-            "Scene.render() called before resolve_dependencies() built "
-            "render_system/camera"
-        )
-
+        camera, render_system = self.camera, self.render_system
         cull = self.cull_sprites
-        view = self.camera.get_view_bounds()
+        view = camera.get_view_bounds()
         # A pixel of slack: the bounds are whole pixels, the camera is not.
         left, top = view.x - 1, view.y - 1
         right, bottom = view.x + view.width + 1, view.y + view.height + 1
 
         alpha = self.render_alpha
-        self._submit_maps(self.render_system, alpha)
-        self._submit_tables(self.render_system, alpha)
-        submit = self.render_system.submit
+        self._submit_maps(render_system, alpha)
+        self._submit_tables(render_system, alpha)
+        submit = render_system.submit
 
         for entity in self.entity_manager.get_entities_with(Sprite):
             sprite = entity.get_component(Sprite)
@@ -722,8 +791,8 @@ class Scene:
                         continue
             submit(sprite, position, turn, scale)
 
-        self.render_system.flush(self.camera)
-        self.light(self.camera)
+        render_system.flush(camera)
+        self.light(camera)
 
     def _submit_maps(self, render_system: RenderSystem, alpha: float) -> None:
         """Queue the scene's visible maps.
@@ -748,7 +817,7 @@ class Scene:
             if self._tilemaps is None:
                 self._tilemaps = TilemapRenderer(
                     self._service(ResourceManager, "draw a map"),
-                    self._service(TextureFactory, "draw a map"),  # type: ignore[type-abstract]
+                    self._service(TextureFactory, "draw a map"),
                     hold=self.load,
                 )
             self._tilemaps.submit(view, position, render_system)

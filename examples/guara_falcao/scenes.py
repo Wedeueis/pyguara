@@ -59,6 +59,7 @@ from pyguara.common.types import Color, Rect, Vector2
 from pyguara.config.manager import ConfigManager
 from pyguara.events.dispatcher import EventDispatcher
 from pyguara.graphics.animation_system import AnimationSystem
+from pyguara.graphics.collider_debug import ColliderDebugRenderer
 from pyguara.graphics.components.animation import (
     AnimationClip,
     AnimationStateMachine,
@@ -77,7 +78,6 @@ from pyguara.kits.platformer_movement import PlatformerProbeDebugRenderer
 from pyguara.kits.platformer_movement.controller import PlatformerController
 from pyguara.kits.platformer_movement.system import PlatformerSystem
 from pyguara.physics.components import CharacterBody
-from pyguara.physics.debug_draw import ColliderDebugRenderer
 from pyguara.physics.physics_system import PhysicsSystem
 from pyguara.physics.solid_mover import SolidMover
 from pyguara.physics.solid_system import SolidSystem
@@ -444,8 +444,6 @@ class GameScene(Scene):
         # picking, and the transform gizmo. Left unassigned, those used the
         # base class's untouched camera at the origin and drew the gizmo
         # hundreds of pixels from the entity it belonged to.
-        if self.camera is None:  # pragma: no cover - no renderer in the container
-            self.camera = Camera2D(WINDOW_WIDTH, WINDOW_HEIGHT)
         self._camera = self.camera
         self._camera_follow.set_camera(self._camera)
 

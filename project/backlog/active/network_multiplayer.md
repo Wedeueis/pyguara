@@ -371,15 +371,14 @@ replication.register(Health, current=UInt16(), maximum=UInt16())
   The host assigns each replicated entity a 16-bit id, and both sides keep a map.
 - **Spawning.** Sent reliably as prefab name, network id, and initial state. The client
   calls `PrefabFactory.create`. Despawn comes from `subscribe_entity_removed`.
-- **Deltas.** Each client acknowledges a snapshot, and the host encodes against that one,
-  which keeps working through loss. Start with whole-entity state and measure, because
-  delta logic adds bugs.
+- **Deltas.** Built 2026-12-24. Each client acknowledges messages, and the host leaves out the
+  entities whose present state one of them carried. A record is still whole. ADR 0007, decision 8.
 - **Over budget.** When a snapshot is over budget, each client rotates through the entities,
   so every one is sent within a few snapshots. Strict nearest-first is ruled out: a far entity
   might never update, which is a desync. When a real game goes over budget, move to priority
   that builds up while an entity waits, which favours nearby entities and still gives every
-  one a turn. Skip interest management until a measurement asks for it: co-op players are
-  usually together, but the plan must allow them not to be.
+  one a turn. Interest management is optional, by distance: `Interest`, on `ReplicationHost`.
+  Co-op players are usually together, but need not be.
 - **The budget doesn't know the host's upload.** It's a fixed 16 KB per client, so three guests
   can reach 7.8 Mbit/s, and 1,000 entities already need 5.3. A slower upload saturates before
   the budget applies, causing loss and lag rather than a lower update rate. Phase 5 adapts

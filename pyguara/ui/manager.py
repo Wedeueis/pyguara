@@ -8,12 +8,14 @@ from pyguara.input import keys
 from pyguara.input.events import (
     GamepadAxisEvent,
     GamepadButtonEvent,
+    GamepadDisconnectedEvent,
     OnMouseEvent,
     OnRawKeyEvent,
 )
 from pyguara.input.types import GamepadAxis, GamepadButton
 from pyguara.log import get_logger
 from pyguara.ui.base import (
+    NOWHERE,
     KeyboardEditable,
     Scrollable,
     TextInsertable,
@@ -43,6 +45,17 @@ _DIRECTIONS = {
     keys.DOWN: (0, 1),
     keys.LEFT: (-1, 0),
     keys.RIGHT: (1, 0),
+}
+
+_MODIFIER_KEYS = {
+    keys.L_SHIFT: keys.MOD_SHIFT,
+    keys.R_SHIFT: keys.MOD_SHIFT,
+    keys.L_CTRL: keys.MOD_CTRL,
+    keys.R_CTRL: keys.MOD_CTRL,
+    keys.L_ALT: keys.MOD_ALT,
+    keys.R_ALT: keys.MOD_ALT,
+    keys.L_GUI: keys.MOD_GUI,
+    keys.R_GUI: keys.MOD_GUI,
 }
 
 # How far a stick is pushed to move the focus, and let go to move it again.
@@ -81,7 +94,15 @@ class UIManager:
         # The arrow being held, by whatever holds it, and when it repeats.
         self._held_arrow: tuple[object, int] | None = None
         self._repeat_in = 0.0
+        # The modifiers held with it, as they are now and not when it went down.
+        self._modifiers: frozenset[int] = frozenset()
+        # Which way each stick is pushed, and the ones the UI answered to.
         self._sticks: dict[tuple[int, GamepadAxis], int] = {}
+        self._sticks_used: set[tuple[int, GamepadAxis]] = set()
+
+        # The roots that have been told the pointer left them, because a modal
+        # is open in front.
+        self._behind_modal: set[UIElement] = set()
 
         # Subscribe to Engine Input Events
         first = self._dispatcher.subscribe
@@ -89,8 +110,26 @@ class UIManager:
         first(OnRawKeyEvent, self._on_key_event, priority=_PRIORITY)
         first(GamepadButtonEvent, self._on_gamepad_button, priority=_PRIORITY)
         first(GamepadAxisEvent, self._on_gamepad_axis, priority=_PRIORITY)
-        self._dispatcher.subscribe(TextInputEvent, self._on_text_input)
-        self._dispatcher.subscribe(MouseWheelEvent, self._on_wheel_event)
+        first(GamepadDisconnectedEvent, self._on_gamepad_disconnected)
+        first(TextInputEvent, self._on_text_input)
+        first(MouseWheelEvent, self._on_wheel_event)
+
+    def shutdown(self) -> None:
+        """Stop hearing input and drop every element. Safe to call twice.
+
+        `Application` calls it as it shuts down. A manager made by hand on a
+        dispatcher that outlives it needs the call, or it goes on answering.
+        """
+        drop = self._dispatcher.unsubscribe
+        drop(OnMouseEvent, self._on_mouse_event)
+        drop(OnRawKeyEvent, self._on_key_event)
+        drop(GamepadButtonEvent, self._on_gamepad_button)
+        drop(GamepadAxisEvent, self._on_gamepad_axis)
+        drop(GamepadDisconnectedEvent, self._on_gamepad_disconnected)
+        drop(TextInputEvent, self._on_text_input)
+        drop(MouseWheelEvent, self._on_wheel_event)
+        self._held_arrow = None
+        self.clear()
 
     def add_element(self, element: UIElement, layer: int = UILayer.CONTENT) -> None:
         """Add a root-level UI element to `layer`.
@@ -117,9 +156,7 @@ class UIManager:
             if element in roots:
                 roots.remove(element)
                 element._manager = None
-                if self._focused_element is element:
-                    self.set_focus(None)
-                self._layout_dirty = True
+                self._forget_removed()
                 return True
         return False
 
@@ -143,13 +180,14 @@ class UIManager:
                 element._manager = None
             roots.clear()
 
-        if self._focused_element is not None and not any(
-            self._focused_element in roots
-            or self._is_descendant(root, self._focused_element)
-            for roots in self._layers.values()
-            for root in roots
-        ):
+        self._forget_removed()
+
+    def _forget_removed(self) -> None:
+        """Let go of what was removed, with everything inside it."""
+        focused = self._focused_element
+        if focused is not None and self._layer_of(focused) is None:
             self.set_focus(None)
+        self._behind_modal.intersection_update(self.elements())
         self._layout_dirty = True
 
     def elements(self, layer: int | None = None) -> list[UIElement]:
@@ -180,6 +218,45 @@ class UIManager:
             return True
         return any(UIManager._is_descendant(child, element) for child in root.children)
 
+    def _layer_of(self, element: UIElement) -> int | None:
+        """The layer an element is in, or None if this manager lacks it."""
+        for layer, root in self._ordered_roots():
+            if self._is_descendant(root, element):
+                return layer
+        return None
+
+    def _modal_layer(self) -> int | None:
+        """The topmost layer holding an open modal, or None.
+
+        One that has something to focus: a notice nobody can answer keeps
+        nothing from what is behind it.
+        """
+        for layer in sorted(self._layers, reverse=True):
+            if layer < UILayer.OVERLAY:
+                return None
+            if self._focusable_in(layer):
+                return layer
+        return None
+
+    def _keyboard_target(self) -> UIElement | None:
+        """The focused element, if the keyboard reaches it.
+
+        None behind a modal, and while it or a parent is hidden or disabled.
+        """
+        focused = self._focused_element
+        if focused is None:
+            return None
+        layer = self._layer_of(focused)
+        modal = self._modal_layer()
+        if layer is None or (modal is not None and layer < modal):
+            return None
+        element: UIElement | None = focused
+        while element is not None:
+            if not element.visible or not element.enabled:
+                return None
+            element = element.parent
+        return focused
+
     def set_screen_size(self, width: int, height: int) -> None:
         """Tell the UI the size of the surface its roots lay out against.
 
@@ -192,6 +269,11 @@ class UIManager:
             return
         self._screen_rect = new_rect
         self._layout_dirty = True
+
+    @property
+    def screen_size(self) -> tuple[int, int]:
+        """The size last given to `set_screen_size()`, or zeros before it."""
+        return int(self._screen_rect.width), int(self._screen_rect.height)
 
     def invalidate_layout(self) -> None:
         """Force a layout pass on the next render.
@@ -211,7 +293,9 @@ class UIManager:
         self._repeat_in -= dt
         if self._repeat_in <= 0.0:
             self._repeat_in = _REPEAT_EVERY
-            self._press(self._held_arrow[1])
+            by, code = self._held_arrow
+            held = self._modifiers if by == "keyboard" else frozenset()
+            self._press(code, held)
 
     def render(self, renderer: UIRenderer) -> None:
         """Draw the entire UI stack using the abstract renderer."""
@@ -303,52 +387,64 @@ class UIManager:
         pos = Vector2(event.position[0], event.position[1])
         self._cursor = pos
 
-        # On click, track focus changes
-        clicked_element: UIElement | None = None
+        if event_type == UIEventType.MOUSE_DOWN:
+            # Before the press: what it does may move or remove the element.
+            clicked = self._click_target(pos)
+            taken = clicked is not None or self._hides_click(pos)
 
         # Front-to-back across every layer, so an overlay takes the click
         # before the HUD underneath it does. Motion is not stopped at the
         # first root that takes it -- see `UIElement.handle_event`: every
         # root has to hear where the cursor is, or the one it just left
         # keeps a stale hover.
-        for _, element in reversed(self._ordered_roots()):
-            consumed_here = element.handle_event(event_type, pos, event.button)
-            if consumed_here and event_type == UIEventType.MOUSE_MOVE:
-                continue
-            if consumed_here:
-                if event_type == UIEventType.MOUSE_DOWN:
-                    # `element` is only the root the event bubbled up
-                    # through -- a click on a button inside a BoxContainer
-                    # root would otherwise focus the container. `hit_test`
-                    # finds the actual leaf under the cursor; walking up
-                    # from it finds the nearest thing Tab can reach, which
-                    # is a decorative label's button, panel or container,
-                    # not the label itself.
-                    clicked_element = self._nearest_focusable(element.hit_test(pos))
+        for element in self._pointable_roots():
+            used = element.handle_event(event_type, pos, event.button)
+            if used and event_type != UIEventType.MOUSE_MOVE:
                 break
 
-        # Update focus on mouse down. No ring: a mouse click is not the
+        # Update focus on a left click. No ring: a mouse click is not the
         # keyboard asking to see where focus is.
         if event_type == UIEventType.MOUSE_DOWN:
-            self.set_focus(clicked_element)
-            if self._takes_click(pos):
+            if event.button == 1:
+                focus = clicked if clicked is not None and clicked.focusable else None
+                if focus is not None and self._layer_of(focus) is None:
+                    focus = None
+                self.set_focus(focus)
+            if taken:
                 event.consumed = True
 
-    def _takes_click(self, position: Vector2) -> bool:
-        """Whether something at `position` keeps a click from the game behind."""
-        for _, root in reversed(self._ordered_roots()):
-            if not root.enabled or not self._root_contains(root, position):
-                continue
-            element: UIElement | None = root.hit_test(position)
-            while element is not None:
-                if (
-                    element.blocks_pointer
-                    or element.focusable
-                    or element.on_click is not None
-                ):
-                    return True
-                element = element.parent
-        return False
+    def _pointable_roots(self) -> list[UIElement]:
+        """The roots the pointer reaches, front to back: none behind a modal.
+
+        One a modal has just opened in front of is told once that the
+        pointer left it, so it does not stay lit, or held.
+        """
+        modal = self._modal_layer()
+        reachable = []
+        for layer, root in reversed(self._ordered_roots()):
+            if modal is None or layer >= modal:
+                self._behind_modal.discard(root)
+                reachable.append(root)
+            elif root not in self._behind_modal:
+                self._behind_modal.add(root)
+                root.handle_event(UIEventType.MOUSE_UP, NOWHERE, 1)
+                root.handle_event(UIEventType.MOUSE_MOVE, NOWHERE)
+        return reachable
+
+    def _click_target(self, position: Vector2) -> UIElement | None:
+        """What a click at `position` is for, or None."""
+        for root in self._pointable_roots():
+            target = root.click_target(position)
+            if target is not None:
+                return target
+        return None
+
+    def _hides_click(self, position: Vector2) -> bool:
+        """Whether a click lands on something a modal keeps it from.
+
+        Such a click does nothing, in the game behind as in the UI.
+        """
+        return any(root.click_target(position) for root in self._behind_modal)
 
     def _on_wheel_event(self, event: MouseWheelEvent) -> None:
         """Route a wheel delta to the nearest scrollable under the cursor.
@@ -366,7 +462,7 @@ class UIManager:
         if event.x == 0 and event.y == 0:
             return
 
-        for _, root in reversed(self._ordered_roots()):
+        for root in self._pointable_roots():
             if not self._root_contains(root, self._cursor):
                 continue
             element: UIElement | None = root.hit_test(self._cursor)
@@ -392,31 +488,7 @@ class UIManager:
         Returns:
             True if the point is inside.
         """
-        return (
-            root.visible
-            and root.rect.x <= position.x <= root.rect.x + root.rect.width
-            and root.rect.y <= position.y <= root.rect.y + root.rect.height
-        )
-
-    @staticmethod
-    def _nearest_focusable(element: UIElement) -> UIElement | None:
-        """`element` if it is a stop on the Tab ring, else None.
-
-        `hit_test()` finds the deepest thing under the cursor, which can be
-        a decorative label or an un-focusable panel background rather than
-        the button it happens to sit next to -- a click that lands on
-        neither should not silently focus something the user did not
-        click. It should not focus the *container* either, which is what
-        happened before `hit_test()` existed: the root the click bubbled
-        up through is not what was actually hit.
-
-        Args:
-            element: The element actually under the cursor.
-
-        Returns:
-            `element` if focusable, else None.
-        """
-        return element if element.focusable else None
+        return root.visible and root.contains(position)
 
     def focus_ring(self) -> list[UIElement]:
         """Every focusable element, in traversal order.
@@ -431,6 +503,19 @@ class UIManager:
         Returns:
             The focusable elements of the topmost layer that has any.
         """
+        # Only the topmost layer that has anything focusable. That is what
+        # makes a modal modal: while an options panel is up, Tab cycles the
+        # options and cannot wander into the HUD frozen behind it.
+        for layer in sorted(self._layers, reverse=True):
+            if UILayer.HUD <= layer < UILayer.OVERLAY:
+                continue
+            ring = self._focusable_in(layer)
+            if ring:
+                return ring
+        return []
+
+    def _focusable_in(self, layer: int) -> list[UIElement]:
+        """The visible, enabled, focusable elements of a layer, in order."""
 
         def walk(element: UIElement, ring: list[UIElement]) -> None:
             if not element.visible or not element.enabled:
@@ -440,18 +525,10 @@ class UIManager:
             for child in element.children:
                 walk(child, ring)
 
-        # Only the topmost layer that has anything focusable. That is what
-        # makes a modal modal: while an options panel is up, Tab cycles the
-        # options and cannot wander into the HUD frozen behind it.
-        for layer in sorted(self._layers, reverse=True):
-            if UILayer.HUD <= layer < UILayer.OVERLAY:
-                continue
-            ring: list[UIElement] = []
-            for root in self._layers[layer]:
-                walk(root, ring)
-            if ring:
-                return ring
-        return []
+        ring: list[UIElement] = []
+        for root in self._layers[layer]:
+            walk(root, ring)
+        return ring
 
     def focus_next(self) -> UIElement | None:
         """Move focus to the next focusable element, wrapping at the end.
@@ -507,7 +584,7 @@ class UIManager:
         # Widened to `object` first: narrowing `UIElement` through a
         # Protocol leaves mypy with an empty intersection, so it calls the
         # body unreachable. The same dodge as `editor/attach.py`.
-        focused: object = self._focused_element
+        focused: object = self._keyboard_target()
         if isinstance(focused, TextInsertable):
             focused.insert_text(event.text)
 
@@ -567,6 +644,13 @@ class UIManager:
     def _on_key_event(self, event: OnRawKeyEvent) -> None:
         """Offer a key to the focused element, then to focus traversal."""
         code = event.key_code
+        self._modifiers = frozenset(event.modifiers)
+        if code in _MODIFIER_KEYS:
+            # Its own event may not count it yet, or may count it still.
+            mask = {_MODIFIER_KEYS[code]}
+            self._modifiers = (
+                self._modifiers | mask if event.is_down else self._modifiers - mask
+            )
         if not event.is_down:
             self._let_go("keyboard", code)
             if self._focused_element is not None:
@@ -602,13 +686,34 @@ class UIManager:
             now = 1 if event.value > 0 else -1
         elif abs(event.value) <= _STICK_OFF:
             now = 0
-        if now == before:
-            return
-        self._sticks[stick] = now
-        if before:
-            self._let_go(stick, directions[before > 0])
-        if now and self._press(directions[now > 0]):
-            self._hold(stick, directions[now > 0])
+        # One the UI answered to stays its own until it is let go of, or is
+        # pushed again with nothing here to answer.
+        used = stick in self._sticks_used
+        if now != before:
+            self._sticks[stick] = now
+            if before:
+                self._let_go(stick, directions[before > 0])
+            if now:
+                used = self._press(directions[now > 0])
+                if used:
+                    self._hold(stick, directions[now > 0])
+        if used and event.value != 0.0:
+            self._sticks_used.add(stick)
+            event.consumed = True
+        else:
+            self._sticks_used.discard(stick)
+
+    def _on_gamepad_disconnected(self, event: GamepadDisconnectedEvent) -> None:
+        """Let go of everything an unplugged pad was holding."""
+        pad = event.controller_id
+        sticks = [stick for stick in self._sticks if stick[0] == pad]
+        for stick in sticks:
+            del self._sticks[stick]
+            self._sticks_used.discard(stick)
+        if self._held_arrow is not None and (
+            self._held_arrow[0] in sticks or self._held_arrow[0] == ("pad", pad)
+        ):
+            self._held_arrow = None
 
     def _hold(self, by: object, code: int) -> None:
         """Start repeating an arrow; any other key is pressed once."""
@@ -632,11 +737,12 @@ class UIManager:
         # Widened to `object` first for the same reason `_on_text_input`
         # does it: narrowing `UIElement` through a Protocol leaves mypy
         # with an empty intersection and it calls the body unreachable.
-        focused: object = self._focused_element
+        target = self._keyboard_target()
+        focused: object = target
         if isinstance(focused, KeyboardEditable):
             if focused.handle_key(code, modifiers):
                 return True
-        elif self._focused_element is not None and self._focused_element.handle_event(
+        elif target is not None and target.handle_event(
             UIEventType.KEY_DOWN, Vector2(0, 0), code
         ):
             return True
@@ -647,7 +753,7 @@ class UIManager:
         if code in (keys.RETURN, keys.SPACE):
             return self._activate_focused()
         if code == keys.TAB:
-            shifted = bool(modifiers & {keys.L_SHIFT, keys.R_SHIFT})
+            shifted = keys.MOD_SHIFT in modifiers
             moved = self.focus_previous() if shifted else self.focus_next()
             return moved is not None
         if code in _DIRECTIONS:

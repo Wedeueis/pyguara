@@ -70,19 +70,22 @@ pub fn decode_image_bytes<'py>(
 ///     The premultiplied bytes.
 #[pyfunction]
 pub fn premultiply_rgba<'py>(py: Python<'py>, pixels: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
-    if pixels.len() % 4 != 0 {
+    if !pixels.len().is_multiple_of(4) {
         return Err(PyValueError::new_err(format!(
             "{} bytes is not a whole number of RGBA pixels",
             pixels.len()
         )));
     }
-    let mut out = pixels.to_vec();
-    for pixel in out.chunks_exact_mut(4) {
-        let alpha = u32::from(pixel[3]);
-        for channel in &mut pixel[..3] {
-            *channel = (u32::from(*channel) * alpha / 255) as u8;
+    let out = py.detach(|| {
+        let mut out = pixels.to_vec();
+        for pixel in out.as_chunks_mut::<4>().0 {
+            let alpha = u32::from(pixel[3]);
+            for channel in &mut pixel[..3] {
+                *channel = (u32::from(*channel) * alpha / 255) as u8;
+            }
         }
-    }
+        out
+    });
     Ok(PyBytes::new(py, &out))
 }
 

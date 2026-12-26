@@ -82,8 +82,9 @@ class LightingSystem:
         """
         self._entity_manager = entity_manager
         self._lights: list[LightData] = []
-        self._ambient_color: Color = Color(30, 30, 40)
-        self._ambient_intensity: float = 0.3
+        self._no_ambient = AmbientLight()
+        self._ambient_color: Color = self._no_ambient.color
+        self._ambient_intensity: float = self._no_ambient.intensity
         # Per-light flicker phase, keyed by entity id. Pruned each frame
         # so a destroyed light does not leave its phase behind forever.
         self._flicker_phases: dict[str, float] = {}
@@ -133,13 +134,14 @@ class LightingSystem:
         self._lights.clear()
         self._occluders.update()
 
-        # Query ambient light (use first found)
+        # The first ambient light found, or the default when there is none
+        # (any more).
+        ambient = self._no_ambient
         for entity in self._entity_manager.get_entities_with(AmbientLight):
             ambient = entity.get_component(AmbientLight)
-            if ambient is not None:
-                self._ambient_color = ambient.color
-                self._ambient_intensity = ambient.intensity
-                break
+            break
+        self._ambient_color = ambient.color
+        self._ambient_intensity = ambient.intensity
 
         # Query all lights
         live_flickers: set[str] = set()
@@ -222,7 +224,11 @@ class LightingSystem:
         return max(0.0, light.intensity * (1.0 + light.flicker_intensity * wave))
 
     def occluders_on_screen(
-        self, camera: Camera2D, viewport: Viewport, alpha: float = 1.0
+        self,
+        camera: Camera2D,
+        viewport: Viewport,
+        alpha: float = 1.0,
+        within: tuple[float, float, float, float] | None = None,
     ) -> Outlines | None:
         """What blocks light, placed as the camera shows it.
 
@@ -230,11 +236,13 @@ class LightingSystem:
             camera: The camera drawing.
             viewport: Where it draws.
             alpha: Progress through the current tick, `Scene.render_alpha`.
+            within: Leave out what is wholly outside this left, top, right
+                and bottom, in screen pixels.
 
         Returns:
-            The outlines, or None when nothing in the scene blocks light.
+            The outlines, or None when nothing there blocks light.
         """
-        return self._occluders.on_screen(camera, viewport, alpha)
+        return self._occluders.on_screen(camera, viewport, alpha, within)
 
     def collect_lights_screen_space(
         self,

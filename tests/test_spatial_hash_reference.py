@@ -97,9 +97,7 @@ class TestEveryQueryReturnsTheSameMembership:
             expected = sorted(python.query_radius(position, 70.0))
             assert sorted(native.query_radius(position, 70.0)) == expected
 
-    @pytest.mark.parametrize(
-        "radius", [0.0, -1.0, 1e-9, 0.5, 63.9, 64.0, 64.1, 1000.0, 1e4]
-    )
+    @pytest.mark.parametrize("radius", [0.0, 1e-9, 0.5, 63.9, 64.0, 64.1, 1000.0, 1e4])
     def test_every_radius_agrees(self, radius: float) -> None:
         entries = _scatter(80, 400.0, seed=11)
         python, native = _both()
@@ -110,6 +108,15 @@ class TestEveryQueryReturnsTheSameMembership:
             assert sorted(python.query_radius(position, radius)) == sorted(
                 native.query_radius(position, radius)
             )
+
+    @pytest.mark.parametrize("radius", [-1.0, -70.0, math.nan])
+    def test_a_radius_below_zero_finds_nothing_that_far_away(
+        self, radius: float
+    ) -> None:
+        for index in _both():
+            index.insert("near", Vector2(1.0, 0.0))
+            with pytest.raises(ValueError, match="a radius must be 0 or more"):
+                index.query_radius(Vector2(0.0, 0.0), radius)
 
     def test_a_key_exactly_on_the_radius_is_included_by_both(self) -> None:
         """`<=`, not `<`. One character, and it decides membership.

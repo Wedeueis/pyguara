@@ -46,20 +46,29 @@ class Joint(BaseComponent):
     ``JointSystem`` creates the backend constraint once both entities have a
     ``RigidBody`` whose body exists in the engine, retrying on later ticks
     until then. It destroys the constraint when either entity or its
-    ``RigidBody`` is removed, or when this component is.
+    ``RigidBody`` is removed, or when this component is. After changing a
+    field of one in use, call ``notify_component_changed(entity_id, Joint)``
+    and it is built again.
 
     Attributes:
         joint_type: Type of constraint (PIN, DISTANCE, SPRING, SLIDER, GEAR, MOTOR).
         target_entity_id: ID of the entity to connect to.
         anchor_a: Local anchor point on this entity's body.
         anchor_b: Local anchor point on target entity's body.
-        min_distance: Minimum distance (for DISTANCE/SLIDER joints).
-        max_distance: Maximum distance (for DISTANCE/SLIDER joints).
+        min_distance: Minimum distance (for DISTANCE joints), or the least
+            position of the target's anchor along `axis` (for SLIDER joints).
+        max_distance: The greatest of either.
         stiffness: Spring stiffness coefficient (for SPRING joints).
         damping: Spring damping coefficient (for SPRING joints).
-        max_force: Maximum force the joint can apply (0 = infinite).
+        max_force: Maximum force the joint can apply, a torque for MOTOR
+            (0 = infinite).
         collide_connected: Whether connected bodies can collide with each other.
-        _joint_handle: Internal physics engine handle (managed by PhysicsSystem).
+        axis: The direction a SLIDER slides in, in this body's frame.
+        ratio: How far the target turns for each radian this body does (for
+            GEAR joints). Negative turns them opposite ways.
+        motor_speed: The target's spin relative to this body, in radians per
+            second (for MOTOR joints). 0 holds them still.
+        _joint_handle: Internal physics engine handle (managed by JointSystem).
     """
 
     joint_type: JointType = JointType.PIN
@@ -79,12 +88,13 @@ class Joint(BaseComponent):
     max_force: float = 0.0  # 0 = infinite force
     collide_connected: bool = False
 
-    # Internal handle (injected by PhysicsSystem)
-    _joint_handle: Any | None = field(default=None, repr=False)
+    # Slider, gear and motor parameters
+    axis: Vector2 = field(default_factory=lambda: Vector2(1, 0))
+    ratio: float = 1.0
+    motor_speed: float = 0.0
 
-    def __post_init__(self) -> None:
-        """Initialize base component state."""
-        super().__init__()
+    # Internal handle (injected by JointSystem)
+    _joint_handle: Any | None = field(default=None, repr=False)
 
 
 # Factory functions for common joint types
@@ -233,30 +243,35 @@ def create_slider_joint(
     anchor_b: Vector2 | None = None,
     max_force: float = 0.0,
     collide_connected: bool = False,
+    axis: Vector2 | None = None,
 ) -> Joint:
-    """Create a slider/prismatic joint allowing linear motion within limits.
+    """Create a slider/prismatic joint allowing motion along one line only.
 
-    Slider joints constrain bodies to move along a line with optional distance
-    limits. Useful for pistons, sliding doors, and linear actuators.
+    The target slides along `axis` between two limits, and neither leaves the
+    line nor turns relative to this body. Useful for pistons, sliding doors,
+    and linear actuators.
 
     Args:
         target_entity_id: Entity ID to connect to.
-        min_distance: Minimum allowed distance between anchors.
-        max_distance: Maximum allowed distance between anchors.
+        min_distance: The least position of the target's anchor along the
+            axis, from this body's anchor. May be negative.
+        max_distance: The greatest.
         anchor_a: Local anchor point on first body (default: origin).
         anchor_b: Local anchor point on second body (default: origin).
         max_force: Maximum force limit (0 = infinite).
         collide_connected: Allow connected bodies to collide.
+        axis: The direction of the line, in the first body's frame
+            (default: to the right).
 
     Returns:
         Joint component configured as a slider joint.
 
     Example:
-        # Create a sliding door
-        door.add_component(create_slider_joint(
-            target_entity_id=track.id,
-            min_distance=0.0,
-            max_distance=200.0  # Can slide up to 200 units
+        # A door that opens upwards, up to 64 pixels
+        frame.add_component(create_slider_joint(
+            target_entity_id=door.id,
+            axis=Vector2(0, -1),
+            max_distance=64.0
         ))
     """
     return Joint(
@@ -267,6 +282,69 @@ def create_slider_joint(
         min_distance=min_distance,
         max_distance=max_distance,
         max_force=max_force,
+        collide_connected=collide_connected,
+        axis=axis if axis is not None else Vector2(1, 0),
+    )
+
+
+def create_gear_joint(
+    target_entity_id: str, ratio: float = 1.0, collide_connected: bool = False
+) -> Joint:
+    """Create a gear joint, which turns one body as another turns.
+
+    It joins rotations only: hold each body in place with a pin joint, or
+    they fall apart. Useful for gear trains, winches, and cranks.
+
+    Args:
+        target_entity_id: Entity ID of the body that is turned.
+        ratio: How far the target turns for each radian this body does. Two
+            meshing gears turn opposite ways, so theirs is negative.
+        collide_connected: Allow connected bodies to collide.
+
+    Returns:
+        Joint component configured as a gear joint.
+
+    Example:
+        # A cog with 24 teeth driving one with 12
+        large.add_component(create_gear_joint(small.id, ratio=-2.0))
+    """
+    return Joint(
+        joint_type=JointType.GEAR,
+        target_entity_id=target_entity_id,
+        ratio=ratio,
+        collide_connected=collide_connected,
+    )
+
+
+def create_motor_joint(
+    target_entity_id: str,
+    motor_speed: float,
+    max_torque: float = 0.0,
+    collide_connected: bool = False,
+) -> Joint:
+    """Create a motor joint, which spins one body relative to another.
+
+    It drives rotation only: hold the wheel to its axle with a pin joint.
+
+    Args:
+        target_entity_id: Entity ID of the body that is spun.
+        motor_speed: Its spin relative to this body, in radians per second,
+            clockwise on screen.
+        max_torque: The most torque to reach it with (0 = infinite).
+        collide_connected: Allow connected bodies to collide.
+
+    Returns:
+        Joint component configured as a motor joint.
+
+    Example:
+        # A car's wheel
+        chassis.add_component(create_motor_joint(wheel.id, 12.0, 50_000.0))
+    """
+    return Joint(
+        joint_type=JointType.MOTOR,
+        target_entity_id=target_entity_id,
+        motor_speed=motor_speed,
+        max_force=max_torque,
         collide_connected=collide_connected,
     )
 
@@ -317,7 +395,7 @@ def create_rope_chain(
     """
     from pyguara.common.components import Transform
     from pyguara.physics.components import Collider, RigidBody
-    from pyguara.physics.types import BodyType, ShapeType
+    from pyguara.physics.types import BodyType
 
     segments = []
 
@@ -337,9 +415,7 @@ def create_rope_chain(
         )
 
         # Add collider (small circle)
-        segment.add_component(
-            Collider(shape_type=ShapeType.CIRCLE, dimensions=[segment_length / 4])
-        )
+        segment.add_component(Collider.circle(segment_length / 4))
 
         segments.append(segment)
 

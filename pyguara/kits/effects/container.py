@@ -1,6 +1,6 @@
 """`EffectContainer`, `StackingRule`, and `add_effect()`/`remove_effect()`.
 
-`EffectContainer` is pure data -- a `StrictComponent` holding one list.
+`EffectContainer` is pure data -- a `BaseComponent` holding one list.
 The actual add/remove orchestration (stacking rules, calling an effect's
 `on_apply()`/`on_remove()`) lives in the free functions below, the same
 split `kits/stats`' `StatBlock`/`get_stat` and `action_combat`'s
@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 
-from pyguara.ecs.component import StrictComponent
+from pyguara.ecs.component import BaseComponent
 from pyguara.events.dispatcher import EventDispatcher
 from pyguara.kits.effects.effect import Effect
 
@@ -38,7 +38,7 @@ class StackingRule(Enum):
 
 
 @dataclass(slots=True)
-class EffectContainer(StrictComponent):
+class EffectContainer(BaseComponent):
     """Pure data: the effects currently active on an entity.
 
     Attributes:
@@ -46,16 +46,6 @@ class EffectContainer(StrictComponent):
     """
 
     effects: list[Effect] = field(default_factory=list)
-
-    def __post_init__(self) -> None:
-        """Initialise the StrictComponent state the dataclass __init__ skips.
-
-        Calls the base explicitly rather than via `super()`: with
-        `slots=True` the decorator returns a *new* class, and a zero-argument
-        `super()` still resolves against the discarded original, raising
-        TypeError on every instantiation.
-        """
-        StrictComponent.__init__(self)
 
 
 def add_effect(

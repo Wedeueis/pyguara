@@ -44,9 +44,8 @@ class SpatialHash[K]:
             RuntimeError: If the native extension cannot be imported.
         """
         self._cell_size = cell_size
-        self._native: NativeSpatialHash = require_extension(
-            "SpatialHash"
-        ).NativeSpatialHash(cell_size)
+        self._native: NativeSpatialHash
+        self.clear()
 
     @property
     def cell_size(self) -> float:
@@ -80,6 +79,12 @@ class SpatialHash[K]:
         """Remove `key`, if present. A no-op otherwise."""
         self._native.remove(key)
 
+    def clear(self) -> None:
+        """Remove every key."""
+        self._native = require_extension("SpatialHash").NativeSpatialHash(
+            self._cell_size
+        )
+
     def query_point(self, point: Vector2, mask: int = _FULL_MASK) -> list[K]:
         """Every key sharing `point`'s cell, filtered by `mask`.
 
@@ -97,6 +102,10 @@ class SpatialHash[K]:
         The order of the result is not defined. A caller that wants a
         particular one of several results must pick it (by distance, by
         id), not take the first.
+
+        Raises:
+            ValueError: If `radius` is negative or not a number, or spans more
+                cells than one query may.
         """
         return cast("list[K]", self._native.query_radius(center, radius, mask))
 

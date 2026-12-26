@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from pyguara.common.components import Transform
 from pyguara.common.modifiers import ModifiableValue
 from pyguara.common.spatial import SpatialHash
@@ -13,6 +15,7 @@ from pyguara.graphics.components.camera import Camera2D
 from pyguara.kits.action_combat import ARMOR_STAT, DamageDealt, Health, Hurtbox
 from pyguara.kits.projectiles import ProjectileEnd, ProjectileSystem
 from pyguara.kits.stats import DamageType, StatBlock
+from pyguara.systems.manager import SystemManager
 from tests.reference.spatial import ReferenceSpatialHash
 
 
@@ -889,3 +892,39 @@ def test_a_radius_set_after_adding_counts_once_announced(event_dispatcher: Any) 
     system.update(0.01)
 
     assert target.get_component(Health).current < 100.0
+
+
+@pytest.mark.parametrize("rate", [10, 60, 240])
+def test_a_shot_covers_the_same_ground_at_any_tick_rate(
+    event_dispatcher: Any, rate: int
+) -> None:
+    ends: list[tuple[float, ProjectileEnd]] = []
+    system, _, _ = _system(event_dispatcher)
+    system.on_end = lambda shot, why: ends.append((shot.position.x, why))
+    system.spawn(None, Vector2(0, 0), Vector2(100, 0), life=0.25)
+
+    for _ in range(rate):
+        system.update(1 / rate)
+
+    assert ends == [(pytest.approx(25.0), ProjectileEnd.EXPIRED)]
+
+
+def test_a_shot_that_lives_one_tick_can_hit(event_dispatcher: Any) -> None:
+    system, manager, index = _system(event_dispatcher)
+    target = _target(manager, index, Vector2(20, 0))
+    system.spawn(None, Vector2(0, 0), Vector2(6000, 0), damage=10.0, life=1 / 60)
+
+    system.update(1 / 60)
+
+    assert target.get_component(Health).current == 90.0
+
+
+def test_a_removed_system_is_let_go_of(event_dispatcher: Any) -> None:
+    system, manager, _ = _system(event_dispatcher)
+    systems = SystemManager()
+    systems.register(system)
+    systems.cleanup()
+
+    manager.create_entity().add_component(Hurtbox(radius=99.0))
+
+    assert system._largest_radius == 0.0

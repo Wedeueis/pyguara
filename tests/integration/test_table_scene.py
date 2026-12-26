@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import enum
 import logging
 import math
 from dataclasses import dataclass, field
@@ -12,14 +13,15 @@ import numpy as np
 import pytest
 
 from pyguara.columnar import Table, TableView, adopt, atlas_frames, promote
+from pyguara.columnar.view import _batches
 from pyguara.common.components import Transform
 from pyguara.common.types import Color, Rect, Vector2
 from pyguara.ecs.component import BaseComponent
-from pyguara.graphics.atlas import Atlas, AtlasRegion
 from pyguara.graphics.components.sprite import Sprite
 from pyguara.graphics.types import RowBatch
 from pyguara.persistence.manager import PersistenceManager
 from pyguara.persistence.storage import FileStorageBackend
+from pyguara.resources.atlas import Atlas, AtlasRegion
 from pyguara.scene.base import Scene
 from pyguara.scene.manager import SceneManager
 from pyguara.scene.serializer import SceneSerializer
@@ -34,9 +36,6 @@ RED, GREEN, BLUE = (255, 0, 0), (0, 255, 0), (0, 0, 255)
 @dataclass
 class Plain(BaseComponent):
     position: Vector2
-
-    def __post_init__(self) -> None:
-        super().__init__()
 
 
 @dataclass
@@ -53,9 +52,6 @@ class Leaf(BaseComponent):
     flip_y: bool = False
     visible: bool = True
     weight: float = 1.0
-
-    def __post_init__(self) -> None:
-        super().__init__()
 
 
 def _show(scene: Scene, table: Table[Any], *frames: Any, **how: Any) -> TableView:
@@ -106,7 +102,6 @@ def test_it_draws_what_the_same_sprites_draw(
     world: _World, zoom: float, turn: float, how: dict[str, Any]
 ) -> None:
     scene = world.scene
-    assert scene.camera is not None
     scene.camera.zoom, scene.camera.rotation = zoom, turn
     scene.render_alpha = 1.0
     textures = (world.sprite(14, 10, half=True), world.sprite(9, 9))
@@ -365,3 +360,50 @@ def test_a_saved_scene_leaves_its_tables_out_and_says_so(
     with caplog.at_level(logging.WARNING):
         assert serializer.save_scene(world.scene, "slot")
     assert "TableView is not saved" in caplog.text
+
+
+class Pose(enum.IntEnum):
+    STAND = 0
+    RUN = 1
+
+
+@dataclass
+class Posed:
+    position: Vector2
+    frame: Pose = Pose.STAND
+
+
+def test_a_frame_can_be_an_enum(world: _World) -> None:
+    table = Table(Posed)
+    table.add(Posed(Vector2(20, 20), Pose.RUN))
+    small, large = world.sprite(2, 2), world.sprite(10, 10)
+    _show(world.scene, table, small, large)
+    assert world.shoot()[20, 23].any()
+
+    @dataclass
+    class Wrong:
+        position: Vector2
+        frame: bool = False
+
+    with pytest.raises(TypeError, match="must be a int or IntEnum"):
+        TableView(Table(Wrong), [small])
+
+
+@pytest.mark.parametrize("turn", [0.0, 0.9])
+def test_rows_are_left_out_by_the_viewport_drawn_into(turn: float) -> None:
+    from pyguara.graphics.components.camera import Camera2D
+    from pyguara.graphics.pipeline.viewport import Viewport
+
+    class _Image:
+        width = height = 10
+
+    table = Table(Plain)
+    table.spawn(3, position=[(0, 0), (240, 0), (0, 240)])
+    camera = Camera2D(100, 100)
+    camera.position, camera.rotation = Vector2(0, 0), turn
+    view = TableView(table, [_Image()])  # type: ignore[list-item]
+    drawn = [
+        sum(batch.rows.count() for batch in _batches(view, 1.0, camera, viewport))
+        for viewport in (Viewport(0, 0, 100, 100), Viewport(0, 0, 500, 500))
+    ]
+    assert drawn == [1, 3]

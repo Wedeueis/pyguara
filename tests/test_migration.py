@@ -208,16 +208,29 @@ class TestMigrationManager:
         with pytest.raises(ValueError, match="current_version must be >= 1"):
             MigrationManager(current_version=-1)
 
-    def test_migrate_runs_functions_in_declared_order_on_the_same_dict(self):
+    def test_migrate_runs_functions_in_declared_order_on_a_copy(self):
         """Migration functions conventionally mutate-and-return; the chain
-        threads one dict through every step (documented contract)."""
+        threads one dict through every step, and it is not the caller's."""
         manager = MigrationManager(current_version=3)
         manager.register(Migration(1, 2, lambda d: (d.update(a=1) or d)))
         manager.register(Migration(2, 3, lambda d: (d.update(b=d["a"] + 1) or d)))
         original = {"seed": 0}
         result = manager.migrate(original, from_version=1)
         assert result == {"seed": 0, "a": 1, "b": 2}
-        assert result is original  # threaded in place, not copied
+        assert original == {"seed": 0}
+
+    def test_a_failed_migration_leaves_the_data_as_it_was(self):
+        """The first step used to have changed the caller's dict by the time
+        the second one failed."""
+        manager = MigrationManager(current_version=3)
+        manager.register(Migration(1, 2, lambda d: (d["nested"].append(1) or d)))
+        manager.register(Migration(2, 3, lambda d: d["missing"]))
+        original = {"nested": []}
+
+        with pytest.raises(MigrationError):
+            manager.migrate(original, from_version=1)
+
+        assert original == {"nested": []}
 
     def test_migrate_future_version(self):
         """Test that future versions raise error."""
@@ -257,6 +270,7 @@ class TestMigrationManager:
         assert manager.has_migration_path(1)
         assert manager.has_migration_path(2)
         assert manager.has_migration_path(3)  # Already at current, empty path is valid
+        assert not manager.has_migration_path(4)  # `migrate` refuses to downgrade
 
 
 class TestMigrationDecorator:

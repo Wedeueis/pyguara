@@ -19,6 +19,7 @@ Example:
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Generator
 from typing import Any
 
@@ -27,9 +28,22 @@ from pyguara.log import get_logger
 
 logger = get_logger(__name__)
 
+_FINISH_STEP = 1e9
+"""The seconds each step of `Coroutine.finish` is told have passed."""
+
 
 class WaitInstruction:
     """Base class for yield instructions."""
+
+    def begin(self, fixed_steps: FixedStepTicker) -> None:  # noqa: B027
+        """Start waiting. Called when the sequence yields the instruction.
+
+        One that is yielded again waits again, so a subclass that counts
+        should start its count here.
+
+        Args:
+            fixed_steps: The fixed steps of the manager running the sequence.
+        """
 
     def is_complete(self, dt: float) -> bool:
         """Check if wait condition is satisfied.
@@ -48,8 +62,8 @@ class FixedStepTicker:
 
     The coroutine manager is ticked from the variable-rate update, so a
     sequence has no inherent notion of the fixed step. This is the shared
-    counter that bridges them: the engine advances it from
-    `Application._fixed_update`, and `WaitForFixedUpdate` watches it.
+    counter that bridges them: `CoroutineManager.notify_fixed_update()`
+    advances the manager's own, and `WaitForFixedUpdate` watches it.
 
     A counter rather than a flag, so two instructions created in the same
     frame both see the next step rather than racing to consume one signal.
@@ -66,21 +80,10 @@ class FixedStepTicker:
         self.count += 1
 
 
-_DEFAULT_FIXED_TICKER = FixedStepTicker()
-"""The ticker used unless one is injected.
-
-Module-level because the fixed step is a genuinely global property of the
-frame loop, in the same spirit as `get_theme()` -- and injectable at both
-ends so a test does not have to reach for it.
-"""
-
-
 class WaitForFrames(WaitInstruction):
     """Wait a fixed number of update ticks.
 
-    The frame-count primitive that was missing: only time and predicate
-    waits existed, so "skip a frame so the thing I just spawned has been
-    laid out" had to be spelled as a `WaitForSeconds` guess.
+    For "skip a frame, so that what I just spawned has been laid out".
 
     Counts the ticks on which the instruction is *examined*, so
     `WaitForFrames(1)` resumes on the next update rather than the current
@@ -98,6 +101,10 @@ class WaitForFrames(WaitInstruction):
         self.frames = frames
         self._remaining = frames
 
+    def begin(self, fixed_steps: FixedStepTicker) -> None:
+        """Count from the whole number of frames."""
+        self._remaining = self.frames
+
     def is_complete(self, dt: float) -> bool:
         """Count down one update.
 
@@ -114,35 +121,41 @@ class WaitForFrames(WaitInstruction):
 class WaitForFixedUpdate(WaitInstruction):
     """Wait until the next fixed-timestep step.
 
-    What a sequence needs to line up with physics: the coroutine manager
-    runs on the variable-rate update, so before this there was no way to
-    synchronise a scripted sequence with the fixed step at all.
+    What a sequence needs to line up with physics, since the coroutine
+    manager runs on the variable-rate update.
 
-    Requires the engine to be advancing the ticker --
-    `Application._fixed_update` does. In a bare harness that never calls
-    `CoroutineManager.notify_fixed_update()`, this never completes, which
-    is the honest behaviour: the step it waits for is not happening.
+    `Application` tells the manager of each fixed step. In a bare harness
+    that never calls `CoroutineManager.notify_fixed_update()`, this never
+    completes: the step it waits for is not happening.
     """
 
     def __init__(self, ticker: FixedStepTicker | None = None) -> None:
         """Initialize the wait.
 
         Args:
-            ticker: The counter to watch. Defaults to the engine-wide one.
+            ticker: The counter to watch. Defaults to that of the manager
+                running the sequence.
         """
-        self._ticker = ticker or _DEFAULT_FIXED_TICKER
+        self._given = ticker
+        self._ticker = ticker or FixedStepTicker()
+        self._start = self._ticker.count
+
+    def begin(self, fixed_steps: FixedStepTicker) -> None:
+        """Wait for the step after this moment."""
+        self._ticker = self._given or fixed_steps
         self._start = self._ticker.count
 
     def is_complete(self, dt: float) -> bool:
         """Whether a fixed step has elapsed since this instruction began.
 
         Args:
-            dt: Unused; this instruction is step-counted, not timed.
+            dt: The seconds passed. Only what `Coroutine.finish` gives
+                matters: in that time a step has come.
 
         Returns:
             True once the ticker has advanced.
         """
-        return self._ticker.count > self._start
+        return self._ticker.count > self._start or dt >= _FINISH_STEP
 
 
 class WaitForSeconds(WaitInstruction):
@@ -156,9 +169,19 @@ class WaitForSeconds(WaitInstruction):
         """Initialize wait instruction.
 
         Args:
-            duration: Time to wait in seconds
+            duration: Time to wait in seconds. Infinity waits until the
+                sequence is stopped.
+
+        Raises:
+            ValueError: If it is not a number, which no time ever reaches.
         """
+        if math.isnan(duration):
+            raise ValueError("cannot wait for NaN seconds")
         self.duration = duration
+        self._elapsed = 0.0
+
+    def begin(self, fixed_steps: FixedStepTicker) -> None:
+        """Count from no time at all."""
         self._elapsed = 0.0
 
     def is_complete(self, dt: float) -> bool:
@@ -207,10 +230,6 @@ class WaitWhile(WaitInstruction):
         return not self.condition()
 
 
-_FINISH_STEP = 1e9
-"""The seconds each step of `Coroutine.finish` is told have passed."""
-
-
 class Coroutine:
     """Wrapper for a coroutine generator.
 
@@ -223,6 +242,7 @@ class Coroutine:
         self,
         generator: Generator[Any, Any, Any],
         owner: Any = None,
+        fixed_ticker: FixedStepTicker | None = None,
     ):
         """Initialize coroutine.
 
@@ -232,11 +252,18 @@ class Coroutine:
                 -- an entity id, a scene, a system. `CoroutineManager.stop_by`
                 takes the same value. Compared by equality, so anything
                 hashable or comparable works.
+            fixed_ticker: What `WaitForFixedUpdate` watches in it. A manager
+                passes its own, and a nested sequence takes its parent's.
         """
         self._generator = generator
+        self._fixed_ticker = fixed_ticker
         self._current_instruction: WaitInstruction | None = None
         self._is_complete = False
+        # Whether the body is paused at a bare `yield`, which returns the time.
         self._awaits_time = False
+        # Whether the generator is closed and the subscribers told, which a
+        # sequence that stops itself must wait for.
+        self._is_settled = False
         self._nested_coroutine: Coroutine | None = None
         self.owner = owner
         self._result: Any = None
@@ -261,31 +288,47 @@ class Coroutine:
 
         Called once, with this coroutine, whether it ran to completion or
         was stopped -- a caller waiting on a sequence needs to hear about
-        either. Read `result` to tell them apart.
+        either. By then the sequence's own cleanup has run. Read `result` to
+        tell the two apart.
 
         Args:
             callback: Called with this coroutine when it finishes.
         """
-        if self._is_complete:
+        if self._is_settled:
             # Already finished; a late subscriber still gets told rather
             # than waiting for an event that cannot come.
             callback(self)
             return
         self._on_complete.append(callback)
 
-    def _finish(self, result: Any = None) -> None:
-        """Mark finished and notify subscribers exactly once.
+    def _finish(self, result: Any) -> None:
+        """Mark a sequence that ran to its end finished, and tell everyone.
 
         Args:
             result: The generator's return value, if it returned one.
+
+        Raises:
+            Exception: The first a subscriber raised, once all were told.
         """
-        if self._is_complete:
-            return
         self._is_complete = True
+        self._is_settled = True
         self._result = result
+        errors = self._notify()
+        for extra in errors[1:]:
+            logger.exception(extra, "Coroutine on_complete callback raised")
+        if errors:
+            raise errors[0]
+
+    def _notify(self) -> list[Exception]:
+        """Call each subscriber once, and return what they raised."""
+        errors: list[Exception] = []
         callbacks, self._on_complete = self._on_complete, []
         for callback in callbacks:
-            callback(self)
+            try:
+                callback(self)
+            except Exception as error:  # noqa: BLE001 - the others still hear
+                errors.append(error)
+        return errors
 
     def update(self, dt: float) -> bool:
         """Update the coroutine.
@@ -301,12 +344,9 @@ class Coroutine:
 
         # Update nested coroutine if active
         if self._nested_coroutine:
-            still_running = self._nested_coroutine.update(dt)
-            if still_running:
+            if self._run_nested(self._nested_coroutine, dt):
                 return True
             # Nested coroutine finished, continue parent in same update
-            self._nested_coroutine = None
-            # Fall through to continue executing
 
         # Check current wait instruction
         if self._current_instruction:
@@ -317,46 +357,63 @@ class Coroutine:
             # Don't return yet - continue executing
 
         # Resume generator (may execute multiple times in one frame)
-        while True:
+        while not self._stopped():
             try:
                 if self._awaits_time:
                     self._awaits_time = False
                     yielded = self._generator.send(dt)
                 else:
                     yielded = next(self._generator)
-
-                # Handle what was yielded
-                if isinstance(yielded, WaitInstruction):
-                    self._current_instruction = yielded
-                    return True
-                elif isinstance(yielded, Coroutine):
-                    self._nested_coroutine = yielded
-                    # Start nested coroutine immediately
-                    still_running = self._nested_coroutine.update(dt)
-                    if still_running:
-                        return True
-                    # Nested completed immediately, continue loop
-                    self._nested_coroutine = None
-                elif isinstance(yielded, Generator):
-                    # Auto-wrap generator in Coroutine
-                    self._nested_coroutine = Coroutine(yielded)
-                    # Start nested coroutine immediately
-                    still_running = self._nested_coroutine.update(dt)
-                    if still_running:
-                        return True
-                    # Nested completed immediately, continue loop
-                    self._nested_coroutine = None
-                else:
-                    # None or other values: pause until next frame. An
-                    # iterator that is not a generator has no `send`.
-                    self._awaits_time = isinstance(self._generator, Generator)
-                    return True
-
             except StopIteration as stop:
+                if self._stopped():
+                    break  # stopped itself, then returned
                 # `.value` is the generator's `return`: the sequence's
                 # result.
                 self._finish(stop.value)
                 return False
+
+            if self._stopped():
+                break  # stopped itself, then yielded
+            # Handle what was yielded
+            if isinstance(yielded, WaitInstruction):
+                yielded.begin(self.fixed_ticker)
+                self._current_instruction = yielded
+                return True
+            if isinstance(yielded, Generator):
+                yielded = Coroutine(yielded)
+            if not isinstance(yielded, Coroutine):
+                # None or other values: pause until next frame. An iterator
+                # that is not a generator has no `send`.
+                self._awaits_time = isinstance(self._generator, Generator)
+                return True
+            # Started at once. If it finishes at once too, go on.
+            if self._run_nested(yielded, dt):
+                return True
+
+        self._settle()
+        return False
+
+    @property
+    def fixed_ticker(self) -> FixedStepTicker:
+        """The fixed steps this sequence can wait for."""
+        if self._fixed_ticker is None:
+            self._fixed_ticker = FixedStepTicker()
+        return self._fixed_ticker
+
+    def _stopped(self) -> bool:
+        """Whether `stop()` was called, maybe by the body that is running."""
+        return self._is_complete
+
+    def _run_nested(self, nested: Coroutine, dt: float) -> bool:
+        """Update a sequence this one waits for; True while it is running."""
+        if nested._fixed_ticker is None:
+            nested._fixed_ticker = self.fixed_ticker
+        self._nested_coroutine = nested
+        if nested.update(dt):
+            # Unless it stopped the sequence that is waiting for it.
+            return not self._stopped()
+        self._nested_coroutine = None
+        return False
 
     def finish(self, max_steps: int = 10_000) -> bool:
         """Run the rest of the sequence now, as when a player skips a scene.
@@ -381,35 +438,38 @@ class Coroutine:
     def stop(self) -> None:
         """Stop the coroutine immediately.
 
-        Closes the underlying generator, so any ``finally`` blocks or
-        context managers open inside the scripted sequence run their
-        cleanup now rather than whenever the generator is garbage
-        collected. Idempotent, and never raises: a generator that swallows
-        the injected ``GeneratorExit`` (by yielding again) is reported and
-        left for the garbage collector.
+        Closes the generator, so any ``finally`` block or context manager
+        open inside the sequence, and in the ones it waits for, runs now.
+        Then the `on_complete` subscribers are told. A sequence that stops
+        itself does both as soon as its body gives way.
+
+        Idempotent, and never raises: an error in the cleanup or in a
+        subscriber is logged, and the rest still happens.
         """
-        # Marked finished first, so `done` is true for any `on_complete`
-        # subscriber this notifies and a stopped sequence cannot be
-        # mistaken for a running one mid-teardown. `result` stays None,
-        # which is how a caller tells "stopped" from "returned".
-        self._finish(None)
+        # `result` stays None, which is how a caller tells "stopped" from
+        # "returned".
+        self._is_complete = True
+        if not getattr(self._generator, "gi_running", False):
+            self._settle()
+
+    def _settle(self) -> None:
+        """Close a stopped sequence, innermost first, and tell subscribers."""
+        if self._is_settled:
+            return
+        self._is_settled = True
+        self._current_instruction = None
         if self._nested_coroutine:
             self._nested_coroutine.stop()
             self._nested_coroutine = None
-        self._current_instruction = None
         closer = getattr(self._generator, "close", None)
-        if closer is None:
-            return
-        if getattr(self._generator, "gi_running", False):
-            # stop() called from inside this coroutine's own body: the frame
-            # is live on our stack and cannot be closed now. It is flagged
-            # complete and dropped next frame; its finally-blocks run at GC.
-            return
-        try:
-            closer()
-        except RuntimeError as exc:
-            # generator ignored GeneratorExit and yielded again
-            logger.exception(exc, "Coroutine generator refused to close on stop()")
+        if closer is not None:
+            try:
+                closer()
+            except Exception as exc:  # noqa: BLE001 - the script's own cleanup
+                # Or it yielded again rather than closing.
+                logger.exception(exc, "Coroutine raised while being stopped")
+        for error in self._notify():
+            logger.exception(error, "Coroutine on_complete callback raised")
 
     @property
     def is_complete(self) -> bool:
@@ -446,9 +506,11 @@ class CoroutineManager:
                 logs the traceback and re-raises after stopping the offender;
                 ``LOG`` logs and carries on; ``IGNORE`` drops it silently.
         """
-        self._coroutines: list[Coroutine] = []
+        # In the order they were started. A dict, so that one is dropped
+        # without searching for it.
+        self._coroutines: dict[Coroutine, None] = {}
         self._error_strategy = error_strategy
-        self._fixed_ticker = _DEFAULT_FIXED_TICKER
+        self._fixed_ticker = FixedStepTicker()
 
     def start_coroutine(
         self,
@@ -468,8 +530,8 @@ class CoroutineManager:
         Returns:
             Coroutine object that can be used to stop it
         """
-        coroutine = Coroutine(generator, owner=owner)
-        self._coroutines.append(coroutine)
+        coroutine = Coroutine(generator, owner=owner, fixed_ticker=self._fixed_ticker)
+        self._coroutines[coroutine] = None
         return coroutine
 
     def stop_by(self, owner: Any) -> int:
@@ -489,21 +551,15 @@ class CoroutineManager:
 
         matched = [c for c in self._coroutines if c.owner == owner]
         for coroutine in matched:
-            coroutine.stop()
-        # Rebuilt rather than removed in a loop, so this is safe to call
-        # from inside a coroutine body during `update()` -- the same reason
-        # `update()` iterates a snapshot.
-        self._coroutines = [c for c in self._coroutines if c.owner != owner]
+            self.stop_coroutine(coroutine)
         return len(matched)
 
     def notify_fixed_update(self) -> None:
         """Record that a fixed-timestep step has elapsed.
 
         Called from the engine's fixed update. The coroutine manager is
-        ticked from the *variable*-rate update, so without this there is no
-        way for a sequence to sync to the fixed step at all -- which is
-        what `WaitForFixedUpdate` needs, and why physics-adjacent scripting
-        had no primitive to wait on.
+        ticked from the *variable*-rate update, so this is how a sequence
+        that yields `WaitForFixedUpdate` hears of a step.
         """
         self._fixed_ticker.advance()
 
@@ -521,17 +577,17 @@ class CoroutineManager:
         Returns:
             True if coroutine was found and stopped
         """
-        if coroutine in self._coroutines:
-            coroutine.stop()
-            self._coroutines.remove(coroutine)
-            return True
-        return False
+        if coroutine not in self._coroutines:
+            return False
+        # Dropped first: its cleanup may start or stop others.
+        del self._coroutines[coroutine]
+        coroutine.stop()
+        return True
 
     def stop_all(self) -> None:
         """Stop all active coroutines."""
-        for coroutine in self._coroutines:
-            coroutine.stop()
-        self._coroutines.clear()
+        for coroutine in list(self._coroutines):
+            self.stop_coroutine(coroutine)
 
     def update(self, dt: float) -> None:
         """Update all active coroutines, dropping the ones that finish.
@@ -544,37 +600,21 @@ class CoroutineManager:
         Args:
             dt: Delta time since last frame
         """
-        snapshot = list(self._coroutines)
-        survivors: list[Coroutine] = []
-        visited = 0
-        try:
-            for coro in snapshot:
-                visited += 1
-                if coro not in self._coroutines:
-                    continue  # stopped mid-frame by an earlier coroutine
-                try:
-                    still_running = coro.update(dt)
-                except Exception:  # noqa: BLE001 - user script; strategy decides
-                    coro.stop()
-                    if self._reraise_coroutine_error(coro):
-                        raise
-                    still_running = False
-                if still_running and coro in self._coroutines:
-                    survivors.append(coro)
-        finally:
-            # Rebuild the live list so it survives a mid-frame re-raise: the
-            # coroutines already kept, then snapshot entries the loop never
-            # reached (RAISE aborted it) that are still live, then any started
-            # during this pass (absent from the snapshot).
-            unvisited = [c for c in snapshot[visited:] if c in self._coroutines]
-            started_this_pass = [c for c in self._coroutines if c not in snapshot]
-            # A late stop_all()/stop_coroutine() from inside a coroutine body
-            # can have flagged an already-kept coroutine complete; drop those.
-            self._coroutines = [
-                c
-                for c in (*survivors, *unvisited, *started_this_pass)
-                if not c.is_complete
-            ]
+        for coro in list(self._coroutines):
+            if coro.done:
+                # Stopped earlier in this pass, or by its own handle.
+                self._coroutines.pop(coro, None)
+                continue
+            try:
+                still_running = coro.update(dt)
+            except Exception:  # noqa: BLE001 - user script; strategy decides
+                coro.stop()
+                self._coroutines.pop(coro, None)
+                if self._reraise_coroutine_error(coro):
+                    raise
+                continue
+            if not still_running:
+                self._coroutines.pop(coro, None)
 
     def _reraise_coroutine_error(self, coroutine: Coroutine) -> bool:
         """Report a coroutine that raised; return True if it must propagate.
@@ -603,7 +643,7 @@ class CoroutineManager:
     @property
     def active_coroutines(self) -> list[Coroutine]:
         """Get list of active coroutines (copy)."""
-        return self._coroutines.copy()
+        return list(self._coroutines)
 
 
 # Convenience functions
@@ -642,7 +682,8 @@ def wait_for_fixed_update(
     """Wait until the next fixed-timestep step.
 
     Args:
-        ticker: The counter to watch; defaults to the engine-wide one.
+        ticker: The counter to watch; defaults to that of the manager running
+            the sequence.
 
     Returns:
         The instruction to yield.

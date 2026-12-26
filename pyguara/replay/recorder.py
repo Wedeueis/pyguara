@@ -13,11 +13,13 @@ from importlib.metadata import PackageNotFoundError, version
 from pyguara import native
 from pyguara.log import get_logger
 from pyguara.replay.types import (
+    FORMAT_VERSION,
     InputEventType,
     InputFrame,
     RecordedInputEvent,
     ReplayData,
     ReplayMetadata,
+    ReplayStart,
     ReplayState,
 )
 
@@ -42,23 +44,6 @@ class ReplayRecorder:
         # When done
         replay_data = recorder.stop_recording()
     """
-
-    # Current replay format version.
-    #
-    # 2 added `controller_id` to gamepad events. Version 1 replays still
-    # load: the field is optional and absent reads as None, which is what a
-    # single-pad session means anyway. The bump is so a *newer* replay is
-    # recognisably newer to an older build rather than silently losing pad
-    # identity.
-    #
-    # 3 added `native_store`, because a replay only reproduces under the
-    # store that recorded it. Versions 1 and 2 still load, with the field
-    # empty -- which reads as "unknown", not as "python", so an old replay
-    # is played rather than refused. There is no way to know what those
-    # ran under, and refusing them would break every existing recording to
-    # protect against a divergence that only exists once a gameplay system
-    # is native.
-    FORMAT_VERSION = 3
 
     try:
         _ENGINE_VERSION = version("pyguara")
@@ -129,7 +114,7 @@ class ReplayRecorder:
         # Initialize data structure
         self._data = ReplayData(
             metadata=ReplayMetadata(
-                version=self.FORMAT_VERSION,
+                version=FORMAT_VERSION,
                 seed=self._seed,
                 start_scene=scene_name,
                 engine_version=self._engine_version,
@@ -170,6 +155,16 @@ class ReplayRecorder:
         )
         return result
 
+    def record_start(self, start: ReplayStart) -> None:
+        """Record where the engine was just before the first frame."""
+        if self._data is not None:
+            self._data.start = start
+
+    @property
+    def is_in_frame(self) -> bool:
+        """Whether a frame has begun and not ended, so events are taken."""
+        return self._state == ReplayState.RECORDING and self._current_frame is not None
+
     def begin_frame(
         self, frame_id: int, timestamp: float, delta_time: float = 0.0
     ) -> None:
@@ -191,17 +186,27 @@ class ReplayRecorder:
             delta_time=delta_time,
         )
 
-    def end_frame(self) -> None:
+    def end_frame(self, simulated_time: float | None = None) -> None:
         """End the current frame and save it.
 
-        Must be called at the end of each game frame.
+        Must be called once the frame's input is all in.
+
+        Args:
+            simulated_time: How much game time the frame goes on to run, or
+                None when it is the frame's `delta_time`.
         """
         if self._state != ReplayState.RECORDING or not self._current_frame:
             return
+        self._current_frame.simulated_time = simulated_time
 
         if self._data:
             self._data.frames.append(self._current_frame)
         self._current_frame = None
+
+    def record_checksum(self, checksum: str) -> None:
+        """Record what the world came to after the last frame that ended."""
+        if self._data is not None and self._data.frames:
+            self._data.frames[-1].checksum = checksum
 
     def record_event(self, event: RecordedInputEvent) -> None:
         """Record an input event in the current frame.
@@ -296,11 +301,16 @@ class ReplayRecorder:
             )
         )
 
-    def record_mouse_move(self, position: tuple[float, float]) -> None:
+    def record_mouse_move(
+        self,
+        position: tuple[float, float],
+        delta: tuple[float, float] = (0.0, 0.0),
+    ) -> None:
         """Record a mouse movement.
 
         Args:
             position: New mouse position.
+            delta: How far it moved.
         """
         self.record_event(
             RecordedInputEvent(
@@ -309,6 +319,48 @@ class ReplayRecorder:
                 code=0,
                 value=0.0,
                 position=position,
+                delta=delta,
+            )
+        )
+
+    def record_mouse_wheel(self, x: float, y: float) -> None:
+        """Record the mouse wheel turning.
+
+        Args:
+            x: How far, to the right.
+            y: How far, away from the user.
+        """
+        self.record_event(
+            RecordedInputEvent(
+                event_type=InputEventType.MOUSE_WHEEL,
+                device="mouse",
+                code=0,
+                value=0.0,
+                delta=(x, y),
+            )
+        )
+
+    def record_text(self, text: str) -> None:
+        """Record text as the platform composed it."""
+        self.record_event(
+            RecordedInputEvent(
+                event_type=InputEventType.TEXT_INPUT,
+                device="keyboard",
+                code=0,
+                value=0.0,
+                text=text,
+            )
+        )
+
+    def record_gamepad_disconnected(self, controller_id: int) -> None:
+        """Record a pad being unplugged."""
+        self.record_event(
+            RecordedInputEvent(
+                event_type=InputEventType.GAMEPAD_DISCONNECTED,
+                device="gamepad",
+                code=0,
+                value=0.0,
+                controller_id=controller_id,
             )
         )
 

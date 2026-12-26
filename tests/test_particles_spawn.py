@@ -150,6 +150,39 @@ class TestSpawn:
         assert batch.source_rects == [None, part]
         assert batch.centered
 
+    def test_each_texture_keeps_its_own_parts(self) -> None:
+        part, other = Rect(8, 8, 16, 16), HeadlessTexture("other", 64, 64)
+        pool = ParticleSystem(4)
+        pool.spawn(SHEET, [Particle(ORIGIN, source_rect=part)])
+        pool.spawn(other, [Particle(ORIGIN), Particle(ORIGIN, source_rect=part)])
+        first, second = pool.batches(1.0, ORIGIN)
+        assert (first.texture, first.source_rects) == (SHEET, [part])
+        assert (second.texture, second.source_rects) == (other, [None, part])
+
+    @pytest.mark.parametrize("rate", [20, 144])
+    def test_drag_and_a_pull_land_in_one_place_at_any_frame_rate(
+        self, rate: int
+    ) -> None:
+        after = []
+        for ticks in (60, rate):
+            pool = ParticleSystem(1)
+            pull = Vector2(0, 300)
+            pool.spawn(
+                SHEET,
+                [Particle(ORIGIN, Vector2(100, 0), 5.0, acceleration=pull, drag=0.6)],
+            )
+            for _ in range(ticks):
+                pool.update(1.0 / ticks)
+            after.append(_slots(pool)[0][:4])
+        assert after[1] == pytest.approx(after[0], abs=0.05)
+
+    @pytest.mark.parametrize("drag", [-0.1, 1.5, math.nan])
+    def test_a_drag_that_is_no_share_is_refused(self, drag: float) -> None:
+        pool = ParticleSystem(4)
+        with pytest.raises(ValueError, match="drag must be from 0 to 1"):
+            pool.spawn(SHEET, [Particle(ORIGIN), Particle(ORIGIN, drag=drag)])
+        assert pool.live_count == 0
+
     def test_what_does_not_fit_is_dropped(self) -> None:
         pool = ParticleSystem(3)
         assert pool.spawn(SHEET, [Particle(ORIGIN)] * 5) == 3
@@ -176,6 +209,13 @@ class TestSpawn:
         pool = ParticleSystem(4)
         with pytest.raises(ValueError, match="rects has 2 entries for 1 particles"):
             pool._native.spawn(0, [(0.0,) * 18], [1, 1])
+
+    def test_a_source_rect_nobody_named_is_refused(self) -> None:
+        pool = ParticleSystem(4)
+        pool._native.spawn(0, [(1.0,) * 18], [3])
+        pool._native.update(1.5)
+        with pytest.raises(ValueError, match="source rect 3, and there are 1"):
+            pool.batches(1.0, ORIGIN)
 
 
 @pytest.mark.parametrize(

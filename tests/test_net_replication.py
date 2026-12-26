@@ -11,13 +11,14 @@ import math
 import random
 import secrets
 import struct
+import zlib
 from dataclasses import dataclass, field
 
 import pytest
 
 from pyguara.common.components import Transform
 from pyguara.common.types import Vector2
-from pyguara.ecs.component import StrictComponent
+from pyguara.ecs.component import BaseComponent
 from pyguara.ecs.entity import Entity
 from pyguara.ecs.manager import EntityManager
 from pyguara.net import (
@@ -52,11 +53,8 @@ BAD_NETWORK = LinkConditions(
 
 
 @dataclass(slots=True)
-class Vitals(StrictComponent):
+class Vitals(BaseComponent):
     current: int = 100
-
-    def __post_init__(self) -> None:
-        StrictComponent.__init__(self)
 
 
 def make_schema() -> ReplicationSchema:
@@ -189,6 +187,13 @@ def assert_converged(game: Game, player: Player, slot: int | None = None) -> Non
     assert player.replication.digests_mismatched == 0
 
 
+def snapshot(tick: int, *records: tuple[int, int, bytes], still: int = 0) -> bytes:
+    """Build a snapshot message of one section, numbered far from the host's own."""
+    packed = [struct.pack("<HH", net_id, mask) + data for net_id, mask, data in records]
+    header = struct.pack("<BIHBB", 0xE1, tick, 40_000, still, len(records))
+    return header + b"".join(packed)
+
+
 def churn(game: Game, rng: random.Random, alive: list[Entity]) -> None:
     """Spawn, kill and move, as a horde does."""
     if rng.random() < 0.3:
@@ -263,14 +268,15 @@ def test_a_tampered_client_state_is_caught_by_the_digest() -> None:
     replication = game.players[0].replication
     assert replication.digests_mismatched == 0
 
-    remote = next(iter(replication._remotes.values()))
-    sample = remote.history[-1]
-    remote.history[-1] = type(sample)(
-        sample.tick, b"tampered", sample.mask, sample.values
+    # A snapshot nobody sent, and then a true hash of what the host has.
+    tick = game.fixed_tick + 1
+    (net_id,) = replication.entities()
+    forged = snapshot(tick, (net_id, 0b10, struct.pack("<H", 1)))
+    replication.handle_message(Channel.SNAPSHOT, forged)
+    crc = zlib.crc32(
+        struct.pack("<H", net_id) + game.replication._by_id[net_id].wire[4:]
     )
-    # Hold the remote's newest record still: `update` keeps comparing it to the next.
-    tampered_tick = sample.tick
-    message = struct.pack("<BIII", 0xE5, tampered_tick, 1, 0)
+    message = struct.pack("<BIIHI", 0xE5, tick, 1, 1, crc)
     replication.handle_message(Channel.SNAPSHOT, message)
 
     assert replication.digests_mismatched == 1
@@ -279,7 +285,7 @@ def test_a_tampered_client_state_is_caught_by_the_digest() -> None:
 def test_a_snapshot_for_an_entity_with_no_spawn_invents_nothing() -> None:
     game = Game(1)
     client = game.players[0].replication
-    record = struct.pack("<BIHH", 0xE1, 100, 77, 0b10) + struct.pack("<H", 5)
+    record = snapshot(100, (77, 0b10, struct.pack("<H", 5)))
 
     client.handle_message(Channel.SNAPSHOT, record)
     client.update(DT)
@@ -297,9 +303,7 @@ def test_a_late_snapshot_cannot_bring_a_dead_enemy_back() -> None:
     client = game.players[0].replication
     assert len(client.entities()) == 1
     net_id = next(iter(client.entities()))
-    late = struct.pack("<BIHH", 0xE1, game.fixed_tick, net_id, 0b10) + struct.pack(
-        "<H", 1
-    )
+    late = snapshot(game.fixed_tick, (net_id, 0b10, struct.pack("<H", 1)))
 
     game.world.remove_entity(enemy.id)
     game.run(0.5)
@@ -319,7 +323,7 @@ def test_an_older_snapshot_does_not_overwrite_a_newer_one() -> None:
     client = game.players[0].replication
     net_id = next(iter(client.entities()))
     before = client.stale_records
-    old = struct.pack("<BIHH", 0xE1, 1, net_id, 0b10) + struct.pack("<H", 999)
+    old = snapshot(1, (net_id, 0b10, struct.pack("<H", 999)))
 
     client.handle_message(Channel.SNAPSHOT, old)
     game.run(0.5)
@@ -496,7 +500,9 @@ def test_a_drop_never_reaches_a_client_that_does_not_own_it_even_on_the_wire() -
     other = next(p for p in game.session.players if game.session.slot_of(p) == 2)
     owner = next(p for p in game.session.players if game.session.slot_of(p) == 1)
     assert [m for m in sent_to[owner] if m[0] == 0xE2]
-    assert not [m for m in sent_to[other] if m[0] in (0xE1, 0xE2, 0xE3)]
+    assert not [m for m in sent_to[other] if m[0] in (0xE2, 0xE3)]
+    # Its snapshots are only the clock.
+    assert {len(m) for m in sent_to[other] if m[0] == 0xE1} == {7}
 
 
 def test_collecting_a_drop_removes_it_only_for_its_owner() -> None:

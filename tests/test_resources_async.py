@@ -402,13 +402,13 @@ class TestDecodePool:
         # Queued but not pumped: the decode was submitted, so the pool is up.
         # The point of the assertion is the *other* direction.
         fresh = _manager(TwoPhaseLoader())
-        assert not fresh._decode_pool.started
+        assert not fresh._loads.pool.started
 
     def test_shutdown_through_the_manager(self) -> None:
         manager = _manager(TwoPhaseLoader())
         _drain(manager, manager.preload([("/x/0.img", Img)]))
         manager.shutdown_decode_pool()
-        assert not manager._decode_pool.started
+        assert not manager._loads.pool.started
 
 
 @pytest.mark.unit

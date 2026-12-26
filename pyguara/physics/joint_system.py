@@ -5,16 +5,8 @@ is what reads it, asks the physics engine to create the matching constraint
 once both connected bodies exist, and tears the constraint down again when
 either entity, its body or the ``Joint`` itself goes away.
 
-Like ``PhysicsSystem``, this is an opt-in system: a game that uses joints
-creates one and ticks it each fixed step, after ``PhysicsSystem.update()`` so
-that both bodies have been registered with the backend.
-
-Usage:
-    joint_system = JointSystem(engine, entity_manager, event_dispatcher)
-
-    def fixed_update(self, fixed_dt: float) -> None:
-        self.physics_system.update(fixed_dt)
-        self.joint_system.update(fixed_dt)
+``Scene.use_physics()`` registers it, before the ``PhysicsSystem``: a joint
+holds from the first step its bodies take.
 """
 
 from typing import Any
@@ -26,6 +18,7 @@ from pyguara.events.dispatcher import EventDispatcher
 from pyguara.log import get_logger
 from pyguara.physics.components import RigidBody
 from pyguara.physics.joints import Joint
+from pyguara.physics.physics_system import PhysicsSystem
 from pyguara.physics.protocols import IPhysicsEngine
 
 logger = get_logger(__name__)
@@ -51,6 +44,7 @@ class JointSystem:
         engine: IPhysicsEngine,
         entity_manager: EntityManager,
         event_dispatcher: EventDispatcher,
+        physics_system: PhysicsSystem | None = None,
     ) -> None:
         """Initialise the joint system and watch its manager for removals.
 
@@ -58,13 +52,17 @@ class JointSystem:
             engine: The physics engine backend.
             entity_manager: EntityManager to resolve target entities.
             event_dispatcher: Unused; removals come from `entity_manager`.
+            physics_system: Asked for the bodies a new joint is to connect.
+                Without it, a joint waits until they have been stepped.
         """
         self._engine = engine
         self._entity_manager = entity_manager
+        self._physics_system = physics_system
         self._handles: dict[str, Any] = {}
 
         entity_manager.subscribe_entity_removed(self._on_entity_removed)
         entity_manager.subscribe_component_removed(RigidBody, self._on_body_removed)
+        entity_manager.subscribe_component_changed(Joint, self._on_joint_changed)
 
     def update(self, delta_time: float) -> None:
         """Create pending constraints and drop ones whose component is gone.
@@ -74,6 +72,7 @@ class JointSystem:
                 once created, is stepped by the engine).
         """
         live_owners: set[str] = set()
+        pending: list[tuple[str, Joint]] = []
 
         for entity in self._entity_manager.get_entities_with(Joint):
             joint = entity.get_component(Joint)
@@ -85,7 +84,17 @@ class JointSystem:
                 self._handles.setdefault(entity.id, joint._joint_handle)
                 continue
 
-            self._try_create(entity.id, joint)
+            pending.append((entity.id, joint))
+
+        synced = False
+        for owner_id, joint in pending:
+            if not synced and self._connects_bodies(owner_id, joint):
+                # A joint takes its bodies as they are, so they have to exist
+                # and be where the game has put them.
+                if self._physics_system is not None:
+                    self._physics_system.sync_kinematic_transforms()
+                synced = True
+            self._try_create(owner_id, joint)
 
         # Reconcile: a handle we still track whose owner no longer carries a
         # matching live Joint (the component was removed) must be released.
@@ -100,6 +109,14 @@ class JointSystem:
                 ):
                     continue
             self._destroy(owner_id)
+
+    def _connects_bodies(self, owner_id: str, joint: Joint) -> bool:
+        """Whether both ends of a joint are entities with a `RigidBody`."""
+        ends = (
+            self._entity_manager.get_entity(i)
+            for i in (owner_id, joint.target_entity_id)
+        )
+        return all(end is not None and end.has_component(RigidBody) for end in ends)
 
     def _try_create(self, owner_id: str, joint: Joint) -> None:
         """Build the constraint if both bodies are ready; otherwise defer.
@@ -137,6 +154,9 @@ class JointSystem:
             joint.damping,
             joint.max_force,
             joint.collide_connected,
+            axis=joint.axis,
+            ratio=joint.ratio,
+            motor_speed=joint.motor_speed,
         )
         if handle is None:
             return
@@ -199,6 +219,11 @@ class JointSystem:
             self._destroy(entity.id)
         self._release_targeting(entity.id)
 
+    def _on_joint_changed(self, entity: Entity, _: Component) -> None:
+        """Release an edited joint's constraint, to be built again as it now is."""
+        if entity.id in self._handles:
+            self._destroy(entity.id)
+
     def _release_targeting(self, target_id: str) -> None:
         """Release the constraints other entities hold on `target_id`."""
         for owner_id in list(self._handles):
@@ -217,6 +242,9 @@ class JointSystem:
         self._entity_manager.unsubscribe_entity_removed(self._on_entity_removed)
         self._entity_manager.unsubscribe_component_removed(
             RigidBody, self._on_body_removed
+        )
+        self._entity_manager.unsubscribe_component_changed(
+            Joint, self._on_joint_changed
         )
         for owner_id in list(self._handles):
             self._destroy(owner_id)

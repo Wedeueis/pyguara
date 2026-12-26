@@ -192,7 +192,7 @@ class TestKeyboardDefaults:
         manager = manager_with(first, second)
         manager.set_focus(second)
 
-        press(manager, keys.TAB, keys.L_SHIFT)
+        press(manager, keys.TAB, keys.MOD_SHIFT)
 
         assert manager.focused_element is first
 

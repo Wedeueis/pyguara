@@ -4,6 +4,7 @@ import contextlib
 import math
 import os
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 import pygame
 
@@ -18,6 +19,7 @@ from pyguara.audio.types import (
     PlayingSoundInfo,
     SoundHandle,
     SpatialAudioConfig,
+    clamp_volume,
     new_sound_handle,
 )
 from pyguara.common.types import Vector2
@@ -63,6 +65,18 @@ def _open_mixer(frequency: int, size: int, channels: int, buffer: int) -> None:
             os.environ[_DRIVER_VARIABLE] = configured
 
 
+@dataclass(slots=True)
+class _Mix:
+    """What a sound was started with, so its volume can be worked out again."""
+
+    sound: pygame.mixer.Sound
+    """Told apart from whatever its channel is recycled for."""
+    gain: float
+    """Base volume times the import gain: all but the bus and the distance."""
+    attenuation: float
+    pan: float
+
+
 class PygameAudioSystem:
     """Pygame implementation for the PyGuara AudioSystem.
 
@@ -99,22 +113,15 @@ class PygameAudioSystem:
         # Bus management
         self._bus_manager = AudioBusManager()
 
-        # Legacy volume properties (backed by bus manager)
-        self._master_volume: float = 1.0
-        self._sfx_volume: float = 1.0
-        self._music_volume: float = 1.0
-
         # Spatial audio configuration
         self._spatial_config = SpatialAudioConfig()
         self._listener_position = Vector2(0, 0)
 
         # Sound tracking for priority management, keyed by the handle the
-        # caller holds. `_handle_sounds` mirrors `_playing_sounds` with the
-        # concrete Sound started for each handle, so a recycled channel can
-        # be told apart from the sound it carried before (see
-        # `is_sound_active`).
+        # caller holds. `_mixes` mirrors `_playing_sounds` with what each was
+        # started with.
         self._playing_sounds: dict[SoundHandle, PlayingSoundInfo] = {}
-        self._handle_sounds: dict[SoundHandle, pygame.mixer.Sound] = {}
+        self._mixes: dict[SoundHandle, _Mix] = {}
         self._shut_down = False
 
         # Clip paths already warned about for loop points this backend
@@ -217,29 +224,29 @@ class PygameAudioSystem:
         pitch: float = 1.0,
         loop_start: float | None = None,
         loop_end: float | None = None,
+        spatial: SpatialAudioConfig | None = None,
     ) -> SoundHandle | None:
         """Play a sound effect with spatial positioning."""
+        heard = spatial if spatial is not None else self._spatial_config
         self._decline_unsupported(clip, loops, pitch, loop_start, loop_end)
 
         # Calculate distance-based attenuation
         distance = math.sqrt(
             (source_pos.x - listener_pos.x) ** 2 + (source_pos.y - listener_pos.y) ** 2
         )
-        attenuation = self._spatial_config.calculate_attenuation(distance)
+        attenuation = heard.calculate_attenuation(distance)
 
         # Don't play if too far away
         if attenuation <= 0.001:
             return None
 
         # Calculate stereo panning
-        pan = self._spatial_config.calculate_pan(source_pos, listener_pos)
-
-        # Play with calculated volume
-        spatial_volume = volume * attenuation
+        pan = heard.calculate_pan(source_pos, listener_pos)
 
         return self._play_sound(
             clip=clip,
-            volume=spatial_volume,
+            volume=volume,
+            attenuation=attenuation,
             loops=loops,
             priority=priority,
             bus=bus,
@@ -258,6 +265,7 @@ class PygameAudioSystem:
         priority: AudioPriority,
         bus: AudioBusType,
         position: Vector2 | None,
+        attenuation: float = 1.0,
         pan: float = 0.0,
         pitch: float = 1.0,
         loop_start: float | None = None,
@@ -268,11 +276,12 @@ class PygameAudioSystem:
 
         Args:
             clip: The clip being played.
-            volume: Base volume before the bus and import gains.
+            volume: Base volume before the distance, bus and import gains.
             loops: Times to loop, -1 for forever.
             priority: Priority for channel stealing.
             bus: The bus to route through.
             position: World position, for a spatial sound.
+            attenuation: How much of it the distance leaves, 0 to 1.
             pan: Stereo pan.
             pitch: Already declined unless a subclass honours it.
             loop_start: Already declined unless a subclass honours it.
@@ -289,7 +298,7 @@ class PygameAudioSystem:
             logger.error("Resource '%s' is not a valid Sound", clip.path)
             return None
 
-        base_volume = max(0.0, min(1.0, volume))
+        base_volume = clamp_volume(volume)
 
         # Per-asset import gain from an AudioMeta sidecar (volume_db), if any.
         import_meta = clip.import_meta
@@ -299,10 +308,7 @@ class PygameAudioSystem:
             else 1.0
         )
 
-        # Calculate effective volume through bus hierarchy
-        bus_name = self._bus_manager.get_bus_for_type(bus)
-        bus_volume = self._bus_manager.get_effective_volume(bus_name)
-        effective_volume = max(0.0, min(1.0, base_volume * import_gain * bus_volume))
+        mix = _Mix(native_sound, base_volume * import_gain, attenuation, pan)
 
         # Find available channel or steal one
         channel = self._get_available_channel(priority)
@@ -316,7 +322,9 @@ class PygameAudioSystem:
             # (ResourceManager caches it), so `sound.set_volume()` for one
             # spatial instance silently rewrites every other one.
             channel.play(native_sound, loops=loops)
-            self._set_channel_volume(channel, effective_volume, pan)
+            self._apply_mix(channel, mix, bus)
+            if self._bus_manager.is_bus_paused(bus):
+                channel.pause()
             channel_id: int = channel.id
         except pygame.error as e:
             logger.error("Error playing sound '%s': %s", clip.path, e, exc_info=True)
@@ -334,7 +342,7 @@ class PygameAudioSystem:
             position=position,
             is_spatial=position is not None,
         )
-        self._handle_sounds[handle] = native_sound
+        self._mixes[handle] = mix
 
         return handle
 
@@ -434,10 +442,31 @@ class PygameAudioSystem:
             left, right = cls._channel_stereo(volume, pan)
             channel.set_volume(left, right)
 
+    def _apply_mix(
+        self, channel: pygame.mixer.Channel, mix: _Mix, bus: AudioBusType
+    ) -> None:
+        """Set a channel to its sound's loudness on a bus, and its pan."""
+        name = self._bus_manager.get_bus_for_type(bus)
+        bus_volume = self._bus_manager.get_effective_volume(name)
+        loudness = min(1.0, mix.gain * mix.attenuation * bus_volume)
+        self._set_channel_volume(channel, loudness, mix.pan)
+
+    def _remix(self) -> None:
+        """Apply the buses' current volumes to everything playing."""
+        for handle, info in list(self._playing_sounds.items()):
+            if self.is_sound_active(handle):
+                with contextlib.suppress(pygame.error):
+                    self._apply_mix(
+                        pygame.mixer.Channel(info.channel_id),
+                        self._mixes[handle],
+                        info.bus,
+                    )
+        pygame.mixer.music.set_volume(self._get_effective_music_volume())
+
     def _forget(self, sound: SoundHandle) -> None:
         """Drop all tracking for a sound that is no longer ours."""
         self._playing_sounds.pop(sound, None)
-        self._handle_sounds.pop(sound, None)
+        self._mixes.pop(sound, None)
 
     def is_sound_active(self, sound: SoundHandle) -> bool:
         """Return True only while the sound this handle refers to is playing.
@@ -445,12 +474,12 @@ class PygameAudioSystem:
         Reaps the tracking tables as a side effect when the sound has ended or
         its channel has been recycled by an unrelated one.
         """
-        expected = self._handle_sounds.get(sound)
+        mix = self._mixes.get(sound)
         info = self._playing_sounds.get(sound)
-        if expected is not None and info is not None:
+        if mix is not None and info is not None:
             try:
                 pg_channel = pygame.mixer.Channel(info.channel_id)
-                if pg_channel.get_busy() and pg_channel.get_sound() is expected:
+                if pg_channel.get_busy() and pg_channel.get_sound() is mix.sound:
                     return True
             except pygame.error:
                 pass
@@ -462,16 +491,11 @@ class PygameAudioSystem:
         info = self._playing_sounds.get(sound)
         if info is None or not self.is_sound_active(sound):
             return
-
-        bus_name = self._bus_manager.get_bus_for_type(info.bus)
-        bus_volume = self._bus_manager.get_effective_volume(bus_name)
-        attenuation = max(0.0, min(1.0, attenuation))
-        effective_volume = info.base_volume * attenuation * bus_volume
-
+        mix = self._mixes[sound]
+        mix.attenuation = clamp_volume(attenuation)
+        mix.pan = pan
         with contextlib.suppress(pygame.error):
-            self._set_channel_volume(
-                pygame.mixer.Channel(info.channel_id), effective_volume, pan
-            )
+            self._apply_mix(pygame.mixer.Channel(info.channel_id), mix, info.bus)
 
     # ========== Basic SFX Control ==========
 
@@ -489,13 +513,39 @@ class PygameAudioSystem:
             pygame.mixer.Channel(info.channel_id).stop()
         self._forget(sound)
 
+    def pause_bus(self, bus: AudioBusType) -> None:
+        """Hold everything on a bus where it is; the master bus holds all."""
+        self._set_paused(bus, True)
+
+    def resume_bus(self, bus: AudioBusType) -> None:
+        """Let what `pause_bus` held go on."""
+        self._set_paused(bus, False)
+
+    def is_bus_paused(self, bus: AudioBusType) -> bool:
+        """Whether a bus is held, by itself or by the master bus."""
+        return self._bus_manager.is_bus_paused(bus)
+
+    def _set_paused(self, bus: AudioBusType, paused: bool) -> None:
+        self._bus_manager.set_bus_paused(bus, paused)
+        for handle, info in list(self._playing_sounds.items()):
+            if self.is_sound_active(handle):
+                channel = pygame.mixer.Channel(info.channel_id)
+                if self._bus_manager.is_bus_paused(info.bus):
+                    channel.pause()
+                else:
+                    channel.unpause()
+        if self._bus_manager.is_bus_paused(AudioBusType.MUSIC):
+            pygame.mixer.music.pause()
+        else:
+            pygame.mixer.music.unpause()
+
     def pause_sfx(self) -> None:
-        """Pause all sound effects."""
-        pygame.mixer.pause()
+        """Pause the SFX bus."""
+        self.pause_bus(AudioBusType.SFX)
 
     def resume_sfx(self) -> None:
-        """Resume all paused sound effects."""
-        pygame.mixer.unpause()
+        """Resume the SFX bus."""
+        self.resume_bus(AudioBusType.SFX)
 
     # ========== Music Control ==========
 
@@ -519,6 +569,8 @@ class PygameAudioSystem:
             loops = -1 if loop else 0
             pygame.mixer.music.play(loops=loops, fade_ms=fade_ms)
             pygame.mixer.music.set_volume(self._get_effective_music_volume())
+            if self._bus_manager.is_bus_paused(AudioBusType.MUSIC):
+                pygame.mixer.music.pause()
         except pygame.error as e:
             logger.error("Failed to play music '%s': %s", path, e, exc_info=True)
 
@@ -565,11 +617,11 @@ class PygameAudioSystem:
 
     def pause_music(self) -> None:
         """Pause the currently playing music."""
-        pygame.mixer.music.pause()
+        self.pause_bus(AudioBusType.MUSIC)
 
     def resume_music(self) -> None:
         """Resume the paused music."""
-        pygame.mixer.music.unpause()
+        self.resume_bus(AudioBusType.MUSIC)
 
     def is_music_playing(self) -> bool:
         """Check if music is currently playing."""
@@ -579,32 +631,27 @@ class PygameAudioSystem:
 
     def set_master_volume(self, volume: float) -> None:
         """Set the global master volume."""
-        self._master_volume = max(0.0, min(1.0, volume))
-        self._bus_manager.set_bus_volume("master", self._master_volume)
-        pygame.mixer.music.set_volume(self._get_effective_music_volume())
+        self.set_bus_volume(AudioBusType.MASTER, volume)
 
     def set_sfx_volume(self, volume: float) -> None:
         """Set the sound effects volume."""
-        self._sfx_volume = max(0.0, min(1.0, volume))
-        self._bus_manager.set_bus_volume("sfx", self._sfx_volume)
+        self.set_bus_volume(AudioBusType.SFX, volume)
 
     def set_music_volume(self, volume: float) -> None:
         """Set the music volume."""
-        self._music_volume = max(0.0, min(1.0, volume))
-        self._bus_manager.set_bus_volume("music", self._music_volume)
-        pygame.mixer.music.set_volume(self._get_effective_music_volume())
+        self.set_bus_volume(AudioBusType.MUSIC, volume)
 
     def get_master_volume(self) -> float:
-        """Get the current master volume."""
-        return self._master_volume
+        """Get the master volume."""
+        return self.get_bus_volume(AudioBusType.MASTER)
 
     def get_sfx_volume(self) -> float:
-        """Get the current SFX volume."""
-        return self._sfx_volume
+        """Get the sound effects volume."""
+        return self.get_bus_volume(AudioBusType.SFX)
 
     def get_music_volume(self) -> float:
-        """Get the current music volume."""
-        return self._music_volume
+        """Get the music volume."""
+        return self.get_bus_volume(AudioBusType.MUSIC)
 
     def _get_effective_music_volume(self) -> float:
         """Calculate effective music volume from bus hierarchy."""
@@ -613,13 +660,10 @@ class PygameAudioSystem:
     # ========== Bus Management ==========
 
     def set_bus_volume(self, bus: AudioBusType, volume: float) -> None:
-        """Set volume for a specific audio bus."""
+        """Set a bus's volume; sounds already playing on it follow."""
         bus_name = self._bus_manager.get_bus_for_type(bus)
         self._bus_manager.set_bus_volume(bus_name, volume)
-
-        # Update music volume if music bus changed
-        if bus in (AudioBusType.MASTER, AudioBusType.MUSIC):
-            pygame.mixer.music.set_volume(self._get_effective_music_volume())
+        self._remix()
 
     def get_bus_volume(self, bus: AudioBusType) -> float:
         """Get the volume of a specific audio bus."""
@@ -628,13 +672,10 @@ class PygameAudioSystem:
         return bus_obj.volume if bus_obj else 1.0
 
     def set_bus_muted(self, bus: AudioBusType, muted: bool) -> None:
-        """Mute or unmute a specific audio bus."""
+        """Mute or unmute a bus; sounds already playing on it follow."""
         bus_name = self._bus_manager.get_bus_for_type(bus)
         self._bus_manager.set_bus_muted(bus_name, muted)
-
-        # Update music if relevant bus
-        if bus in (AudioBusType.MASTER, AudioBusType.MUSIC):
-            pygame.mixer.music.set_volume(self._get_effective_music_volume())
+        self._remix()
 
     def is_bus_muted(self, bus: AudioBusType) -> bool:
         """Check if a bus is muted."""
@@ -698,7 +739,7 @@ class PygameAudioSystem:
         except pygame.error:
             logger.debug("pygame.mixer already torn down", exc_info=True)
         self._playing_sounds.clear()
-        self._handle_sounds.clear()
+        self._mixes.clear()
 
     def update(self) -> None:
         """Do nothing: this mixer needs no attention between plays."""

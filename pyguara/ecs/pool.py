@@ -10,13 +10,13 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from pyguara.ecs.component import StrictComponent
+from pyguara.ecs.component import BaseComponent
 from pyguara.ecs.entity import Entity
 from pyguara.ecs.manager import EntityManager
 
 
 @dataclass(slots=True)
-class Poolable(StrictComponent):
+class Poolable(BaseComponent):
     """Marks an entity as belonging to an `EntityPool`.
 
     A pooled entity's factory must attach this itself -- `EntityPool`
@@ -34,24 +34,14 @@ class Poolable(StrictComponent):
     pool_name: str = ""
     is_active: bool = False
 
-    def __post_init__(self) -> None:
-        """Initialise the StrictComponent state the dataclass __init__ skips.
-
-        Calls the base explicitly rather than via `super()`: with
-        `slots=True` the decorator returns a *new* class, and a zero-argument
-        `super()` still resolves against the discarded original, raising
-        TypeError on every instantiation.
-        """
-        StrictComponent.__init__(self)
-
 
 class EntityPool:
     """Pre-allocates entities once, then hands them out and takes them back.
 
-    Every entity is created once, at construction, via `factory`.
-    `acquire()` and `release()` toggle `Poolable.is_active` and move an
-    entity between the available and active sets; nothing is destroyed.
-    Capacity is fixed: `acquire()` returns `None` once exhausted.
+    Every entity is created once, at construction, via `factory`;
+    `acquire()` and `release()` destroy nothing. `acquire()` returns `None`
+    once every entity is in play. One that is destroyed from outside leaves
+    the pool, which is then that much smaller.
 
     An idle entity is disabled, not stripped. It keeps every component,
     and `EntityManager` excludes it from every query until it is acquired
@@ -79,7 +69,8 @@ class EntityPool:
         """
         self._entity_manager = entity_manager
         self._pool_name = pool_name
-        self._available: list[Entity] = []
+        # Both keyed on entity id, to be left from the middle.
+        self._available: dict[str, Entity] = {}
         # Keyed on entity id for O(1) release; insertion-ordered, which is
         # what keeps `get_active()` in acquisition order.
         self._active: dict[str, Entity] = {}
@@ -94,7 +85,14 @@ class EntityPool:
             # every query for the life of the scene -- see
             # `EntityManager.set_entity_enabled()`.
             entity_manager.set_entity_enabled(entity.id, False)
-            self._available.append(entity)
+            self._available[entity.id] = entity
+        entity_manager.subscribe_entity_removed(self._forget)
+
+    def _forget(self, entity: Entity) -> None:
+        """Drop an entity that was destroyed."""
+        for held in (self._available, self._active):
+            if held.get(entity.id) is entity:
+                del held[entity.id]
 
     def acquire(self) -> Entity | None:
         """Take one entity out of the pool, marking it active.
@@ -105,7 +103,7 @@ class EntityPool:
         """
         if not self._available:
             return None
-        entity = self._available.pop()
+        _, entity = self._available.popitem()
         entity.get_component(Poolable).is_active = True
         self._entity_manager.set_entity_enabled(entity.id, True)
         self._active[entity.id] = entity
@@ -127,7 +125,7 @@ class EntityPool:
         del self._active[entity.id]
         entity.get_component(Poolable).is_active = False
         self._entity_manager.set_entity_enabled(entity.id, False)
-        self._available.append(entity)
+        self._available[entity.id] = entity
 
     def get_active(self) -> list[Entity]:
         """Every entity currently acquired, in acquisition order."""

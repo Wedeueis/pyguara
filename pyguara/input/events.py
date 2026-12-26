@@ -59,6 +59,9 @@ class OnMouseEvent(Event):
     button: int = 0
     is_down: bool = False
     is_motion: bool = False
+    # How far it moved, times the player's `input.mouse_sensitivity`.
+    motion: tuple[float, float] = (0.0, 0.0)
+    modifiers: set[int] = field(default_factory=set)
     timestamp: float = field(default_factory=time.time)
     source: Any = None
     consumed: bool = False
@@ -97,7 +100,11 @@ class GamepadButtonEvent(Event):
 
 @dataclass
 class GamepadAxisEvent(Event):
-    """Fired when a gamepad analog axis changes value."""
+    """Fired when a gamepad analog axis changes value.
+
+    `consumed` is set by a handler that is using the axis, such as the UI for
+    a stick moving the focus. An axis that is used drives actions at 0.
+    """
 
     controller_id: int  # Which controller (0-3)
     axis: GamepadAxis
@@ -105,6 +112,7 @@ class GamepadAxisEvent(Event):
     previous_value: float = 0.0
     timestamp: float = field(default_factory=time.time)
     source: Any = None
+    consumed: bool = False
 
 
 @dataclass

@@ -94,7 +94,9 @@ test for this caught.
 consumed as velocity, not an impulse. It overrides `CharacterBody.velocity`
 directly and suppresses input control for a short window, during which the
 velocity decays back toward zero and gravity keeps acting underneath it —
-an ordinary hit-stun. `examples/guara_falcao`'s `HazardSystem` now calls it,
+an ordinary hit-stun. The decay, like `PlatformerController.acceleration`, is
+given per sixtieth of a second and applied for the time each step covers, so the
+fixed rate does not change how a character feels. `examples/guara_falcao`'s `HazardSystem` now calls it,
 which is what finally gives `Hazard.knockback_force` something to do.
 
 **System ordering** (`GameplayScene.fixed_update()` in `guara_falcao`)
@@ -117,6 +119,25 @@ Two details worth keeping in mind, both handled:
   bisection settling near the answer any more, so there's no reason to
   tolerate one.
 
+## What stops a character
+
+`CharacterMover`'s `move()`, `slide()` and `probe()` take the character's
+`layer`, and are stopped by what a body on that layer would collide with:
+each of the two has to accept the other, and members of one non-zero group
+never do. The movement kits pass their `Collider.layer`. Without a layer,
+every solid stops it.
+
+A one-way collider stops a character only by its solid face
+(`one_way_normal`, up by default). One rising through a platform, walking
+past its end, or already inside it is not stopped; one that comes down on it
+lands. A one-way slope is walked up and down like any other. A
+`MovingSolid` that is one-way pushes only out of that face, and one whose
+layer does not collide with a character's neither carries nor pushes it.
+
+The box is level however the entity is turned. `character_bounds()` in
+`pyguara/physics/bounds.py` gives it, and `collider_bounds()` the box around
+a collider turned with its entity.
+
 ## Where these live
 
 `CharacterMover` is **core**: axis-separated sweep-and-resolve, no gravity
@@ -133,9 +154,10 @@ game's. Neither belongs to the other, and core belongs to both.
 A character that something else steps, such as a player controller or network
 prediction calling `step_body` itself, sets `TopDownBody.moved_elsewhere`. `TopDownSystem`
 then leaves its movement alone, so it isn't moved twice, and it still takes part in
-separation. Separation pushes positions directly, so it can push an actor into a wall;
-for a crowd in a level, give the actors a separation force instead (`FlockingSystem`'s
-does this) and leave `separation_radius` at zero.
+separation. Separation moves positions directly, and stops at the same solids the actor
+walks into; for a crowd that should flow rather than be nudged apart, give the actors a
+separation force instead (`FlockingSystem`'s does this) and leave `separation_radius` at
+zero.
 
 Import them from the kit, and register the component yourself if you want
 it in prefabs — core does not register a kit's components:
@@ -161,7 +183,7 @@ container.get(ComponentRegistry).register(PlatformerController)
   8-directional motion and actor-vs-actor soft separation
 - `pyguara/physics/tilemap.py` — collider merging, and why interior faces
   mattered even before the mover
-- `pyguara/physics/debug_draw.py` — collider outlines (F1 in
+- `pyguara/graphics/collider_debug.py` — collider outlines (F1 in
   `guara_falcao`); the platformer's probe overlay is
   `kits/platformer_movement/debug_draw.py`, composed alongside it
 - `tests/integration/test_character_mover.py` — the no-penetration property,
@@ -179,7 +201,7 @@ drop up to `n` pixels for each pixel it walks, so it stays on the ground
 along a slope and steps onto a low kerb. `PlatformerController.step_height`
 is 2: slopes up to 63 degrees. Steeper is a wall, and 0 turns it off.
 
-Build a slope from a `Collider` with `ShapeType.POLYGON` and `points`, or a
+Build a slope from `Collider.polygon(points)`, or a
 sloped tile shape in Tiled. Horizontal speed is the same on a slope as on
 the flat.
 

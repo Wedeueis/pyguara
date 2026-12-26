@@ -219,7 +219,7 @@ class MenuScene(_AtmosphericScene):
 
     def render(self, world_renderer: IRenderer, ui_renderer: UIRenderer) -> None:
         """Draw the coiling snake, the title, and the storm over both."""
-        if not self.is_visible or self.atmosphere is None or self.camera is None:
+        if not self.is_visible or self.atmosphere is None:
             return
 
         atmosphere = self.atmosphere
@@ -513,7 +513,7 @@ class GameScene(_AtmosphericScene):
 
     def render(self, world_renderer: IRenderer, ui_renderer: UIRenderer) -> None:
         """Draw the arena, then drive the lighting half of the pipeline."""
-        if not self.is_visible or self.atmosphere is None or self.camera is None:
+        if not self.is_visible or self.atmosphere is None:
             return
 
         atmosphere = self.atmosphere
@@ -732,7 +732,7 @@ class GameOverScene(_AtmosphericScene):
 
     def render(self, world_renderer: IRenderer, ui_renderer: UIRenderer) -> None:
         """Draw the empty arena and the final score."""
-        if not self.is_visible or self.atmosphere is None or self.camera is None:
+        if not self.is_visible or self.atmosphere is None:
             return
 
         atmosphere = self.atmosphere

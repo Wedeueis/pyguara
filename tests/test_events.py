@@ -557,6 +557,25 @@ def test_package_reexports_the_public_surface() -> None:
         assert hasattr(events, name), name
 
 
+def test_the_protocol_offers_all_the_dispatcher_does() -> None:
+    """A game's own dispatcher, typed by the protocol, can stand in for it."""
+    import inspect
+
+    from pyguara.events import IEventDispatcher
+
+    def surface(cls: type) -> dict[str, list[tuple[str, object, object]]]:
+        return {
+            name: [
+                (p.name, p.kind, p.default)
+                for p in inspect.signature(member).parameters.values()
+            ]
+            for name, member in vars(cls).items()
+            if not name.startswith("_") and inspect.isfunction(member)
+        }
+
+    assert surface(IEventDispatcher) == surface(EventDispatcher)
+
+
 # -- Event dataclasses --
 
 

@@ -41,7 +41,7 @@ _TICK = 1 / 60
 def _dog(em: EntityManager, pos: Vector2, role: PackRole = PackRole.FLANKER) -> Entity:
     entity = em.create_entity()
     entity.add_component(Transform(position=pos))
-    entity.add_component(PackMember(role=role, dog_id=entity.id))
+    entity.add_component(PackMember(role=role, member_id=entity.id))
     entity.add_component(DogState())
     return entity
 

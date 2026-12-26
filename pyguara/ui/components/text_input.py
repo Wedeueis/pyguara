@@ -1,5 +1,6 @@
 """Keyboard input component."""
 
+import sys
 from collections.abc import Callable
 
 from pyguara.common.types import Color, Rect, Vector2
@@ -20,8 +21,8 @@ The rate most desktop toolkits settle on. Fast enough to read as a
 cursor, slow enough not to be a strobe.
 """
 
-_SHIFT = frozenset({keys.L_SHIFT, keys.R_SHIFT})
-_CTRL = frozenset({keys.L_CTRL, keys.R_CTRL})
+_SHORTCUT = keys.MOD_GUI if sys.platform == "darwin" else keys.MOD_CTRL
+"""What is held for copy, cut, paste and select all: Command on a Mac."""
 
 
 class TextInput(Widget):
@@ -146,10 +147,13 @@ class TextInput(Widget):
         if not self.has_selection:
             return False
         start, end = self.selection
-        self.selection_anchor = None
-        self.cursor = start
-        self._replace(self.text[:start] + self.text[end:])
+        self._replace(self.text[:start] + self.text[end:], start)
         return True
+
+    @property
+    def _editable(self) -> bool:
+        """Whether typing reaches this field."""
+        return self.active and self.enabled and self.visible
 
     # --- editing --------------------------------------------------------
 
@@ -167,16 +171,14 @@ class TextInput(Widget):
             True if anything was inserted, so a caller can tell whether the
             event was consumed.
         """
-        if not self.active or not text:
+        if not self._editable or not text:
             return False
-        self._delete_selection()
-        room = self.max_length - len(self.text)
-        if room <= 0:
+        start, end = self.selection
+        before, after = self.text[:start], self.text[end:]
+        addition = text[: max(0, self.max_length - len(before) - len(after))]
+        if not addition:
             return False
-        addition = text[:room]
-        at = self.cursor
-        self._replace(self.text[:at] + addition + self.text[at:])
-        self.cursor = at + len(addition)
+        self._replace(before + addition + after, start + len(addition))
         self._show_caret()
         return True
 
@@ -190,23 +192,25 @@ class TextInput(Widget):
             text: The new contents, truncated to `max_length`.
         """
         trimmed = text[: self.max_length]
-        self.selection_anchor = None
-        self.cursor = min(self.cursor, len(trimmed))
         if trimmed == self.text:
+            self.selection_anchor = None
             return
-        self.cursor = len(trimmed)
-        self._replace(trimmed)
+        self._replace(trimmed, len(trimmed))
 
-    def _replace(self, text: str) -> None:
-        """Set the value without touching the caret, and notify.
+    def _replace(self, text: str, cursor: int) -> None:
+        """Set the value and the caret, drop the selection, and notify.
+
+        In that order, so `on_change` sees the field as it now is, once.
 
         Args:
             text: The new contents, already truncated.
+            cursor: Where the caret goes in them.
         """
+        self.selection_anchor = None
+        self.cursor = cursor
         if text == self.text:
             return
         self.text = text
-        self.cursor = min(self.cursor, len(text))
         self.invalidate_layout()
         if self.on_change is not None:
             self.on_change(text)
@@ -264,19 +268,20 @@ class TextInput(Widget):
 
         Args:
             key_code: The physical key.
-            modifiers: Key codes of the modifiers held.
+            modifiers: The modifiers held, as `keys.MOD_SHIFT` and the rest.
 
         Returns:
             True if the key was consumed. Returning False for an unknown
             key is what lets Tab still move the focus out of the field.
         """
-        if not self.active:
+        if not self._editable:
             return False
 
-        shift = bool(modifiers & _SHIFT)
-        ctrl = bool(modifiers & _CTRL)
+        shift = keys.MOD_SHIFT in modifiers
+        # AltGr arrives as Ctrl with Alt, and types a letter.
+        shortcut = _SHORTCUT in modifiers and keys.MOD_ALT not in modifiers
 
-        if ctrl:
+        if shortcut:
             if key_code == keys.A:
                 self.select_all()
                 return True
@@ -341,27 +346,34 @@ class TextInput(Widget):
         if direction < 0:
             if at == 0:
                 return
-            self._replace(self.text[: at - 1] + self.text[at:])
-            self.cursor = at - 1
+            self._replace(self.text[: at - 1] + self.text[at:], at - 1)
         else:
             if at >= len(self.text):
                 return
-            self._replace(self.text[:at] + self.text[at + 1 :])
-            self.cursor = at
+            self._replace(self.text[:at] + self.text[at + 1 :], at)
         self._show_caret()
 
     # --- mouse ----------------------------------------------------------
 
     def handle_event(
-        self, event_type: UIEventType, position: Vector2, key_code: int = 0
+        self, event_type: UIEventType, position: Vector2, button: int = 0
     ) -> bool:
         """Handle focus and mouse selection.
 
         Key presses arrive through `handle_key` instead; see
-        `KeyboardEditable`.
+        `KeyboardEditable`. A field that is hidden or disabled still hears
+        that it lost the focus or the mouse button, and nothing else.
         """
+        if not (self.visible and self.enabled) and event_type not in (
+            UIEventType.FOCUS_LOST,
+            UIEventType.MOUSE_UP,
+        ):
+            return False
+
         if event_type == UIEventType.MOUSE_DOWN:
-            inside = self._contains(position)
+            if button != 1:
+                return False
+            inside = self.contains(position)
             self.active = inside
             if inside:
                 self._dragging = True
@@ -393,20 +405,6 @@ class TextInput(Widget):
             return True
 
         return False
-
-    def _contains(self, position: Vector2) -> bool:
-        """Whether `position` is inside the field.
-
-        Args:
-            position: A point in screen coordinates.
-
-        Returns:
-            True if inside.
-        """
-        return (
-            self.rect.x <= position.x <= self.rect.x + self.rect.width
-            and self.rect.y <= position.y <= self.rect.y + self.rect.height
-        )
 
     def _index_at(self, screen_x: float) -> int:
         """Resolve a screen x coordinate to a caret index.

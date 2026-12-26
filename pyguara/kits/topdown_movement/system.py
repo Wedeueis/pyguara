@@ -16,7 +16,7 @@ from pyguara.common.spatial import SpatialHash
 from pyguara.common.types import Vector2
 from pyguara.ecs.manager import EntityManager
 from pyguara.kits.topdown_movement.body import TopDownBody
-from pyguara.physics.bounds import collider_bounds, local_bounds
+from pyguara.physics.bounds import character_bounds, local_bounds
 from pyguara.physics.character_mover import SKIN, CharacterMover
 from pyguara.physics.components import Collider
 from pyguara.physics.protocols import IPhysicsEngine
@@ -58,7 +58,7 @@ def step_body(
     """
     # The collider's centre, not the entity's origin: `offset` moves the box the
     # mover sweeps, and is subtracted again on the way out.
-    centre, half_extents = collider_bounds(transform, collider, _DEFAULT_HALF_EXTENTS)
+    centre, half_extents = character_bounds(transform, collider, _DEFAULT_HALF_EXTENTS)
     collider_offset = collider.offset if collider else Vector2(0.0, 0.0)
     result = mover.move(
         centre,
@@ -66,18 +66,20 @@ def step_body(
         body.velocity * delta_time,
         body._remainder,
         entity_id,
+        layer=collider.layer if collider else None,
     )
-    transform.position = result.position - collider_offset
+    transform.world_position = result.position - collider_offset
     before, body._remainder = body._remainder, result.remainder
     if result.hit_x or result.hit_y:
         # From where it was put, as the batched step has it: the same last bit.
-        made = transform.position + collider_offset - centre
+        made = transform.world_position + collider_offset - centre
         _slide(
             mover,
             entity_id,
             body,
             transform,
             half_extents,
+            collider,
             collider_offset,
             before.x + body.velocity.x * delta_time - made.x if result.hit_x else 0.0,
             before.y + body.velocity.y * delta_time - made.y if result.hit_y else 0.0,
@@ -90,15 +92,20 @@ def _slide(
     body: TopDownBody,
     transform: Transform,
     half_extents: Vector2,
+    collider: Collider | None,
     offset: Vector2,
     lost_x: float,
     lost_y: float,
 ) -> None:
     """Spend the motion a solid stopped along it, where it is diagonal."""
     position, unspent = mover.slide(
-        transform.position + offset, half_extents, Vector2(lost_x, lost_y), entity_id
+        transform.world_position + offset,
+        half_extents,
+        Vector2(lost_x, lost_y),
+        entity_id,
+        collider.layer if collider else None,
     )
-    transform.position = position - offset
+    transform.world_position = position - offset
     remainder = body._remainder
     body._remainder = Vector2(
         unspent.x if lost_x else remainder.x, unspent.y if lost_y else remainder.y
@@ -180,8 +187,8 @@ class TopDownSystem:
         have put it, to the bit. The engine only answers while every solid is
         static, so the order bodies are stepped in cannot matter.
 
-        A body is left for `step_body` if its centre is not a pair of floats,
-        or its velocity or remainder is not a plain `float` or `int` (a NumPy
+        A body is left for `step_body` if its transform has a parent, its
+        centre is not a pair of floats, or its velocity or remainder is not a plain `float` or `int` (a NumPy
         scalar, say): the ordinary path computes in the body's own types, and
         a native double cannot.
 
@@ -211,7 +218,8 @@ class TopDownSystem:
             velocity = body.velocity
             remainder = body._remainder
             if (
-                type(centre_x) is not float
+                transform.parent is not None
+                or type(centre_x) is not float
                 or type(centre_y) is not float
                 or type(velocity[0]) not in _PLAIN_NUMBERS
                 or type(velocity[1]) not in _PLAIN_NUMBERS
@@ -233,6 +241,7 @@ class TopDownSystem:
                     remainder[0],
                     remainder[1],
                     entity_id,
+                    collider.layer if collider else None,
                 )
             )
             batched.append(entry)
@@ -265,6 +274,7 @@ class TopDownSystem:
                     body,
                     transform,
                     Vector2(row[4], row[5]),
+                    entry[3],
                     Vector2(row[2], row[3]),
                     asked_x - made_x if hit_x else 0.0,
                     asked_y - made_y if hit_y else 0.0,
@@ -274,54 +284,94 @@ class TopDownSystem:
     def _separate_actors(self) -> None:
         """Push every overlapping, separation-enabled actor pair apart.
 
-        Each pair is resolved once: a candidate is skipped once its id
-        stops sorting after the entity currently being processed, since
-        that pair was already handled (or will be) from the other side.
+        Each pair is resolved once, from the one whose id sorts first.
         """
+        actors: dict[str, tuple[TopDownBody, Transform, Collider | None]] = {}
         for entity in self._entity_manager.get_entities_with(
             TopDownBody, Transform, SpatialTracked
         ):
             body = entity.get_component(TopDownBody)
             if body.separation_radius <= 0:
                 continue
-            transform = entity.get_component(Transform)
+            collider = (
+                entity.get_component(Collider)
+                if entity.has_component(Collider)
+                else None
+            )
+            actors[entity.id] = body, entity.get_component(Transform), collider
+        # The index finds centres, so a search has to reach the widest actor
+        # that could be touching.
+        largest = max(
+            (body.separation_radius for body, _, _ in actors.values()), default=0.0
+        )
+        # Where each actor that has been pushed was before any of it.
+        start: dict[str, Vector2] = {}
 
+        for actor_id, (body, transform, _) in actors.items():
+            radius = body.separation_radius
             # Sorted: the index answers in set order, which string hashing
             # changes per process, and each push moves what the next one
             # sees. Unsorted, a seeded game wouldn't repeat.
             for other_id in sorted(
                 self._spatial_index.query_radius(
-                    transform.world_position, body.separation_radius * 2
+                    transform.world_position, radius + largest
                 )
             ):
-                if other_id <= entity.id:
+                if other_id <= actor_id or other_id not in actors:
                     continue
-                other = self._entity_manager.get_entity(other_id)
-                if other is None or not other.has_component(TopDownBody):
+                other_body, other_transform, _ = actors[other_id]
+                at, other_at = transform.world_position, other_transform.world_position
+                offset = other_at - at
+                distance = offset.magnitude
+                overlap = radius + other_body.separation_radius - distance
+                if overlap <= 0:
                     continue
-                other_body = other.get_component(TopDownBody)
-                if other_body.separation_radius <= 0:
-                    continue
-
-                self._push_apart(
-                    transform,
-                    other.get_component(Transform),
-                    body.separation_radius,
-                    other_body.separation_radius,
+                direction = (
+                    offset.normalize()
+                    if distance > 1e-6
+                    else _DEGENERATE_PUSH_DIRECTION
                 )
+                push = direction * (overlap / 2)
+                start.setdefault(actor_id, at)
+                start.setdefault(other_id, other_at)
+                transform.world_position = at - push
+                other_transform.world_position = other_at + push
 
-    @staticmethod
-    def _push_apart(
-        a: Transform, b: Transform, radius_a: float, radius_b: float
+        for actor_id, position in start.items():
+            _, transform, collider = actors[actor_id]
+            self._stop_at_solids(actor_id, transform, collider, position)
+
+    def _stop_at_solids(
+        self,
+        entity_id: str,
+        transform: Transform,
+        collider: Collider | None,
+        start: Vector2,
     ) -> None:
-        """Move `a` and `b` apart by half their overlap each, if they overlap."""
-        offset = b.position - a.position
-        distance = offset.magnitude
-        overlap = radius_a + radius_b - distance
-        if overlap <= 0:
-            return
-        direction = (
-            offset.normalize() if distance > 1e-6 else _DEGENERATE_PUSH_DIRECTION
+        """Take back what of a push the solids do not allow.
+
+        Args:
+            entity_id: The actor.
+            transform: Holds where it was pushed to, and receives the result.
+            collider: Its collider, or None to use the default box.
+            start: Where it was before.
+        """
+        centre, half_extents = character_bounds(
+            transform, collider, _DEFAULT_HALF_EXTENTS
         )
-        a.position -= direction * (overlap / 2)
-        b.position += direction * (overlap / 2)
+        push = transform.world_position - start
+        layer = collider.layer if collider else None
+        # A push shorter than the box passes over nothing it does not touch
+        # where it ends, so the end is all there is to look at.
+        if (
+            abs(push.x) <= 2 * half_extents.x
+            and abs(push.y) <= 2 * half_extents.y
+            and self._mover.fits(centre, half_extents, push, entity_id, layer)
+        ):
+            return
+        came_from = centre - push
+        result = self._mover.move(
+            came_from, half_extents, push, entity_id=entity_id, layer=layer
+        )
+        if result.hit_x or result.hit_y:
+            transform.world_position = start + (result.position - came_from)

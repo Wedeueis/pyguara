@@ -62,11 +62,14 @@ class AudioSourceSystem:
         self._entity_manager = entity_manager
         self._audio_system = audio_system
         self._resource_manager = resource_manager
-        self._spatial_config = SpatialAudioConfig()
+        # None follows the audio system's own.
+        self._spatial_config: SpatialAudioConfig | None = None
         self._listener_position = Vector2(0, 0)
         self._clip_cache: dict[str, AudioClip] = {}
-        # The spatial configuration for each `max_distance` in use.
+        # The spatial configuration for each `max_distance` in use, and what
+        # they were made from.
         self._ranges: dict[float, SpatialAudioConfig] = {}
+        self._ranged: SpatialAudioConfig | None = None
 
         entity_manager.subscribe_entity_removed(self._on_entity_removed)
         entity_manager.subscribe_component_removed(AudioSource, self._on_source_removed)
@@ -87,13 +90,12 @@ class AudioSourceSystem:
         return self._listener_position
 
     def set_spatial_config(self, config: SpatialAudioConfig) -> None:
-        """Set the spatial audio configuration.
+        """Set how this scene's sources and emitters fade with distance.
 
         Args:
-            config: Spatial audio settings.
+            config: What to use in place of the audio system's own.
         """
         self._spatial_config = config
-        self._ranges.clear()
 
     def update(self, dt: float) -> None:
         """Update all audio sources.
@@ -103,6 +105,11 @@ class AudioSourceSystem:
         """
         # Update listener position from AudioListener entities
         self._update_listener_position()
+
+        shared = self._spatial_config or self._audio_system.get_spatial_config()
+        if shared is not self._ranged:
+            self._ranged = shared
+            self._ranges.clear()
 
         # Process AudioSource components
         self._process_audio_sources()
@@ -186,6 +193,7 @@ class AudioSourceSystem:
                         transform.world_position,
                         self._listener_position,
                         volume=emitter.volume,
+                        spatial=self._ranged,
                     )
                 else:
                     self._audio_system.play_sfx(clip, volume=emitter.volume)
@@ -224,6 +232,7 @@ class AudioSourceSystem:
                 loops=loops,
                 priority=source.priority,
                 pitch=source.pitch,
+                spatial=self._range(source.max_distance),
             )
         else:
             source._handle = self._audio_system.play_sfx(
@@ -234,7 +243,12 @@ class AudioSourceSystem:
                 pitch=source.pitch,
             )
 
-        logger.debug(f"Started audio source: {source.clip_path}")
+        if source._handle is not None:
+            logger.debug(f"Started audio source: {source.clip_path}")
+        elif not source.loop:
+            # Out of earshot, or no voice free. A loop is tried again until it
+            # can be heard; a one-shot's moment has passed.
+            source._is_playing = False
 
     def _stop_source(self, source: AudioSource) -> None:
         """Stop an audio source.
@@ -277,7 +291,7 @@ class AudioSourceSystem:
         """
         found = self._ranges.get(max_distance)
         if found is None:
-            shared = self._spatial_config
+            shared = self._ranged or SpatialAudioConfig()
             found = self._ranges[max_distance] = replace(
                 shared,
                 max_distance=max_distance,
@@ -301,7 +315,7 @@ class AudioSourceSystem:
             try:
                 from pyguara.resources.types import AudioClip
 
-                clip = self._resource_manager.load(path, AudioClip)  # type: ignore[type-abstract]
+                clip = self._resource_manager.load(path, AudioClip)
                 self._clip_cache[path] = clip
                 return clip
             except Exception as e:

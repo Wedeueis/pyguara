@@ -227,3 +227,11 @@ class TestItIsStillTheTupleItWas:
     def test_it_is_immutable(self) -> None:
         with pytest.raises(AttributeError):
             Vector2(1, 2).x = 3  # type: ignore[misc]
+
+
+@pytest.mark.parametrize("value", [0.0, -0.0, 2.5, -3.5, 2.0**53 + 2, 1e300, -1e20])
+def test_whole_coordinates_of_any_size_are_exact(value: float) -> None:
+    vector = Vector2(value, -value)
+    assert vector.int_tuple == (round(value), round(-value))
+    assert vector.to_int_tuple() == (int(value), int(-value))
+    assert all(type(whole) is int for whole in vector.int_tuple)

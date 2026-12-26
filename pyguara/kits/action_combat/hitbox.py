@@ -14,12 +14,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from pyguara.ecs.component import StrictComponent
+from pyguara.ecs.component import BaseComponent
 from pyguara.kits.stats.damage_type import DamageType
 
 
 @dataclass(slots=True)
-class Hitbox(StrictComponent):
+class Hitbox(BaseComponent):
     """Combat metadata for a `TriggerVolume`-carrying attack entity.
 
     Attributes:
@@ -31,9 +31,11 @@ class Hitbox(StrictComponent):
         team: This attack's side. `HitboxSystem` refuses to damage a
             `Hurtbox` sharing the same non-None team -- friendly fire is
             never possible for two boxes both explicitly on a side. `None`
-            (the default) means "hits everyone", including other `None`
-            hurtboxes.
-        attacker: Entity id to record as `DamageDealt.attacker`, if any.
+            (the default) means "hits everyone" but the attacker, including
+            other `None` hurtboxes.
+        attacker: Entity id to record as `DamageDealt.attacker`, if any. It
+            is never hit by its own attack, and nor is what owns this
+            entity.
         pierce_fraction: Forwarded to `apply_damage()`.
         invincibility_duration: Forwarded to `apply_damage()`.
     """
@@ -45,13 +47,3 @@ class Hitbox(StrictComponent):
     attacker: str | None = None
     pierce_fraction: float = 0.0
     invincibility_duration: float = 0.0
-
-    def __post_init__(self) -> None:
-        """Initialise the StrictComponent state the dataclass __init__ skips.
-
-        Calls the base explicitly rather than via `super()`: with
-        `slots=True` the decorator returns a *new* class, and a zero-argument
-        `super()` still resolves against the discarded original, raising
-        TypeError on every instantiation.
-        """
-        StrictComponent.__init__(self)

@@ -19,7 +19,7 @@ import pytest
 from pyguara.common.components import Transform
 from pyguara.common.spatial import SpatialHash
 from pyguara.common.types import Vector2
-from pyguara.ecs.component import StrictComponent
+from pyguara.ecs.component import BaseComponent
 from pyguara.ecs.entity import Entity
 from pyguara.ecs.manager import EntityManager
 from pyguara.events.dispatcher import EventDispatcher
@@ -79,11 +79,8 @@ NEUTRAL = Move()
 
 
 @dataclass(slots=True)
-class Vitals(StrictComponent):
+class Vitals(BaseComponent):
     current: int = 100
-
-    def __post_init__(self) -> None:
-        StrictComponent.__init__(self)
 
 
 def velocity_of(command: Move) -> Vector2:

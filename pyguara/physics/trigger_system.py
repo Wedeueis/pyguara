@@ -10,7 +10,7 @@ from pyguara.common.types import Vector2
 from pyguara.ecs.entity import Entity
 from pyguara.ecs.manager import EntityManager
 from pyguara.events.dispatcher import EventDispatcher
-from pyguara.physics.bounds import collider_bounds
+from pyguara.physics.bounds import character_bounds
 from pyguara.physics.components import Collider, RigidBody
 from pyguara.physics.events import (
     OnTriggerEnter,
@@ -18,6 +18,7 @@ from pyguara.physics.events import (
     OnVolumeEnter,
     OnVolumeExit,
 )
+from pyguara.physics.physics_system import PhysicsSystem
 from pyguara.physics.protocols import IPhysicsEngine
 from pyguara.physics.trigger_volume import EntityTags, TriggerVolume
 from pyguara.physics.types import BodyType
@@ -38,6 +39,7 @@ class TriggerSystem:
         entity_manager: EntityManager,
         event_dispatcher: EventDispatcher,
         physics_engine: IPhysicsEngine | None = None,
+        physics_system: PhysicsSystem | None = None,
     ):
         """Initialize the trigger system.
 
@@ -46,10 +48,13 @@ class TriggerSystem:
             event_dispatcher: Where trigger events come from and go to.
             physics_engine: Asked which volumes a character without a body is
                 in. Without it, only bodies are seen.
+            physics_system: Asked to bring the volumes up to date before the
+                engine is. Without it, a new or moved one is a tick late.
         """
         self._entity_manager = entity_manager
         self._event_dispatcher = event_dispatcher
         self._engine = physics_engine
+        self._physics_system = physics_system
 
         # Everything overlapping each volume, active or not and whatever its
         # tags, so switching one on finds who is there. A dict for its order.
@@ -100,6 +105,7 @@ class TriggerSystem:
     def _follow_characters(self, engine: IPhysicsEngine, volumes: set[str]) -> None:
         """Report the characters without a body that came into or left a volume."""
         found: dict[str, set[str]] = {}
+        synced = self._physics_system is None
         if volumes:
             for entity in self._entity_manager.get_entities_with(
                 Collider, Transform, without=(RigidBody,)
@@ -107,7 +113,10 @@ class TriggerSystem:
                 collider = entity.get_component(Collider)
                 if collider.is_sensor:
                     continue
-                centre, half_extents = collider_bounds(
+                if not synced and self._physics_system is not None:
+                    self._physics_system.sync_kinematic_transforms()
+                    synced = True
+                centre, half_extents = character_bounds(
                     entity.get_component(Transform), collider, Vector2(0, 0)
                 )
                 inside = engine.sensors_in_box(centre, half_extents, collider.layer)
@@ -134,6 +143,7 @@ class TriggerSystem:
         collider = Collider(
             shape_type=trigger_volume.shape_type,
             dimensions=trigger_volume.dimensions.copy(),
+            points=list(trigger_volume.points),
             is_sensor=True,  # Critical: must be a sensor
         )
 
@@ -200,6 +210,14 @@ class TriggerSystem:
         self._event_dispatcher.dispatch(
             OnVolumeExit(event.trigger_entity, event.other_entity, source=self)
         )
+
+    def cleanup(self) -> None:
+        """Stop listening for overlaps, and forget those there are."""
+        self._event_dispatcher.unsubscribe(OnTriggerEnter, self._on_trigger_enter)
+        self._event_dispatcher.unsubscribe(OnTriggerExit, self._on_trigger_exit)
+        self._touching.clear()
+        self._was_active.clear()
+        self._swept.clear()
 
     def clear_all_triggers(self) -> None:
         """Clear all entities from all trigger volumes.

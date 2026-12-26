@@ -264,3 +264,60 @@ def test_random_changes_agree_with_a_list() -> None:
         assert table.ids.tolist() == list(model)
         assert table["hits"].tolist() == list(model.values())
         assert table["position"][:, 1].tolist() == [-hit for hit in model.values()]
+
+
+def test_removing_keeps_the_room_there_was(embers: Table[Ember]) -> None:
+    embers.spawn(96, position=(0, 0))
+    embers.remove([0])
+    memory = {id(embers._columns["life"]), id(embers._spare["life"])}
+    for _ in range(20):
+        embers.remove(range(10))
+        embers.spawn(10, position=(0, 0))
+        assert {id(embers._columns["life"]), id(embers._spare["life"])} == memory
+    assert len(embers) == 99
+
+
+def test_an_array_from_before_a_removal_still_reads_as_it_was(
+    embers: Table[Ember],
+) -> None:
+    before = embers["hits"]
+    embers.remove([1])
+    assert before.tolist() == [0, 1, 2, 3]
+    assert embers["hits"].tolist() == [0, 2, 3]
+
+
+@pytest.mark.parametrize("next_id", [0, -5])
+def test_a_save_whose_next_id_is_no_id_is_refused(
+    embers: Table[Ember], next_id: int
+) -> None:
+    empty = {**Table(Ember).to_dict(), "next_id": next_id}
+    with pytest.raises(ValueError, match="rise from 1"):
+        embers.restore(empty)
+    assert len(embers) == 4
+
+
+def test_a_restored_table_shares_nothing_with_what_it_was_given(
+    embers: Table[Ember],
+) -> None:
+    saved = embers.to_dict()
+    saved["ids"] = np.array(saved["ids"], dtype=np.int64)
+    saved["columns"]["life"] = np.array(saved["columns"]["life"])
+    restored = Table(Ember)
+    restored.restore(saved)
+
+    saved["ids"][:] = 99
+    saved["columns"]["life"][:] = 0.0
+
+    assert restored.ids.tolist() == [1, 2, 3, 4]
+    assert restored["life"].tolist() == [3.0] * 4
+
+
+@pytest.mark.parametrize("duplicate", [copy.copy, copy.deepcopy])
+def test_a_copy_can_be_changed(embers: Table[Ember], duplicate) -> None:
+    embers.remove([0])
+    made = duplicate(embers)
+    for _ in range(3):
+        made.remove([0])
+        made.spawn(2, position=(9, 9))
+    assert made["hits"].tolist() == [0] * 6
+    assert made.ids.tolist() == [5, 6, 7, 8, 9, 10]

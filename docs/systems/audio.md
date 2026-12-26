@@ -54,10 +54,13 @@ lower priorities stolen first. On top of it:
 - **Loop points wrap in the mixer**, sample-exact, in the same loop that plays
   the voice: an intro, then `loops` laps of the region (-1 forever). No
   `update()` is needed for them and a frame stall cannot reach them.
-- **Bus volumes reach sounds already playing.** pygame fixed a channel's
-  loudness when it started; here moving the SFX slider moves a loop under way.
-- **Music decodes off the frame**, on a worker thread, and starts when ready,
-  fading in; `is_music_playing()` is true while it decodes.
+- **Music is decoded as it is heard**, by a thread for each track that stays
+  about a second ahead, and starts once the first quarter of that is ready.
+  `is_music_playing()` is true meanwhile. A track costs that second in memory
+  however long it is, and is read from where it lies, in a `.pak` too if it is
+  stored there uncompressed, as `pyguara build --pack` stores `.ogg`, `.mp3`
+  and `.flac`. `mixer.music_missed` counts the frames that were silent because
+  they were not decoded in time.
 - **It also reads `.flac`**, which the default backend's loader does not.
 - **A clip must come through `NativeSoundLoader`**, which bootstrap registers
   for this backend, given the system's mixer: clips are converted to the rate
@@ -68,14 +71,23 @@ lower priorities stolen first. On top of it:
   `NativeAudioSystem.output` reads `device: <name>`, `silent: <why>` or
   `offline`.
 
+**The audio thread never waits for the game.** It owns the voices outright:
+the game's requests reach it through a queue neither side locks, and the
+memory of a sound that has ended goes back to the game's side to be freed. So
+a slow frame, a long decode or a burst of requests cannot make it late, which
+is what a click or a dropout is. What the game reads is what it asked for:
+a sound it stopped is not playing, though the device may have a few
+milliseconds of it left. The mixer has room for 1024 voices, and
+`num_channels` may be anything up to that.
+
 `output="offline"` is a mixer that advances only when `mixer.render(frames)`
 is called. The tests and `tools/audio_capture.py` (`capture_native`) use it to
 measure what would have reached the speaker.
 
 | Measured, 44.1 kHz stereo | |
 | --- | ---: |
-| Start a pitched voice, and stop it | **4 us** |
-| Mix one 60 Hz frame (735 samples) of 32 voices | 0.12 ms, on the audio thread |
+| Start a pitched voice, and stop it | **5 us** |
+| Mix one 60 Hz frame (735 samples) of 32 voices | 0.11 ms, on the audio thread |
 | Load and convert one second of audio | 1.3 ms |
 | A clip in memory | 353 KB per second (stereo float), once |
 
@@ -84,7 +96,8 @@ with `dlopen` when a mixer opens the device** rather than linked: a linked
 `libasound.so.2` made the whole extension fail to import on a machine
 without it (a slim container, a server), taking every native store with
 it. Now a missing ALSA is one more reason the mixer is silent, and says
-so. It plays 16-bit stereo at 48 kHz to ALSA's `default` device, which on a
+so. A device that stops for good while the game runs leaves it playing in
+silence, on the clock. It plays 16-bit stereo at 48 kHz to ALSA's `default` device, which on a
 desktop is PipeWire's or PulseAudio's plugin; `PYGUARA_ALSA_DEVICE` names
 another (`null` takes samples with no card, which is how
 `tests/test_native_alsa.py` runs the path). A build without the
@@ -146,10 +159,13 @@ nobody can hear.
 
 ## Music
 
-`play_music(path, loop=True, fade_ms=1000)` streams one track at a time from
-disk (pygame's `mixer.music`). `stop_music`, `pause_music`, `resume_music`
+`play_music(path, loop=True, fade_ms=1000)` streams one track at a time.
+`stop_music`, `pause_music`, `resume_music`
 and `is_music_playing` control it; `get_current_music()` returns the path
 `AudioManager` last started, or `None`.
+
+`pause_music` holds the music bus, so a track started while it is held waits
+for `resume_music`; see [Pausing](#pausing).
 
 Music volume follows the `music` bus and the `master` bus: changing either
 re-applies immediately to the playing stream.
@@ -171,14 +187,13 @@ audio.set_music_layer(2, 1.0, fade_ms=800)  # a fight starts
 audio.set_music_layer(2, 0.0, fade_ms=3000)  # and ends
 ```
 
-- **A crossfade starts once the new track has decoded.** Until then the old
-  one plays on at full level, so a long decode leaves no gap. If the new
-  track fails to decode, the old one carries on.
-- **Layers start together, on one sample,** after every one of them has
-  decoded. A shorter layer is padded with silence to the longest, so looping
-  layers stay in step.
+- **A crossfade starts once the new track is ready to.** Until then the old
+  one plays on at full level, so there is no gap. If the new track fails to
+  decode, the old one carries on.
+- **Layers start together, on one sample, and stay together.** A shorter layer
+  is padded with silence to the longest, so looping layers stay in step.
 - A level moves over `fade_ms`, ramped per sample in the mixer. A level set
-  while the piece is still decoding is where that layer starts.
+  before the piece has started is where that layer starts.
 - `get_music_layers()` returns the current paths, one per layer.
   `get_current_music()` returns the first.
 - `set_music_layer` raises `IndexError` for a layer the music doesn't have,
@@ -199,7 +214,8 @@ audio.play_sfx("sfx/boss_roar.wav")  # the music falls 60%, then comes back
   comes back over `release_ms` once it ends. The ramp runs per sample in the
   mixer, so there is no step to hear. The release starts within one output
   buffer of the sound's end.
-- While several sounds duck the music, the deepest wins.
+- While several sounds duck the music, the deepest wins, and the music comes
+  back at the release of the one that took it down.
 - `duck_music(handle, depth, ...)` ducks under one sound already playing.
   `set_sfx_ducking(path, None)` stops ducking under a sound.
 - Only the music is ducked. Effects, including the one that triggered the
@@ -364,10 +380,17 @@ that ends is not restarted (use `loop=True` for that, or call `play()`
 again). `AudioSource.is_playing` reflects reality — it goes back to `False`
 when a non-looping sound ends.
 
+**A one-shot out of earshot is over.** Walking up to it later does not set it
+off. A looping source out of earshot is tried again every frame, and is heard
+on the way in. `AudioSource.max_distance` decides what earshot is, from the
+first sample on.
+
 ### `SpatialAudioConfig`
 
-Controls the distance model (`AudioSourceSystem.set_spatial_config`, or
-`PygameAudioSystem.set_spatial_config`):
+Controls the distance model. `IAudioSystem.set_spatial_config` sets it for
+everything; `AudioSourceSystem.set_spatial_config` replaces it for one
+scene's components. `play_sfx_at_position(..., spatial=config)` uses another
+for one sound.
 
 | Field | Meaning |
 | --- | --- |
@@ -391,18 +414,35 @@ audio_system.set_bus_volume(AudioBusType.SFX, 0.5)
 audio_system.set_bus_muted(AudioBusType.MASTER, True)
 ```
 
-Buses are volume-only on the shipped backend. `set_bus_effects` is the seam
-for DSP; see **Optional capabilities**.
+A change reaches everything already playing on the bus, music included. A
+volume outside 0 to 1 is held to it, and one that is not a finite number
+raises `ValueError`.
 
 `set_master_volume` / `set_sfx_volume` / `set_music_volume` are shorthands
-for the `master` / `sfx` / `music` buses.
+for the `master` / `sfx` / `music` buses. `set_bus_effects` is the seam for
+DSP; see **Optional capabilities**.
 
-!!! note "Known limitation"
-    A bus or master volume change re-applies to the music stream and to
-    spatial SFX (which are re-mixed every frame), but **not** to
-    already-playing *non-spatial* SFX — those keep the volume they were
-    started with until they end. Set bus volumes before triggering sounds,
-    or drive important sustained sounds through an `AudioSource`.
+### Volumes from the configuration
+
+`master_volume`, `sfx_volume`, `music_volume` and `muted` in the `audio`
+section are applied when the game starts, and again whenever
+`ConfigManager.update_setting` changes one. The defaults are 1.0, 0.8 and 0.6.
+A volume a game sets on the audio system itself holds until then.
+
+### Pausing
+
+```python
+audio.pause_bus(AudioBusType.MASTER)   # a pause menu: everything holds
+audio.resume_bus(AudioBusType.MASTER)
+
+audio.pause_all_sfx()                  # only the SFX bus: dialogue goes on
+```
+
+- A sound that starts on a paused bus waits with the rest.
+- Resuming the master bus leaves held a bus that was paused by itself.
+- `pause_all_sfx` and `pause_music` are the `sfx` and `music` buses. A sound
+  played on the `master` bus, such as a pause menu's own click, is held only
+  by pausing that one.
 
 ## Backend notes
 

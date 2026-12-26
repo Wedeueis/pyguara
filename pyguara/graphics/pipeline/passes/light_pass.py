@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from pyguara.graphics.components.camera import Camera2D
+from pyguara.graphics.lighting.components import LightType
 from pyguara.graphics.pipeline.buffers import LIGHT_FBO_NAME  # re-exported
 from pyguara.graphics.pipeline.device import (
     Attribute,
@@ -45,10 +46,9 @@ LIGHTS = InstancedShader(
     ),
     uniforms=(Uniform("u_projection", "mat4"),),
     images=("shadow_map",),
-    # A line-for-line port of light.vert and light.frag. The projection is
-    # the same matrix, so a light lands on the same pixels; and the quad's
-    # uv runs as in_uv does -- (0, 0) at the corner nearest the screen's
-    # top left -- so the spot cone's clockwise-from-+x convention holds.
+    # The projection is the sprites', so a light lands on the same pixels;
+    # and the quad's uv is (0, 0) at the corner nearest the screen's top
+    # left, so the spot cone's clockwise-from-+x convention holds.
     wgsl="""
 struct Varying {
     @builtin(position) position: vec4<f32>,
@@ -70,6 +70,10 @@ fn vertex(@builtin(vertex_index) index: u32, light: Instance) -> Varying {
     let scaled = corner * light.radius * 2.0;
     var out: Varying;
     out.position = params.u_projection * vec4<f32>(scaled + light.pos, 0.0, 1.0);
+    if (light.kind == TYPE_DIRECTIONAL) {
+        // Parallel rays come from nowhere in particular: the whole screen.
+        out.position = vec4<f32>(corner * 2.0, 0.0, 1.0);
+    }
     out.uv = corner + vec2<f32>(0.5, 0.5);
     out.color = light.color;
     out.intensity = light.intensity;
@@ -88,6 +92,14 @@ const TYPE_SPOT: f32 = 3.0;
 const TAU: f32 = 6.283185307;
 const SHADOW_TAPS: i32 = 6;
 
+// 1 where the light goes as far as `limit` radii in this column, 0 elsewhere.
+fn reaches(at: i32, row: i32, columns: i32, limit: f32) -> f32 {
+    // `%` keeps the sign, so a column before the first would stay negative.
+    let column = (at % columns + columns) % columns;
+    let texel = textureLoad(shadow_map, vec2<i32>(column, row), 0);
+    return step(limit, (texel.r * 256.0 + texel.g) * 255.0 / 65535.0);
+}
+
 // How much of the light, as wide as `size` pixels, a pixel `dist` radii away
 // sees: the row says how far light goes at each angle, and a light with some
 // width looks from a little to either side.
@@ -95,14 +107,21 @@ fn seen(offset: vec2<f32>, dist: f32, row: i32, size: f32, radius: f32) -> f32 {
     let columns = i32(textureDimensions(shadow_map).x);
     let turn = atan2(offset.y, offset.x) / TAU;
     let spread = size / max(dist * radius, 1.0) / TAU * 0.5;
-    let half_width = max(spread * f32(columns), 0.5);
+    // From close by a wide light is all around, and once round is enough.
+    let half_width = min(spread * f32(columns), 0.5 * f32(columns));
     let middle = (turn + 1.0) * f32(columns);
+    let limit = dist - 0.5 / radius;
+    if (half_width <= 0.5) {
+        // One column wide: the two it lies across, by how much of each.
+        let from_left = middle - 0.5;
+        let first = reaches(i32(floor(from_left)), row, columns, limit);
+        let second = reaches(i32(floor(from_left)) + 1, row, columns, limit);
+        return mix(first, second, fract(from_left));
+    }
     var lit = 0.0;
     for (var tap = -SHADOW_TAPS; tap <= SHADOW_TAPS; tap++) {
         let at = middle + half_width * f32(tap) / f32(SHADOW_TAPS);
-        let texel = textureLoad(shadow_map, vec2<i32>(i32(floor(at)) % columns, row), 0);
-        let reach = (texel.r * 256.0 + texel.g) * 255.0 / 65535.0;
-        lit += step(dist, reach + 0.5 / radius);
+        lit += reaches(i32(floor(at)), row, columns, limit);
     }
     return lit / f32(2 * SHADOW_TAPS + 1);
 }
@@ -132,7 +151,8 @@ fn fragment(in: Varying) -> @location(0) vec4<f32> {
 }
 """,
 )
-"""A quad per light: radial falloff, an even directional fill, or a cone."""
+"""A quad per light: radial falloff, a cone, or for a directional one an even
+fill of the whole screen."""
 
 
 SHADOW_COLUMNS = 2048
@@ -153,6 +173,26 @@ def projection(width: int, height: int) -> tuple[float, ...]:
         0.0, 0.0, -1.0, 0.0,
         -1.0, 1.0, 0.0, 1.0,
     )  # fmt: skip
+
+
+def _shows(light: LightData, viewport: Viewport) -> bool:
+    """Whether a light is on any pixel of the screen."""
+    if light.light_type == LightType.DIRECTIONAL.value:
+        return True
+    x, y = light.position.x, light.position.y
+    away_x = x - min(max(x, 0.0), viewport.width)
+    away_y = y - min(max(y, 0.0), viewport.height)
+    return away_x * away_x + away_y * away_y < light.radius * light.radius
+
+
+def _around(lights: list[LightData]) -> tuple[float, float, float, float]:
+    """Return the left, top, right and bottom of all these lights reach."""
+    return (
+        min(light.position.x - light.radius for light in lights),
+        min(light.position.y - light.radius for light in lights),
+        max(light.position.x + light.radius for light in lights),
+        max(light.position.y + light.radius for light in lights),
+    )
 
 
 class LightPass(BaseRenderPass):
@@ -246,6 +286,7 @@ class LightPass(BaseRenderPass):
             for light in lights:
                 light.position = camera.turn_about(light.position, viewport)
                 light.spot_direction -= camera.rotation
+        lights = [light for light in lights if _shows(light, viewport)]
         if lights:
             shadow_map, shadows = self._shadows(lighting, lights, camera, viewport)
             rows = np.array(
@@ -302,7 +343,9 @@ class LightPass(BaseRenderPass):
             i for i, light in enumerate(lights) if light.shadow_softness is not None
         ]
         occluders = (
-            lighting.occluders_on_screen(camera, viewport, self._alpha)
+            lighting.occluders_on_screen(
+                camera, viewport, self._alpha, _around([lights[i] for i in asking])
+            )
             if asking
             else None
         )

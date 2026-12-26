@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import ctypes
 import locale as _locale
 import os
+import sys
 from collections.abc import Sequence
 
 from pyguara.i18n.plurals import language_of
@@ -28,10 +30,10 @@ _STEAM = {
     "italian": "it",
     "japanese": "ja",
     "koreana": "ko",
-    "latam": "es",
+    "latam": "es-419",
     "norwegian": "no",
     "polish": "pl",
-    "portuguese": "pt",
+    "portuguese": "pt-PT",
     "romanian": "ro",
     "russian": "ru",
     "schinese": "zh-Hans",
@@ -43,6 +45,39 @@ _STEAM = {
     "ukrainian": "uk",
     "vietnamese": "vi",
 }
+
+
+# The C runtime's locale names on Windows, "Portuguese_Brazil", as far as
+# telling two files of one language apart takes: language, then region.
+_WINDOWS_LANGUAGES = {
+    "chinese": "zh",
+    "chinese (simplified)": "zh-Hans",
+    "chinese (traditional)": "zh-Hant",
+    "korean": "ko",
+    "norwegian bokmål": "nb",
+    "norwegian nynorsk": "nn",
+    "norwegian-nynorsk": "nn",
+    "portuguese": "pt",
+} | {
+    name: tag
+    for name, tag in _STEAM.items()
+    if name not in ("brazilian", "koreana", "latam", "portuguese")
+    and not name.endswith("chinese")
+}
+_WINDOWS_REGIONS = {
+    "brazil": "BR",
+    "portugal": "PT",
+    "china": "CN",
+    "people's republic of china": "CN",
+    "singapore": "SG",
+    "taiwan": "TW",
+    "hong kong": "HK",
+    "hong kong sar": "HK",
+    "macao sar": "MO",
+}
+
+# One language under three subtags: "no" covers both of its written forms.
+_SAME_LANGUAGE = {"nb": "no", "nn": "no"}
 
 
 def locale_from_steam(language: str) -> str | None:
@@ -57,20 +92,35 @@ def locale_from_steam(language: str) -> str | None:
 def system_locale() -> str:
     """Return the operating system's locale, as `"de-DE"`, or `""`.
 
-    Reads `LC_ALL`, `LC_MESSAGES` and `LANG` first, as POSIX does, then
-    asks Python, which on Windows reads the user's display language.
+    Reads `LC_ALL`, `LC_MESSAGES` and `LANG` first, as POSIX does, then on
+    Windows the user's display language, and elsewhere what Python knows.
     """
     for variable in ("LC_ALL", "LC_MESSAGES", "LANG"):
-        value = os.environ.get(variable, "")
-        if value and value not in ("C", "POSIX"):
-            return _clean(value)
-    found = _locale.getlocale()[0] or ""
-    return _clean(found)
+        found = _clean(os.environ.get(variable, ""))
+        if found:
+            return found
+    return _clean(_windows_display_language() or _locale.getlocale()[0] or "")
+
+
+def _windows_display_language() -> str | None:
+    if sys.platform == "win32":
+        language = ctypes.windll.kernel32.GetUserDefaultUILanguage()
+        return _locale.windows_locale.get(language)
+    else:
+        return None
 
 
 def _clean(tag: str) -> str:
-    # "de_DE.UTF-8@euro" -> "de-DE"
-    return tag.split(".", 1)[0].split("@", 1)[0].replace("_", "-")
+    # "de_DE.UTF-8@euro" -> "de-DE", "Portuguese_Brazil.1252" -> "pt-BR"
+    tag = tag.split(".", 1)[0].split("@", 1)[0]
+    if tag in ("C", "POSIX"):
+        return ""
+    language, _, region = tag.partition("_")
+    known = _WINDOWS_LANGUAGES.get(language.lower())
+    if known is None:
+        return tag.replace("_", "-")
+    code = _WINDOWS_REGIONS.get(region.lower())
+    return known if code is None else f"{known}-{code}"
 
 
 def _script(tag: str) -> str | None:
@@ -92,7 +142,8 @@ def best_locale(wanted: str, available: Sequence[str], *, source: str) -> str:
 
     Args:
         wanted: A locale as the system or a setting spells it, such as
-            `"de_DE.UTF-8"` or `"zh-CN"`. Empty asks for the source.
+            `"de_DE.UTF-8"`, `"zh-CN"` or `"Portuguese_Brazil"`. Empty asks
+            for the source.
         available: The locales there are tables for.
         source: The locale the game is written in; the last resort.
 
@@ -106,8 +157,12 @@ def best_locale(wanted: str, available: Sequence[str], *, source: str) -> str:
     if tag.lower() in by_lower:
         return by_lower[tag.lower()]
 
-    language = language_of(tag)
-    same_language = [code for code in available if language_of(code) == language]
+    def language_family(code: str) -> str:
+        language = language_of(code)
+        return _SAME_LANGUAGE.get(language, language)
+
+    language = language_family(tag)
+    same_language = [code for code in available if language_family(code) == language]
     if language == "zh":
         script = _script(tag)
         for code in same_language:

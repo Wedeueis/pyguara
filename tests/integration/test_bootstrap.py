@@ -191,8 +191,9 @@ def test_a_game_that_opts_in_starts_on_software_without_a_gpu(
     try:
         container = application.container
         assert closed == ["window"]
+        # What the player chose stays, for the launch after the driver is fixed.
         assert container.get(ConfigManager).config.display.backend is (
-            RenderingBackend.PYGAME
+            RenderingBackend.WGPU
         )
         assert isinstance(container.get(IRenderer), PygameBackend)
         assert isinstance(container.get(IInputBackend), PygameInputBackend)

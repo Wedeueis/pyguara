@@ -7,6 +7,7 @@ them, owns their format, and resizes them with the window.
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING
 
 from pyguara.graphics.pipeline.device import WgpuFramebuffer as Framebuffer
@@ -37,6 +38,10 @@ class FramebufferManager:
         self._height = height
         self._framebuffers: dict[str, Framebuffer] = {}
         self._declared: dict[str, str] = {}
+        # How large each is beside the viewport, where not as large.
+        self._scales: dict[str, float] = {}
+        # The width and height each was asked for with; None is the viewport's.
+        self._asked: dict[str, tuple[int | None, int | None]] = {}
 
     @property
     def device(self) -> GraphicsDevice:
@@ -72,8 +77,9 @@ class FramebufferManager:
 
         Args:
             name: Unique identifier for the framebuffer.
-            width: Required width in pixels. None uses the viewport's.
-            height: Required height in pixels. None uses the viewport's.
+            width: Required width in pixels, kept when the viewport is
+                resized. None uses the viewport's.
+            height: The same, vertically.
             samples: Required MSAA sample count. None accepts any.
             dtype: Required texture data type, e.g. `"f1"` or `"f2"`.
                 None accepts whatever exists, and creates the declared
@@ -91,21 +97,27 @@ class FramebufferManager:
             self._reject_conflict(existing, width, height, samples, dtype)
             return existing
 
-        # Use viewport dimensions if not specified
-        w = width if width is not None else self._width
-        h = height if height is not None else self._height
-
         fbo = self._device.create_target(
             name,
-            w,
-            h,
+            *self._size_for(name, width, height),
             samples=samples if samples is not None else 0,
             dtype=self._format_for(name, dtype),
         )
         self._framebuffers[name] = fbo
+        self._asked[name] = (width, height)
         return fbo
 
-    def declare(self, name: str, *, dtype: str) -> None:
+    def _size_for(
+        self, name: str, width: int | None, height: int | None
+    ) -> tuple[int, int]:
+        """Return the size of a buffer, each side the viewport's unless given."""
+        scale = self._scales.get(name, 1.0)
+        return (
+            max(1, math.ceil(self._width * scale)) if width is None else width,
+            max(1, math.ceil(self._height * scale)) if height is None else height,
+        )
+
+    def declare(self, name: str, *, dtype: str, scale: float = 1.0) -> None:
         """Record the format `name` is created with, before anything creates it.
 
         Declaring is not allocating: the framebuffer is still built by the
@@ -118,11 +130,16 @@ class FramebufferManager:
         Args:
             name: The framebuffer name.
             dtype: The texture data type to create it with.
+            scale: Its size beside the viewport's, where nobody asks for one
+                in pixels: 0.5 is half as wide and half as high.
 
         Raises:
-            ValueError: If `name` was already declared as a different format,
-                or already exists in one.
+            ValueError: If `name` was already declared as a different format or
+                scale, or already exists in another format, or `scale` is not
+                above zero.
         """
+        if not scale > 0:
+            raise ValueError(f"a framebuffer's scale is above zero, not {scale}")
         existing = self._framebuffers.get(name)
         if existing is not None:
             self._reject_conflict(existing, None, None, None, dtype)
@@ -135,7 +152,14 @@ class FramebufferManager:
                 "declaration ran first. Declare it once."
             )
 
+        if declared is not None and self._scales.get(name, 1.0) != scale:
+            raise ValueError(
+                f"Framebuffer '{name}' is already declared at scale "
+                f"{self._scales.get(name, 1.0)}, not {scale}."
+            )
+
         self._declared[name] = dtype
+        self._scales[name] = scale
 
     def declared_format(self, name: str) -> str | None:
         """Report the format `name` was declared with, if any.
@@ -220,22 +244,25 @@ class FramebufferManager:
         return self._framebuffers.get(name)
 
     def resize_all(self, width: int, height: int) -> None:
-        """Resize all managed framebuffers to new dimensions.
+        """Resize the framebuffers that take their size from the viewport.
 
-        Should be called when the window is resized.
+        Should be called when the window is resized. A size of zero, which
+        a minimised window reports, is ignored.
 
         Args:
             width: New viewport width.
             height: New viewport height.
         """
+        if width <= 0 or height <= 0:
+            return
         if width == self._width and height == self._height:
             return
 
         self._width = width
         self._height = height
 
-        for fbo in self._framebuffers.values():
-            fbo.resize(width, height)
+        for name, fbo in self._framebuffers.items():
+            fbo.resize(*self._size_for(name, *self._asked[name]))
 
     def release_all(self) -> None:
         """Release all framebuffers.
@@ -245,6 +272,7 @@ class FramebufferManager:
         for fbo in self._framebuffers.values():
             fbo.release()
         self._framebuffers.clear()
+        self._asked.clear()
 
     def release(self, name: str) -> None:
         """Release a specific framebuffer.
@@ -255,3 +283,4 @@ class FramebufferManager:
         if name in self._framebuffers:
             self._framebuffers[name].release()
             del self._framebuffers[name]
+            del self._asked[name]

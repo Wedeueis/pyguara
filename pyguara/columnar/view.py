@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from enum import IntEnum
 from functools import partial
 from typing import Any
 
@@ -13,13 +14,13 @@ from numpy.typing import NDArray
 from pyguara.columnar.table import PREVIOUS, Table
 from pyguara.common.types import Color, Vector2
 from pyguara.ecs.component import BaseComponent
-from pyguara.graphics.atlas import Atlas, AtlasRegion
 from pyguara.graphics.components.camera import Camera2D
 from pyguara.graphics.materials.material import Material
 from pyguara.graphics.pipeline.render_system import RenderSystem
 from pyguara.graphics.pipeline.viewport import Viewport
 from pyguara.graphics.types import RowBatch
 from pyguara.native import require_extension
+from pyguara.resources.atlas import Atlas, AtlasRegion
 from pyguara.resources.types import Texture
 
 Frame = Texture | tuple[Texture, AtlasRegion]
@@ -35,7 +36,7 @@ class TableView(BaseComponent):
 
     `position` (Vector2, required), `previous_position` (Vector2: drawn
     between fixed steps), `rotation` (radians), `scale` (float or Vector2),
-    `frame` (int, which of `frames`), `color` (Color, a tint), `flip_x`,
+    `frame` (int or an `IntEnum`, which of `frames`), `color` (Color, a tint), `flip_x`,
     `flip_y` and `visible` (bool).
 
     Attributes:
@@ -75,14 +76,13 @@ class TableView(BaseComponent):
             TypeError: If a field that says how to draw a row is of another
                 type than it must be.
         """
-        super().__init__()
         if not self.frames:
             raise ValueError("a TableView needs at least one frame")
         name = self.table.row_type.__name__
         if "position" not in self.table:
             raise ValueError(f"{name} has no `position` to draw its rows at")
         for column, kinds in _DRAWN_BY.items():
-            if column in self.table and self.table.kind(column) not in kinds:
+            if column in self.table and not _is_one(self.table.kind(column), kinds):
                 wanted = " or ".join(kind.__name__ for kind in kinds)
                 raise TypeError(
                     f"{name}.{column} says how a row is drawn, so it must be a {wanted}"
@@ -93,12 +93,16 @@ _DRAWN_BY: dict[str, tuple[type, ...]] = {
     "position": (Vector2,),
     "rotation": (float,),
     "scale": (float, Vector2),
-    "frame": (int,),
+    "frame": (int, IntEnum),
     "color": (Color,),
     "flip_x": (bool,),
     "flip_y": (bool,),
     "visible": (bool,),
 }
+
+
+def _is_one(kind: type, kinds: tuple[type, ...]) -> bool:
+    return kind in kinds or (IntEnum in kinds and issubclass(kind, IntEnum))
 
 
 def atlas_frames(atlas: Atlas, *names: str) -> list[Frame]:
@@ -147,12 +151,12 @@ def _batches(
 ) -> Iterable[RowBatch]:
     table = view.table
     textures: list[Texture] = []
+    numbers: dict[int, int] = {}
     frames: list[Any] = []
     for frame in view.frames:
         texture, region = frame if isinstance(frame, tuple) else (frame, None)
-        index = next((i for i, held in enumerate(textures) if held is texture), None)
-        if index is None:
-            index = len(textures)
+        index = numbers.setdefault(id(texture), len(textures))
+        if index == len(textures):
             textures.append(texture)
         if region is None:
             frames.append((index, None, texture.width, texture.height, 0.0, 0.0))
@@ -164,7 +168,7 @@ def _batches(
     bounds = None
     if view.cull:
         # A pixel of slack: the bounds are whole pixels, the camera is not.
-        seen = camera.get_view_bounds()
+        seen = camera.get_view_bounds(viewport)
         bounds = (
             seen.x - 1,
             seen.y - 1,

@@ -7,13 +7,18 @@ The implementation is backend-agnostic, using Pillow for image manipulation
 and a TextureFactory protocol for creating backend-specific textures.
 """
 
-from PIL import Image
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
 
 from pyguara import assets
 from pyguara.graphics.components.animation import AnimationClip, PlaybackMode
 from pyguara.graphics.protocols import TextureFactory
 from pyguara.resources.meta import SpritesheetMeta
 from pyguara.resources.types import Texture
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 
 class SpriteSheet:
@@ -44,14 +49,16 @@ class SpriteSheet:
         self._factory = factory
         self._frames: list[Texture] = []
 
-        # Load the image using Pillow
+        # Imported here, so that the engine starts without Pillow.
+        from PIL import Image
+
         with Image.open(assets.open(image_path)) as opened:
             self._image = opened.convert("RGBA")
 
     @classmethod
     def from_image(
         cls, image: Image.Image, factory: TextureFactory, name: str = "sprite_sheet"
-    ) -> "SpriteSheet":
+    ) -> SpriteSheet:
         """Create a SpriteSheet from a PIL Image directly.
 
         Useful for testing or when the image is already in memory.

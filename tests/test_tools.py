@@ -675,3 +675,50 @@ class TestTheOverlayDiagnosesAndDoesNotAuthor:
             ("F1", "Performance Monitor"),
             ("F4", "Physics Debugger"),
         ]
+
+
+@pytest.mark.unit
+class TestReplacingATool:
+    def test_the_replaced_tool_lets_go(self, container: DIContainer) -> None:
+        manager = ToolManager(container)
+        removed: list[str] = []
+
+        class Listening(MockTool):
+            def on_removed(self) -> None:
+                removed.append(self.name)
+
+        first = Listening("dup", container)
+        manager.register_tool(first, keys.F1)
+        manager.register_tool(first, keys.F2)
+        assert removed == []
+        assert manager.iter_shortcuts() == [(keys.F2, "dup")]
+
+        manager.register_tool(MockTool("dup", container))
+        assert removed == ["dup"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("size", [(1280, 720), (1920, 1080), (320, 180)])
+def test_the_event_monitor_is_on_the_screen(
+    container: DIContainer, mock_renderer: MagicMock, size: tuple[int, int]
+) -> None:
+    from pyguara.events.dispatcher import EventDispatcher
+    from pyguara.input.events import OnRawKeyEvent
+    from pyguara.tools.event_monitor import EventMonitor
+    from pyguara.ui.manager import UIManager
+
+    dispatcher = EventDispatcher()
+    ui = UIManager(dispatcher)
+    ui.set_screen_size(*size)
+    container.register_instance(EventDispatcher, dispatcher)
+    container.register_instance(UIManager, ui)
+    monitor = EventMonitor(container)
+    for code in range(50):
+        dispatcher.dispatch(OnRawKeyEvent(key_code=code, is_down=True, modifiers=set()))
+    monitor.render(mock_renderer)
+
+    panel = mock_renderer.draw_rect.call_args_list[0].args[0]
+    assert panel.y >= 0
+    assert panel.bottom <= max(size[1], panel.height)
+    lines = [call.args[1].y for call in mock_renderer.draw_text.call_args_list]
+    assert max(lines) + 14 <= panel.bottom

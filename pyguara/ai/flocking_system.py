@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 
 from pyguara.common.components import Transform
 from pyguara.common.types import Vector2
-from pyguara.ecs.component import StrictComponent
+from pyguara.ecs.component import BaseComponent
 from pyguara.ecs.manager import EntityManager
 from pyguara.native import require_extension
 
@@ -32,7 +32,7 @@ _STRIDE = 15
 
 
 @dataclass(slots=True)
-class FlockingAgent(StrictComponent):
+class FlockingAgent(BaseComponent):
     """Per-entity boid tuning and runtime velocity.
 
     Attributes:
@@ -69,16 +69,6 @@ class FlockingAgent(StrictComponent):
     seek_weight: float = 1.0
     seek_target: Vector2 | None = None
     enabled: bool = True
-
-    def __post_init__(self) -> None:
-        """Initialise the StrictComponent state the dataclass __init__ skips.
-
-        Calls the base explicitly rather than via `super()`: with
-        `slots=True` the decorator returns a *new* class, and a
-        zero-argument `super()` still resolves against the discarded
-        original, raising TypeError on every instantiation.
-        """
-        StrictComponent.__init__(self)
 
 
 def flock_force(

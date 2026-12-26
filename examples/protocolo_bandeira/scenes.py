@@ -238,7 +238,7 @@ class MenuScene(_ClearingScene):
 
     def render(self, world_renderer: IRenderer, ui_renderer: UIRenderer) -> None:
         """Draw the clearing behind the menu."""
-        if not self.is_visible or self.fx is None or self.camera is None:
+        if not self.is_visible or self.fx is None:
             return
 
         fx = self.fx
@@ -796,7 +796,7 @@ class ArenaScene(_ClearingScene):
 
     def render(self, world_renderer: IRenderer, ui_renderer: UIRenderer) -> None:
         """Draw the clearing, the fight and the bezel, then run the pipeline."""
-        if not self.is_visible or self.fx is None or self.camera is None:
+        if not self.is_visible or self.fx is None:
             return
 
         fx = self.fx
@@ -1031,7 +1031,7 @@ class GameOverScene(_ClearingScene):
 
     def render(self, world_renderer: IRenderer, ui_renderer: UIRenderer) -> None:
         """Draw the emptied clearing behind the results."""
-        if not self.is_visible or self.fx is None or self.camera is None:
+        if not self.is_visible or self.fx is None:
             return
 
         self.fx.draw_ground(world_renderer)

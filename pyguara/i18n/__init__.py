@@ -17,6 +17,7 @@ from pyguara.i18n.plurals import (
     PLURAL_FORMS,
     language_of,
     plural_category,
+    register_plural_rule,
     required_plural_forms,
     supported_languages,
 )
@@ -36,6 +37,7 @@ __all__ = [
     "locale_from_steam",
     "placeholders",
     "plural_category",
+    "register_plural_rule",
     "required_plural_forms",
     "supported_languages",
     "system_locale",

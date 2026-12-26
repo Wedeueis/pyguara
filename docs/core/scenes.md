@@ -63,8 +63,9 @@ properties:
 | `self.input_manager` | `InputManager` | actions, bindings and input contexts |
 | `self.application` | `Application` | step hooks, time scale, quitting |
 
-`self.event_dispatcher` is the application's dispatcher, supplied with the
-container. Anything else, such as an effect or the physics engine, is
+`self.camera`, `self.render_system` and `self.prefab_factory` are the scene's
+own. `self.event_dispatcher` is the application's dispatcher, supplied with
+the container. Anything else, such as an effect or the physics engine, is
 `self.container.get(T)`, the escape hatch.
 
 ```python
@@ -134,6 +135,7 @@ it is.
 
 **`push_scene()` keeps the scene beneath alive.** It is paused, not exited, and
 `pop_scene()` resumes it. This is the pause-menu, dialog and inventory shape.
+A scene already on the stack cannot be pushed again: that raises `ValueError`.
 
 ### `pause_below`
 
@@ -247,7 +249,8 @@ see above.
 
 1. snapshots `previous_position` for every `Transform` with `interpolate=True`,
    **before** any system moves it — one central point that every current and
-   future position-mutating system runs after;
+   future position-mutating system runs after. `PhysicsSystem` sets the flag on
+   every body that can move, and leaves static ones alone;
 2. ticks that scene's `SystemManager`;
 3. calls the scene's own `fixed_update()`;
 4. flushes its `EntityManager`, the frame boundary the ECS lifecycle defers
@@ -273,7 +276,16 @@ class Level(Scene):
 
 `resolve_dependencies()` registers the five engine systems in the 100–399 band
 and calls `initialize()`. Game systems should use **500 or above** to stay
-clear of it.
+clear of it. `pyguara.systems.phases.Phase` names the points in between:
+
+| Phase | Priority | What runs there |
+| --- | --- | --- |
+| `INPUT` | 100 | Turning device state into intent |
+| `AI` | 200 | The engine's AI, and yours |
+| `LOGIC` | 500 | The game's own systems |
+| `PHYSICS` | 900 | `use_physics()`; triggers at 890 and joints at 895 |
+| `POST` | 1000 | What reacts to where physics left things |
+| `PRESENTATION` | 1100 | `use_lighting()`, and what only drives the picture |
 
 Registering after `initialize()` is fine: a late system is initialised as it is
 registered. That matters because `resolve_dependencies()` runs *before*
@@ -312,6 +324,11 @@ implementing `cleanup()` gets it called exactly once.
 first (they draw on top), then the current scene, then the stack top-down —
 including a scene a transition has started entering but not yet made current,
 so an application shutting down mid-fade does not leave one holding its world.
+A scene the transition has not entered yet is not exited, and the transition
+itself is dropped.
+
+An exit always runs to its end. If `on_exit()`, a teardown callback or a
+system's `cleanup()` raises, that is logged and the rest still happens.
 
 `Application.shutdown()` calls it for you.
 

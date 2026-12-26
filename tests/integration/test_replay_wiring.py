@@ -151,7 +151,7 @@ def test_playback_steps_the_loop_by_recorded_dt_not_wall_clock(tmp_path):
     # The first N _update() calls ran on the recorded deltas, not the 16 ms
     # wall-clock cadence this "machine" was ticking at.
     assert seen_dts[: len(recorded_dts)] == recorded_dts
-    assert playback_app._replay_player is None  # finished on schedule
+    assert not playback_app._replay.is_playing  # finished on schedule
 
 
 def test_recorded_session_replays_to_the_same_entity_state(tmp_path):
@@ -172,8 +172,9 @@ def test_recorded_session_replays_to_the_same_entity_state(tmp_path):
     seed = record_app.start_recording(seed=42)
     assert seed == 42
 
+    record_app.begin(scene)
     for _ in range(NUM_FRAMES):
-        record_app._process_input(FIXED_DT)
+        record_app.step()
 
     replay_data = record_app.stop_recording()
     assert replay_data is not None
@@ -207,11 +208,11 @@ def test_recorded_session_replays_to_the_same_entity_state(tmp_path):
 
     # Playback runs whole recorded frames, input and simulation together,
     # so the simulation needs the timestep `begin()` would have set.
-    playback_app._fixed_dt = FIXED_DT
+    playback_app._timestep.dt = FIXED_DT
     for _ in range(NUM_FRAMES):
         playback_app._step_replay(FIXED_DT, None)
 
-    assert playback_app._replay_player is None  # finished exactly on schedule
+    assert not playback_app._replay.is_playing  # finished exactly on schedule
     playback_app.shutdown()
 
     playback_position = playback_entity.get_component(Transform).position
@@ -227,7 +228,7 @@ def test_recording_pins_the_seed_the_game_is_actually_drawing_from(tmp_path):
     app = create_application()
     _boot(app)
 
-    live_seed = app._rng().root_seed
+    live_seed = app._replay.rng.root_seed
     recorded_seed = app.start_recording()
 
     assert recorded_seed == live_seed
@@ -241,19 +242,20 @@ def test_recording_with_an_explicit_seed_reroots_the_service(tmp_path):
 
     app.start_recording(seed=4242)
 
-    assert app._rng().root_seed == 4242
+    assert app._replay.rng.root_seed == 4242
 
 
 def test_playback_restores_the_recorded_seed(tmp_path):
     """The whole point of recording a seed. Before this it was consumed by
     nothing, so a replay re-ran the inputs against fresh randomness."""
     record_app = create_application()
-    _boot(record_app)
+    scene = _boot(record_app)
     record_app._window.poll_events = _make_poll_events(_scripted_frames())
     record_app.start_recording(seed=31337)
 
+    record_app.begin(scene)
     for _ in range(NUM_FRAMES):
-        record_app._process_input(FIXED_DT)
+        record_app.step()
 
     replay_data = record_app.stop_recording()
     assert replay_data is not None
@@ -264,11 +266,11 @@ def test_playback_restores_the_recorded_seed(tmp_path):
     _boot(playback_app)
     # Deliberately on a different seed, so a restore is the only way it
     # can end up on the recorded one.
-    playback_app._rng().reseed(1)
+    playback_app._replay.rng.reseed(1)
 
     assert playback_app.load_replay(replay_path + ".replay.gz")
 
-    assert playback_app._rng().root_seed == 31337
+    assert playback_app._replay.rng.root_seed == 31337
 
 
 def test_a_replay_reproduces_the_random_draws_of_the_run(tmp_path):
@@ -277,7 +279,7 @@ def test_a_replay_reproduces_the_random_draws_of_the_run(tmp_path):
     record_app = create_application()
     _boot(record_app)
     record_app.start_recording(seed=777)
-    drawn = [record_app._rng().stream("loot").randint(0, 10_000) for _ in range(5)]
+    drawn = [record_app._replay.rng.stream("loot").randint(0, 10_000) for _ in range(5)]
     replay_data = record_app.stop_recording()
     assert replay_data is not None
     replay_path = str(tmp_path / "draws")
@@ -285,11 +287,11 @@ def test_a_replay_reproduces_the_random_draws_of_the_run(tmp_path):
 
     playback_app = create_application()
     _boot(playback_app)
-    playback_app._rng().reseed(1)
+    playback_app._replay.rng.reseed(1)
     assert playback_app.load_replay(replay_path + ".replay.gz")
 
     assert [
-        playback_app._rng().stream("loot").randint(0, 10_000) for _ in range(5)
+        playback_app._replay.rng.stream("loot").randint(0, 10_000) for _ in range(5)
     ] == drawn
 
 

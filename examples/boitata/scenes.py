@@ -90,7 +90,7 @@ class NightScene(Scene):
 
     def on_enter(self) -> None:
         """Place the stones, the toad and the serpent, and light the embers."""
-        assert self.camera is not None and self.container is not None
+        assert self.container is not None
         self.camera.set_bounds(Rect(0, 0, int(WORLD.x), int(WORLD.y)))
         # NumPy's generator, started from the game's, so a run repeats.
         stream = self.container.get(RandomService).stream("boitata")
@@ -178,7 +178,6 @@ class NightScene(Scene):
         Args:
             dt: Seconds since the last frame.
         """
-        assert self.camera is not None
         at = render_position(self.toad.get_component(Transform), self.render_alpha)
         self.camera.position = Vector2(round(at.x), round(at.y))
 
@@ -189,7 +188,6 @@ class NightScene(Scene):
             world_renderer: Draws the world.
             ui_renderer: Draws the counts.
         """
-        assert self.camera is not None
         world_renderer.clear(NIGHT)
         super().render(world_renderer, ui_renderer)
         toad = self.toad.get_component(Toad)

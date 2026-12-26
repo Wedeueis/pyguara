@@ -44,6 +44,12 @@ class SolidSystem:
 
         for solid in self._entity_manager.get_entities_with(MovingSolid, Transform):
             transform = solid.get_component(Transform)
+            if not transform.interpolate:
+                # Its last position is kept only for a transform drawn
+                # between ticks. What moves in ticks is one, from here on.
+                transform.interpolate = True
+                transform.previous_position = transform.position
+                continue
             delta = transform.position - transform.previous_position
             if delta.x == 0.0 and delta.y == 0.0:
                 continue

@@ -46,9 +46,6 @@ class Everything(BaseComponent):
     numbers: list[float] = field(default_factory=list)
     opaque: object = None
 
-    def __post_init__(self) -> None:
-        BaseComponent.__init__(self)
-
 
 @dataclass(frozen=True)
 class Frozen(BaseComponent):
@@ -60,10 +57,10 @@ class Frozen(BaseComponent):
 @pytest.fixture
 def core_registry() -> ComponentRegistry:
     """A registry wired as `create_application()` wires it."""
-    from pyguara.application.bootstrap import _register_core_components
+    from pyguara.application.bootstrap import register_core_components
 
     registry = ComponentRegistry()
-    _register_core_components(registry)
+    register_core_components(registry)
     return registry
 
 

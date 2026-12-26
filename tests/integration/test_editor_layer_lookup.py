@@ -36,15 +36,27 @@ def test_no_editor_when_none_is_attached(app: Application) -> None:
     assert app._editor_layer is None
 
 
-def test_an_error_resolving_the_editor_is_raised(
-    app: Application, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_an_editor_attached_after_a_frame_is_found(app: Application) -> None:
+    pytest.importorskip("imgui_bundle")
+    from pyguara.studio.layer import EditorLayer
+
+    assert app._editor_layer is None
+    editor = object.__new__(EditorLayer)
+    app._container.register_instance(EditorLayer, editor)
+
+    assert app._editor_layer is editor
+
+
+def test_an_error_resolving_the_editor_is_raised(app: Application) -> None:
     pytest.importorskip("imgui_bundle")
 
-    def broken(service_type: object) -> object:
-        raise RuntimeError("the editor failed to build")
+    from pyguara.studio.layer import EditorLayer
 
-    monkeypatch.setattr(app._container, "get", broken)
+    class Broken(EditorLayer):
+        def __init__(self) -> None:
+            raise RuntimeError("the editor failed to build")
+
+    app._container.register_singleton(EditorLayer, Broken)
 
     with pytest.raises(RuntimeError, match="failed to build"):
         _ = app._editor_layer

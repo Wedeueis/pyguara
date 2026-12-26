@@ -12,6 +12,7 @@ from pyguara.replay.types import (
     InputFrame,
     RecordedInputEvent,
     ReplayData,
+    ReplayStart,
     ReplayState,
 )
 
@@ -91,6 +92,11 @@ class ReplayPlayer:
         if self._data:
             return self._data.metadata.seed
         return 0
+
+    @property
+    def start(self) -> ReplayStart | None:
+        """Where the engine was when recording began, if that was recorded."""
+        return None if self._data is None else self._data.start
 
     @property
     def duration(self) -> float:

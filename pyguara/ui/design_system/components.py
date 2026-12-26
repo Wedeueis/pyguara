@@ -232,7 +232,7 @@ class BevelPanel(Panel):
     """
 
     # Draws its own stamp shadow below, gated on `self.shadow`, then
-    # calls `Panel.render()`. Without this it would render two.
+    # calls `Panel.render_face()`. Without this it would render two.
     casts_shadow = False
 
     def __init__(
@@ -259,15 +259,15 @@ class BevelPanel(Panel):
         self.bevel = bevel
         self.shadow = shadow
 
-    def render(self, renderer: UIRenderer) -> None:
-        """Render the panel, with its shadow and bevel."""
+    def render_face(self, renderer: UIRenderer) -> None:
+        """Draw the panel with its shadow and bevel, under the children."""
         shadows = self.theme.shadows
         if self.shadow and shadows.enabled:
             draw_stamp_shadow(
                 renderer, self.rect, shadows.color, offset=max(1, shadows.offset_y)
             )
 
-        super().render(renderer)
+        super().render_face(renderer)
 
         if self.bevel:
             fill = self._color or self.theme.colors.surface_card

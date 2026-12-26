@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import math
 
+import pytest
+
 from pyguara.common.random import RandomStream
 from pyguara.common.types import Color, Vector2
 from pyguara.graphics.vfx.shake import Shaker
@@ -118,10 +120,11 @@ class TestSparkPool:
 
         sparks.update(0.5)
 
-        # One step of Euler integration: velocity picks up gravity * dt,
-        # then position picks up that velocity * dt.
+        # Where thirty steps of a sixtieth land, each adding gravity to the
+        # velocity first and the velocity to the position after.
         assert velocities(sparks)[0][1] == 50.0
-        assert positions(sparks)[0][1] == 25.0
+        fallen = 100.0 / 60**2 * (30 * 31 / 2)
+        assert positions(sparks)[0][1] == pytest.approx(fallen)
 
     def test_a_directed_burst_stays_inside_its_cone(self) -> None:
         sparks = _pool(64, seed=7)

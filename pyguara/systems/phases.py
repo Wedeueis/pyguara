@@ -4,9 +4,10 @@
 `register(system, priority=Phase.LOGIC)` mixes with raw ints, and
 `Phase.LOGIC + 10` means "just after".
 
-The values are 100 apart and match the bands the engine uses. `Scene`
-registers Tween at 120, Steering at 150, AI at 200, AudioSource at 250
-and Animation at 300.
+The values are where a `Scene` runs what each one names: a phase leaves
+room after it for a game's own order within it. `Scene` registers Tween at
+120, Steering at 150, AI at 200, AudioSource at 250 and Animation at 300,
+and `use_physics()` and `use_lighting()` at `PHYSICS` and `PRESENTATION`.
 
 Example:
     systems.register(poison, priority=Phase.LOGIC)
@@ -31,14 +32,14 @@ class Phase(IntEnum):
     AI = 200
     """Deciding what non-player actors intend this tick."""
 
-    LOGIC = 400
+    LOGIC = 500
     """Gameplay rules: movement intent, combat, scoring, triggers."""
 
-    PHYSICS = 500
+    PHYSICS = 900
     """Simulation and collision resolution, after intent is settled."""
 
-    POST = 600
+    POST = 1000
     """Reacting to where physics left things: cameras, death, cleanup."""
 
-    PRESENTATION = 700
+    PRESENTATION = 1100
     """Driving what will be drawn -- animation state, audio emitters."""

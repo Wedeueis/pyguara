@@ -13,8 +13,11 @@ Building the extension is covered in `AGENTS.md` and
 
 from __future__ import annotations
 
+import importlib.machinery
+import importlib.metadata
 import importlib.util
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +26,7 @@ from typing import Any
 # top-level -- see `[tool.maturin]` in `pyproject.toml`. Spelled once here
 # because it is also what the error messages quote and what the `target/`
 # fallback registers in `sys.modules`.
-_MODULE_NAME = "pyguara.pyguara_core_rs"
+MODULE_NAME = "pyguara.pyguara_core_rs"
 
 STORE_NAME = "native"
 """What a replay records as the store it was made with.
@@ -35,6 +38,10 @@ may say `"python"`; see `Application`'s playback check.
 _module: Any | None = None
 _looked = False
 _source: str | None = None
+_failures: list[str] = []
+"""What each library that was found and would not load said about it."""
+
+_lookup_lock = threading.RLock()
 
 
 def _repository_root() -> Path:
@@ -58,12 +65,38 @@ def _candidate_paths() -> list[Path]:
     nothing in the checkout should answer). `cargo build --release`
     re-creates it.
     """
-    root = _repository_root()
+    target = _repository_root() / "target"
+    built, importable = _library_names(sys.platform)
     return [
-        root / "target" / "release" / "libpyguara_core_rs.so",
-        root / "target" / "release" / "pyguara_core_rs.so",
-        root / "target" / "debug" / "libpyguara_core_rs.so",
+        target / "release" / built,
+        target / "release" / importable,
+        target / "debug" / built,
     ]
+
+
+def _library_names(platform: str) -> tuple[str, str]:
+    """Return the names of cargo's library and of the module Python imports."""
+    stem = MODULE_NAME.rpartition(".")[2]
+    if platform == "win32":
+        return f"{stem}.dll", f"{stem}.pyd"
+    return f"lib{stem}.dylib" if platform == "darwin" else f"lib{stem}.so", f"{stem}.so"
+
+
+def _load_library(library: Path) -> Any:
+    """Import the extension from a file, whatever its suffix is.
+
+    Raises:
+        ImportError: If the file is not a library this Python can load.
+    """
+    # The loader is named because one is chosen by suffix, and Python knows
+    # neither `.dylib` nor `.dll` as an extension module's.
+    loader = importlib.machinery.ExtensionFileLoader(MODULE_NAME, str(library))
+    spec = importlib.util.spec_from_file_location(MODULE_NAME, library, loader=loader)
+    if spec is None:
+        raise ImportError(f"{library} cannot be described to the import system")
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
 
 
 def native_module() -> Any | None:
@@ -81,8 +114,18 @@ def native_module() -> Any | None:
     global _module, _looked, _source
     if _looked:
         return _module
-    _looked = True
+    with _lookup_lock:
+        if not _looked:
+            _failures.clear()
+            _module, _source = _look_up()
+            # Last, so a thread that reads it without the lock never finds
+            # it set while the import is still running.
+            _looked = True
+    return _module
 
+
+def _look_up() -> tuple[Any | None, str | None]:
+    """Load the extension, returning it and where it came from."""
     # `import_module` rather than `from pyguara import pyguara_core_rs`,
     # because a successful import sets the submodule as an *attribute* of
     # the package: the `from` form would then answer from that attribute
@@ -90,32 +133,26 @@ def native_module() -> Any | None:
     # tests patch. `import_module` checks `sys.modules` first and raises
     # on a None entry there.
     try:  # the wheel's extension, or one `uv sync` built
-        installed = importlib.import_module(_MODULE_NAME)
-    except ImportError:
-        installed = None
-
-    if installed is not None:
-        _module = installed
-        _source = getattr(installed, "__file__", None) or _MODULE_NAME
-        return _module
+        installed = importlib.import_module(MODULE_NAME)
+    except ModuleNotFoundError:
+        pass
+    except ImportError as error:  # it is there, and does not link
+        _failures.append(f"{MODULE_NAME}: {error}")
+    else:
+        return installed, getattr(installed, "__file__", None) or MODULE_NAME
 
     for library in _candidate_paths():  # a local `cargo build`
         if not library.exists():
             continue
-        spec = importlib.util.spec_from_file_location(_MODULE_NAME, library)
-        if spec is None or spec.loader is None:
-            continue
-        module = importlib.util.module_from_spec(spec)
         try:
-            spec.loader.exec_module(module)
-        except Exception:  # noqa: BLE001 - a stale or mismatched build
+            module = _load_library(library)
+        except Exception as error:  # noqa: BLE001 - a stale or mismatched build
+            _failures.append(f"{library}: {type(error).__name__}: {error}")
             continue
-        sys.modules.setdefault(_MODULE_NAME, module)
-        _module = module
-        _source = str(library)
-        return _module
+        sys.modules.setdefault(MODULE_NAME, module)
+        return module, str(library)
 
-    return None
+    return None, None
 
 
 def require_extension(needed_by: str) -> Any:
@@ -129,17 +166,19 @@ def require_extension(needed_by: str) -> Any:
 
     Raises:
         RuntimeError: If it cannot be loaded, listing where it was looked
-            for.
+            for and what any library found there said.
     """
     module = native_module()
     if module is not None:
         return module
     searched = "\n  ".join(str(path) for path in _candidate_paths())
+    if _failures:
+        searched += "\nFound, and would not load:\n  " + "\n  ".join(_failures)
     raise RuntimeError(
         f"{needed_by} needs the native extension, and it cannot be loaded. "
         f"An installed PyGuara ships it; in a checkout, build it with "
         f"`uv sync` or `make native`. Looked for an importable "
-        f"`{_MODULE_NAME}`, then:\n  {searched}"
+        f"`{MODULE_NAME}`, then:\n  {searched}"
     )
 
 
@@ -151,11 +190,28 @@ def store_name() -> str:
 def describe() -> str:
     """Return one line saying where the extension was loaded from.
 
+    A build of another version than the installed package is called that: a
+    checkout that moved on without rebuilding fails far from the cause.
+
     Logged at bootstrap and included in a crash report.
     """
-    if native_module() is None:
+    module = native_module()
+    if module is None:
         return "native extension: not found"
+    built, package = getattr(module, "__version__", "unknown"), _package_version()
+    if built != package:
+        return (
+            f"native extension: {_source} (built for {built}, and this is "
+            f"{package}; rebuild it with `make native`)"
+        )
     return f"native extension: {_source}"
+
+
+def _package_version() -> str:
+    try:
+        return importlib.metadata.version("pyguara")
+    except importlib.metadata.PackageNotFoundError:  # run from a bare checkout
+        return "unknown"
 
 
 def status() -> dict[str, Any]:
@@ -165,10 +221,16 @@ def status() -> dict[str, Any]:
     which is rendered into a committed `AGENTS.md`.
 
     Returns:
-        `loaded` (whether the extension could be loaded) and `source`
-        (where it was loaded from, or None).
+        `loaded` (whether the extension could be loaded), `source` (where it
+        was loaded from, or None) and `version` (the package version it was
+        built for, or None).
     """
-    return {"loaded": native_module() is not None, "source": _source}
+    module = native_module()
+    return {
+        "loaded": module is not None,
+        "source": _source,
+        "version": getattr(module, "__version__", None),
+    }
 
 
 def reset_lookup() -> None:
@@ -177,6 +239,8 @@ def reset_lookup() -> None:
     For tests that patch `sys.modules` to simulate a missing extension.
     """
     global _module, _looked, _source
-    _module = None
-    _looked = False
-    _source = None
+    with _lookup_lock:
+        _looked = False
+        _module = None
+        _source = None
+        _failures.clear()

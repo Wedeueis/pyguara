@@ -12,6 +12,8 @@ nothing else does it for an entity with no physics body.
 
 from __future__ import annotations
 
+import math
+
 from pyguara.common.components import Transform
 from pyguara.common.types import Vector2
 from pyguara.ecs.manager import EntityManager
@@ -20,21 +22,32 @@ from pyguara.kits.platformer_movement.controller import (
     PlatformerInput,
     PlatformerState,
 )
-from pyguara.physics.bounds import collider_bounds
+from pyguara.physics.bounds import character_bounds
 from pyguara.physics.character_mover import CharacterMover
 from pyguara.physics.components import CharacterBody, Collider, Pushable
 from pyguara.physics.protocols import IPhysicsEngine
 from pyguara.physics.solid_mover import SolidMover
+from pyguara.physics.types import CollisionLayer
 
 # Default half-extents for a character with no Collider -- matches the
 # fallback the old raycast-based system used.
 _DEFAULT_HALF_EXTENTS = Vector2(12.0, 20.0)
 
-# Per-tick multiplier applied to a knockback's residual velocity while
-# `CharacterBody.external_velocity_timer` is running. ~0.9 at 60Hz decays to
-# under 0.2% of the original push within a second, which is fast enough to
-# read as a hit rather than a launch, without a visible snap to zero.
+# What is left of a knockback's velocity after a sixtieth of a second, while
+# `CharacterBody.external_velocity_timer` is running. 0.9 decays to under
+# 0.2% of the original push within a second, which is fast enough to read as
+# a hit rather than a launch, without a visible snap to zero.
 EXTERNAL_VELOCITY_DECAY = 0.9
+
+# The rate that per-tick factors are given at: this decay, and
+# `PlatformerController.acceleration`. At another rate each tick applies the
+# factor's share, so the motion is the same.
+_FACTOR_RATE = 60.0
+
+
+def _over(factor: float, delta_time: float) -> float:
+    """Return a factor given for one tick at `_FACTOR_RATE`, over any time."""
+    return math.pow(factor, delta_time * _FACTOR_RATE)
 
 
 def apply_knockback(body: CharacterBody, velocity: Vector2, duration: float) -> None:
@@ -113,15 +126,16 @@ class PlatformerSystem:
                 if entity.has_component(Collider)
                 else None
             )
-            # `collider_bounds` applies `collider.offset`, so a collider
+            # `character_bounds` applies `collider.offset`, so a collider
             # that does not sit on its entity's origin probes where
             # `debug_draw` already draws it. The offset is kept to undo on
             # the way back out: the mover works in collider-centre space,
-            # and `Transform.position` is the entity's origin.
-            centre, half_extents = collider_bounds(
+            # and the transform's position is the entity's origin.
+            centre, half_extents = character_bounds(
                 transform, collider, _DEFAULT_HALF_EXTENTS
             )
-            collider_offset = centre - transform.position
+            collider_offset = centre - transform.world_position
+            layer = collider.layer if collider is not None else None
 
             # Consume this tick's movement/jump intent
             if controller.pending_input.move < 0:
@@ -136,16 +150,18 @@ class PlatformerSystem:
             # Ground/wall detection, from where the character ended up last
             # tick -- movement itself happens at the end of this one.
             self._update_ground_detection(
-                controller, body, centre, half_extents, entity.id
+                controller, body, centre, half_extents, entity.id, layer
             )
-            self._update_wall_detection(controller, centre, half_extents, entity.id)
+            self._update_wall_detection(
+                controller, centre, half_extents, entity.id, layer
+            )
 
             self._update_timers(controller, delta_time)
             self._update_state(controller)
 
             self._integrate_gravity(body, delta_time)
             self._tick_knockback(body, delta_time)
-            self._apply_movement(controller, body)
+            self._apply_movement(controller, body, delta_time)
             self._handle_jump(controller, body)
 
             self._move(
@@ -157,6 +173,7 @@ class PlatformerSystem:
                 half_extents,
                 delta_time,
                 entity.id,
+                layer,
             )
 
             # Reset intent for next frame
@@ -183,6 +200,7 @@ class PlatformerSystem:
         centre: Vector2,
         half_extents: Vector2,
         entity_id: int | str,
+        layer: CollisionLayer | None,
     ) -> None:
         """Detect ground with a one-pixel overlap probe, not a raycast.
 
@@ -194,8 +212,9 @@ class PlatformerSystem:
             entity_id: The character, excluded from the probe. Harmless to
                 pass even though the character has no shape to exclude --
                 it just never matches.
+            layer: What the character collides with, or None for everything.
         """
-        hit = self._mover.probe(centre, half_extents, Vector2(0, 1), entity_id)
+        hit = self._mover.probe(centre, half_extents, Vector2(0, 1), entity_id, layer)
 
         was_grounded = controller.is_grounded
         body.grounded = hit is not None
@@ -233,36 +252,36 @@ class PlatformerSystem:
         centre: Vector2,
         half_extents: Vector2,
         entity_id: int | str,
+        layer: CollisionLayer | None,
     ) -> None:
-        """Detect walls with a small overlap query at upper-body height.
+        """Detect walls with an overlap query beside the upper body.
 
         Args:
             controller: PlatformerController component.
             centre: The collider's centre in world space, offset included.
             half_extents: The character's half width and half height.
             entity_id: The character, excluded so it cannot detect itself.
+            layer: What the character collides with, or None for everything.
         """
-        # A thin box at upper-body height, not the character's full height,
-        # so a floor tile stepping up beside the character doesn't itself
-        # read as a wall.
-        ray_y_offset = -10  # Cast from upper body, not centre
-        probe_half = Vector2(controller.wall_check_distance / 2, 10.0)
+        # The top half of the character, not its full height, so a floor tile
+        # stepping up beside it doesn't itself read as a wall.
+        probe_half = Vector2(controller.wall_check_distance / 2, half_extents.y / 2)
 
-        left_centre = centre + Vector2(-(half_extents.x + probe_half.x), ray_y_offset)
-        right_centre = centre + Vector2(half_extents.x + probe_half.x, ray_y_offset)
+        def is_wall(side: float) -> bool:
+            reach = Vector2(side * (half_extents.x + probe_half.x), -probe_half.y)
+            # Out from the character's own side, the probe's full width.
+            out = Vector2(side * 2 * probe_half.x, 0)
+            found = self._physics_engine.overlap_box(
+                centre + reach,
+                probe_half,
+                ignore_entity_id=entity_id,
+                layer=layer,
+                moving=out,
+            )
+            return found is not None
 
-        controller.on_wall_left = (
-            self._physics_engine.overlap_box(
-                left_centre, probe_half, ignore_entity_id=entity_id
-            )
-            is not None
-        )
-        controller.on_wall_right = (
-            self._physics_engine.overlap_box(
-                right_centre, probe_half, ignore_entity_id=entity_id
-            )
-            is not None
-        )
+        controller.on_wall_left = is_wall(-1.0)
+        controller.on_wall_right = is_wall(1.0)
 
     def _update_timers(
         self, controller: PlatformerController, delta_time: float
@@ -330,19 +349,17 @@ class PlatformerSystem:
         body.external_velocity_timer = max(
             0.0, body.external_velocity_timer - delta_time
         )
-        body.external_velocity = Vector2(
-            body.external_velocity.x * EXTERNAL_VELOCITY_DECAY,
-            body.external_velocity.y * EXTERNAL_VELOCITY_DECAY,
-        )
+        body.external_velocity *= _over(EXTERNAL_VELOCITY_DECAY, delta_time)
 
     def _apply_movement(
-        self, controller: PlatformerController, body: CharacterBody
+        self, controller: PlatformerController, body: CharacterBody, delta_time: float
     ) -> None:
         """Apply horizontal movement to the character's velocity.
 
         Args:
             controller: PlatformerController component.
             body: CharacterBody component.
+            delta_time: Time elapsed since last update.
         """
         current_velocity = body.velocity
 
@@ -360,32 +377,19 @@ class PlatformerSystem:
         if controller.current_state != PlatformerState.GROUNDED:
             target_velocity_x *= controller.air_control
 
-        # Instant stop when no input (prevents sliding and diagonal jumps)
-        if controller.move_input == 0:
+        into_wall = (controller.on_wall_left and controller.move_input < 0) or (
+            controller.on_wall_right and controller.move_input > 0
+        )
+        # Instant stop when no input (prevents sliding and diagonal jumps).
+        # In the air, nor is it pushed into a wall -- on the ground, the
+        # mover stops horizontal motion at the wall by construction.
+        if controller.move_input == 0 or (into_wall and not controller.is_grounded):
             new_velocity_x = 0.0
         else:
-            # Don't push into walls when airborne -- on the ground, the
-            # mover stops horizontal motion at the wall by construction.
-            if not controller.is_grounded:
-                if (
-                    controller.on_wall_left
-                    and controller.move_input < 0
-                    or controller.on_wall_right
-                    and controller.move_input > 0
-                ):
-                    new_velocity_x = 0.0
-                else:
-                    new_velocity_x = (
-                        current_velocity.x
-                        + (target_velocity_x - current_velocity.x)
-                        * controller.acceleration
-                    )
-            else:
-                # On ground, smoothly interpolate to target velocity
-                new_velocity_x = (
-                    current_velocity.x
-                    + (target_velocity_x - current_velocity.x) * controller.acceleration
-                )
+            short_of_it = _over(1.0 - min(controller.acceleration, 1.0), delta_time)
+            new_velocity_x = target_velocity_x + short_of_it * (
+                current_velocity.x - target_velocity_x
+            )
 
         # Apply wall slide friction or normal fall speed clamping
         # In screen coords: positive Y is down, so falling = positive velocity.y
@@ -479,6 +483,7 @@ class PlatformerSystem:
         half_extents: Vector2,
         delta_time: float,
         entity_id: int | str,
+        layer: CollisionLayer | None,
     ) -> None:
         """Sweep the character by this tick's velocity and write back the result.
 
@@ -494,13 +499,20 @@ class PlatformerSystem:
             half_extents: The character's half width and half height.
             delta_time: Time elapsed since last update.
             entity_id: The character, excluded from overlap tests.
+            layer: What the character collides with, or None for everything.
         """
         origin = centre
         delta = body.velocity * delta_time
         on_ground = controller.is_grounded and delta.y >= 0
         step_height = controller.step_height if on_ground else 0
         result = self._mover.move(
-            origin, half_extents, delta, body._remainder, entity_id, step_height
+            origin,
+            half_extents,
+            delta,
+            body.remainder,
+            entity_id,
+            step_height,
+            layer,
         )
 
         if self._solid_mover is not None:
@@ -536,7 +548,13 @@ class PlatformerSystem:
                 # retry is enough, since a crate itself only moves once per
                 # push and cannot cascade further within this same tick.
                 result = self._mover.move(
-                    origin, half_extents, delta, body._remainder, entity_id, step_height
+                    origin,
+                    half_extents,
+                    delta,
+                    body.remainder,
+                    entity_id,
+                    step_height,
+                    layer,
                 )
 
         # A ceiling stops the rise. Without this the character keeps the
@@ -550,8 +568,8 @@ class PlatformerSystem:
             body.velocity = Vector2(body.velocity.x, 0.0)
 
         # Back to origin space: the mover swept the collider's centre.
-        transform.position = result.position - collider_offset
-        body._remainder = result.remainder
+        transform.world_position = result.position - collider_offset
+        body.remainder = result.remainder
 
     def _push_if_pushable(
         self,

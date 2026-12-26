@@ -11,8 +11,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, final
 
+from pyguara.common.ninepatch import NinePatchMetrics
 from pyguara.common.types import Rect, Vector2
-from pyguara.graphics.ninepatch import NinePatchMetrics
 from pyguara.resources.types import Resource, Texture
 
 

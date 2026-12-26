@@ -16,7 +16,7 @@ from typing import cast
 
 from pyguara.ai.blackboard import Blackboard
 from pyguara.common.types import Vector2
-from pyguara.ecs.component import StrictComponent
+from pyguara.ecs.component import BaseComponent
 
 _KEY_COMMAND = "pack_command"
 _KEY_THREAT_POSITION = "pack_threat_position"
@@ -42,28 +42,18 @@ class PackCommand(Enum):
 
 
 @dataclass(slots=True)
-class PackMember(StrictComponent):
+class PackMember(BaseComponent):
     """Marks an entity as belonging to a pack, with its role and identity.
 
     Attributes:
         role: Whether this member is directly steered (`VANGUARD`) or
             coordinated via group commands (`FLANKER`).
-        dog_id: Stable identifier used as this member's key in
+        member_id: Stable identifier used as this member's key in
             `assign_flanker_vector`/`flanker_vector_for`.
     """
 
     role: PackRole
-    dog_id: str
-
-    def __post_init__(self) -> None:
-        """Initialise the StrictComponent state the dataclass __init__ skips.
-
-        Calls the base explicitly rather than via `super()`: with
-        `slots=True` the decorator returns a *new* class, and a
-        zero-argument `super()` still resolves against the discarded
-        original, raising TypeError on every instantiation.
-        """
-        StrictComponent.__init__(self)
+    member_id: str
 
 
 def issue_command(blackboard: Blackboard, command: PackCommand) -> None:
@@ -77,7 +67,7 @@ def current_command(blackboard: Blackboard) -> PackCommand:
 
 
 def set_threat(blackboard: Blackboard, position: Vector2) -> None:
-    """Record the current threat's (e.g. the jaguar's) world position."""
+    """Record the current threat's world position."""
     blackboard.set(_KEY_THREAT_POSITION, position)
 
 
@@ -111,14 +101,16 @@ def clear_reinforcements(blackboard: Blackboard) -> None:
     blackboard.set(_KEY_REINFORCEMENTS_REQUESTED, False)
 
 
-def assign_flanker_vector(blackboard: Blackboard, dog_id: str, vector: Vector2) -> None:
-    """Assign `dog_id`'s current approach vector for flanking/encircling."""
+def assign_flanker_vector(
+    blackboard: Blackboard, member_id: str, vector: Vector2
+) -> None:
+    """Assign `member_id`'s current approach vector for flanking/encircling."""
     vectors: dict[str, Vector2] = blackboard.get(_KEY_FLANKER_VECTORS, {})
-    vectors[dog_id] = vector
+    vectors[member_id] = vector
     blackboard.set(_KEY_FLANKER_VECTORS, vectors)
 
 
-def flanker_vector_for(blackboard: Blackboard, dog_id: str) -> Vector2 | None:
-    """Return `dog_id`'s assigned approach vector, or `None` if unassigned."""
+def flanker_vector_for(blackboard: Blackboard, member_id: str) -> Vector2 | None:
+    """Return `member_id`'s assigned approach vector, or `None` if unassigned."""
     vectors: dict[str, Vector2] = blackboard.get(_KEY_FLANKER_VECTORS, {})
-    return vectors.get(dog_id)
+    return vectors.get(member_id)

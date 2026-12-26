@@ -28,13 +28,19 @@
 //!
 //! **Nothing from Steam is trusted to be in range**: a callback is read only
 //! as far as its reported size, a string field only to its buffer's end and
-//! lossily, a message count only as far as the array Steam was given, and a
-//! null interface or string is refused or read as empty.
+//! lossily, a message count only as far as the array Steam was given, a
+//! message only up to the size Steam lets one have, and a null interface or
+//! string is refused or read as empty.
+//!
+//! **The library is never unloaded.** Steam's own threads run its code until
+//! some time after `SteamAPI_Shutdown` returns, and pulling the code from
+//! under them crashes the process.
 //! `tests/test_native_steam_hostile.py` drives each of these through a
 //! stand-in `steam_api`.
 
 use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use libloading::Library;
@@ -63,6 +69,9 @@ const INFO_END_REASON: usize = 180;
 const INFO_END_DEBUG: usize = 184;
 const INFO_END_DEBUG_BYTES: usize = 128;
 const MAX_MESSAGES: usize = 256;
+/// `k_cbMaxSteamNetworkingSocketsMessageSizeSend`, the largest message a peer
+/// can send. One that claims more is not read.
+const MAX_MESSAGE_BYTES: usize = 512 * 1024;
 /// `SteamAPICallCompleted_t`, `LobbyEnter_t`, `LobbyCreated_t`,
 /// `LobbyChatUpdate_t`, `GameLobbyJoinRequested_t` and
 /// `GameRichPresenceJoinRequested_t`.
@@ -111,7 +120,8 @@ type Interface = *mut c_void;
 
 /// The functions used, by name, as `steam_api_flat.h` declares them.
 struct Api {
-    _library: Library,
+    /// Not dropped: see the module's notes on unloading.
+    _library: ManuallyDrop<Library>,
     init_flat: unsafe extern "C" fn(*mut c_char) -> c_int,
     shutdown: unsafe extern "C" fn(),
     dispatch_init: unsafe extern "C" fn(),
@@ -146,17 +156,24 @@ struct Api {
     set_rich_presence: unsafe extern "C" fn(Interface, *const c_char, *const c_char) -> bool,
     clear_rich_presence: unsafe extern "C" fn(Interface),
     invite_dialog: unsafe extern "C" fn(Interface, u64),
-    apps: unsafe extern "C" fn() -> Interface,
-    game_language: unsafe extern "C" fn(Interface) -> *const c_char,
+    /// Absent from a steam_api older or newer than the one named here. Only
+    /// the game's language needs them.
+    apps: Option<unsafe extern "C" fn() -> Interface>,
+    game_language: Option<unsafe extern "C" fn(Interface) -> *const c_char>,
 }
 
 impl Api {
     fn load(path: &str) -> Result<Self, String> {
+        // Every offset in this file is of the 64-bit layout.
+        if size_of::<*const c_void>() != 8 {
+            return Err("Steam needs a 64-bit build of the engine".into());
+        }
         // SAFETY: loading steam_api runs only its own initialisers, and each
         // symbol is read with the signature steam_api_flat.h gives it.
         unsafe {
-            let library =
-                Library::new(path).map_err(|error| format!("could not load {path}: {error}"))?;
+            let library = ManuallyDrop::new(
+                Library::new(path).map_err(|error| format!("could not load {path}: {error}"))?,
+            );
             macro_rules! symbol {
                 ($name:literal) => {
                     *library.get($name).map_err(|error| {
@@ -199,8 +216,11 @@ impl Api {
                 set_rich_presence: symbol!(b"SteamAPI_ISteamFriends_SetRichPresence\0"),
                 clear_rich_presence: symbol!(b"SteamAPI_ISteamFriends_ClearRichPresence\0"),
                 invite_dialog: symbol!(b"SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog\0"),
-                apps: symbol!(b"SteamAPI_SteamApps_v009\0"),
-                game_language: symbol!(b"SteamAPI_ISteamApps_GetCurrentGameLanguage\0"),
+                apps: library.get(b"SteamAPI_SteamApps_v009\0").ok().map(|found| *found),
+                game_language: library
+                    .get(b"SteamAPI_ISteamApps_GetCurrentGameLanguage\0")
+                    .ok()
+                    .map(|found| *found),
                 _library: library,
             })
         }
@@ -293,6 +313,42 @@ fn init_failure(code: c_int) -> &'static str {
         2 => "Steam is not running, or not logged in",
         3 => "the Steam client is out of date",
         _ => "Steam failed to start",
+    }
+}
+
+/// A message Steam gave this process, given back when this is dropped --
+/// also when reading it, or an earlier one, panics.
+struct Received<'a> {
+    api: &'a Api,
+    message: *mut c_void,
+}
+
+impl Received<'_> {
+    /// Who sent it, and what; None if it claims a size no message has.
+    fn read(&self) -> Option<(u64, &[u8])> {
+        let base = self.message.cast::<u8>();
+        // SAFETY: `message` is a live SteamNetworkingMessage_t until `self`
+        // is dropped, and these are its fields. The slice covers `size` bytes
+        // that Steam owns as long as the message, and that Steam says it
+        // wrote; the size is checked before one is made.
+        unsafe {
+            let data = base.add(MESSAGE_DATA).cast::<*const u8>().read_unaligned();
+            let size = base.add(MESSAGE_SIZE).cast::<c_int>().read_unaligned();
+            let peer = (self.api.get_id)(base.add(MESSAGE_PEER).cast());
+            let size = usize::try_from(size).ok().filter(|size| *size <= MAX_MESSAGE_BYTES)?;
+            if data.is_null() || size == 0 {
+                return Some((peer, &[]));
+            }
+            Some((peer, std::slice::from_raw_parts(data, size)))
+        }
+    }
+}
+
+impl Drop for Received<'_> {
+    fn drop(&mut self) {
+        // SAFETY: Steam handed this message over once, and it is released
+        // once, here.
+        unsafe { (self.api.release)(self.message) };
     }
 }
 
@@ -430,18 +486,19 @@ impl NativeSteam {
     ///     RuntimeError: The library is missing or not a steam_api; Steam is
     ///         not running or not logged in; or Steam is already open.
     #[new]
-    fn new(library: &str) -> PyResult<Self> {
+    fn new(py: Python<'_>, library: &str) -> PyResult<Self> {
         if OPEN.swap(true, Ordering::SeqCst) {
             return Err(PyRuntimeError::new_err("Steam is already open in this process"));
         }
         let opened = (|| -> Result<Self, String> {
             let api = Api::load(library)?;
             let mut error = [0 as c_char; ERROR_BYTES];
+            let init = api.init_flat;
+            // Starting Steam talks to the client, so Python runs meanwhile.
             // SAFETY: `error` is the buffer SteamAPI_InitFlat takes.
-            let code = unsafe { (api.init_flat)(error.as_mut_ptr()) };
+            let code = py.detach(|| unsafe { init(error.as_mut_ptr()) });
             if code != 0 {
-                // SAFETY: Steam writes a NUL-terminated message into `error`.
-                let detail = unsafe { CStr::from_ptr(error.as_ptr()) }.to_string_lossy();
+                let detail = field_string(&error.map(|byte| byte as u8));
                 return Err(format!("{}: {detail}", init_failure(code)));
             }
             // SAFETY: Steam is started, so manual dispatch may be chosen --
@@ -459,7 +516,7 @@ impl NativeSteam {
                 return Err("this steam_api lacks the interfaces the engine uses".into());
             }
             // SAFETY: Steam is open, as above.
-            let apps = unsafe { (api.apps)() };
+            let apps = api.apps.map_or(std::ptr::null_mut(), |apps| unsafe { apps() });
             // SAFETY: `user` is a live interface, checked above.
             let steam_id = unsafe { (api.user_steam_id)(user) };
             let pending = RefCell::new(Vec::new());
@@ -504,13 +561,13 @@ impl NativeSteam {
     /// it (`"german"`, `"schinese"`), or None if Steam does not say.
     #[getter]
     fn game_language(&self) -> PyResult<Option<String>> {
-        let api = self.api()?;
-        if self.apps.is_null() {
+        let Some(game_language) = self.api()?.game_language.filter(|_| !self.apps.is_null())
+        else {
             return Ok(None);
-        }
+        };
         // SAFETY: Steam is open and `apps` is not null; Steam returns a
         // string it owns, or null.
-        let language = unsafe { (api.game_language)(self.apps) };
+        let language = unsafe { game_language(self.apps) };
         if language.is_null() {
             return Ok(None);
         }
@@ -555,7 +612,8 @@ impl NativeSteam {
         // Nothing between the read and the free can return early.
         unsafe {
             let pipe = (api.pipe)();
-            (api.dispatch_run_frame)(pipe);
+            let run_frame = api.dispatch_run_frame;
+            py.detach(|| run_frame(pipe));
             let mut message = CallbackMsg { user: 0, callback: 0, param: std::ptr::null_mut(), param_bytes: 0 };
             while (api.dispatch_next)(pipe, &mut message) {
                 let bytes = usize::try_from(message.param_bytes).unwrap_or(0);
@@ -601,31 +659,29 @@ impl NativeSteam {
     }
 
     /// Take the messages waiting on channel 0, as `(steam_id, bytes)`.
+    ///
+    /// One that claims a size Steam lets no message have is dropped.
     fn receive<'p>(&self, py: Python<'p>) -> PyResult<Bound<'p, PyList>> {
         let api = self.api()?;
         let mut pointers = [std::ptr::null_mut::<c_void>(); MAX_MESSAGES];
-        let mut items: Vec<(u64, Bound<'p, PyBytes>)> = Vec::new();
-        // SAFETY: Steam fills `count` pointers to messages it owns; each is
-        // read, then released exactly once.
-        unsafe {
-            let count = (api.receive)(self.messages, 0, pointers.as_mut_ptr(), MAX_MESSAGES as c_int);
-            // Never more than the array Steam was given, and never a slot it
-            // did not fill.
-            let count = usize::try_from(count).unwrap_or(0).min(MAX_MESSAGES);
-            for &message in pointers[..count].iter().filter(|message| !message.is_null()) {
-                let base = message.cast::<u8>();
-                let data = base.add(MESSAGE_DATA).cast::<*const u8>().read_unaligned();
-                let size = base.add(MESSAGE_SIZE).cast::<c_int>().read_unaligned();
-                let peer = (api.get_id)(base.add(MESSAGE_PEER).cast());
-                let body = if data.is_null() || size <= 0 {
-                    &[][..]
-                } else {
-                    std::slice::from_raw_parts(data, size as usize)
-                };
-                items.push((peer, PyBytes::new(py, body)));
-                (api.release)(message);
-            }
-        }
+        // SAFETY: Steam writes at most MAX_MESSAGES pointers to messages that
+        // are this caller's to release.
+        let count = unsafe {
+            (api.receive)(self.messages, 0, pointers.as_mut_ptr(), MAX_MESSAGES as c_int)
+        };
+        // Never more than the array Steam was given, and never a slot it did
+        // not fill. All are owned before any is read.
+        let count = usize::try_from(count).unwrap_or(0).min(MAX_MESSAGES);
+        let received: Vec<Received<'_>> = pointers[..count]
+            .iter()
+            .filter(|message| !message.is_null())
+            .map(|&message| Received { api, message })
+            .collect();
+        let items: Vec<(u64, Bound<'p, PyBytes>)> = received
+            .iter()
+            .filter_map(Received::read)
+            .map(|(peer, body)| (peer, PyBytes::new(py, body)))
+            .collect();
         PyList::new(py, items)
     }
 
@@ -725,6 +781,7 @@ impl NativeSteam {
     }
 
     /// Shut Steam down. Safe to call twice; the object is inert after.
+    /// `steam_api` itself stays loaded for the life of the process.
     fn shutdown(&mut self) {
         if let Some(api) = self.api.take() {
             // SAFETY: Steam was started by this object and is stopped once.
@@ -749,5 +806,41 @@ pub fn steam_library_name() -> &'static str {
         "libsteam_api.dylib"
     } else {
         "libsteam_api.so"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_field_ends_at_its_nul_or_at_its_end() {
+        assert_eq!(field_string(b"room\0old text"), "room");
+        assert_eq!(field_string(b"no nul"), "no nul");
+        assert_eq!(field_string(b"\0"), "");
+        assert_eq!(field_string(b"\xFFname\0"), "\u{FFFD}name");
+    }
+
+    #[test]
+    fn numbers_are_read_from_any_offset() {
+        let bytes: Vec<u8> = (0..16).collect();
+        // SAFETY: both reads end inside the 16 bytes.
+        let (wide, narrow) = unsafe { (read_u64(bytes.as_ptr(), 3), read_u32(bytes.as_ptr(), 11)) };
+        assert_eq!(wide.to_le_bytes(), [3, 4, 5, 6, 7, 8, 9, 10]);
+        assert_eq!(narrow.to_le_bytes(), [11, 12, 13, 14]);
+    }
+
+    #[test]
+    fn text_for_steam_fits_with_its_nul() {
+        assert_eq!(c_string("a key", "abc", 4).expect("it fits").as_bytes(), b"abc");
+        assert!(c_string("a key", "abcd", 4).is_err());
+        assert!(c_string("a key", "a\0b", 64).is_err());
+    }
+
+    #[test]
+    fn a_failed_start_says_what_to_do() {
+        assert!(init_failure(2).contains("not running"));
+        assert!(init_failure(3).contains("out of date"));
+        assert_eq!(init_failure(1), init_failure(99));
     }
 }

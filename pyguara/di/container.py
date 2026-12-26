@@ -128,6 +128,29 @@ class DIContainer:
             interface, implementation=implementation, lifetime=ServiceLifetime.SCOPED
         )
 
+    def register_factory(
+        self,
+        interface: type[TInterface],
+        factory: Callable[..., TInterface],
+        lifetime: ServiceLifetime = ServiceLifetime.SINGLETON,
+    ) -> DIContainer:
+        """Register a function that builds the service.
+
+        For what a constructor cannot say by itself: a choice between two
+        implementations, an argument that is no service.
+
+        Args:
+            interface: The type callers will request.
+            factory: Builds it. Its annotated parameters are injected, as a
+                constructor's are.
+            lifetime: How often it is called. By default once, when the
+                service is first asked for.
+
+        Returns:
+            This container, for chaining.
+        """
+        return self._register_service(interface, factory=factory, lifetime=lifetime)
+
     def register_instance(
         self, interface: type[TInterface], instance: TInterface
     ) -> DIContainer:
@@ -142,8 +165,9 @@ class DIContainer:
 
         Raises:
             DIException: If `interface` is a `@runtime_checkable` Protocol and
-                `instance` does not structurally satisfy it. Only Protocols are
-                checked; concrete-class interfaces are left alone, since at
+                `instance` does not structurally satisfy it. Only those are
+                checked, as Python cannot check another Protocol at runtime;
+                concrete-class interfaces are left alone, since at
                 least one registration deliberately supplies an instance that
                 is not a real subclass (the Pygame `RenderGraph` stub, branched
                 on by identity elsewhere). This is also the only registration
@@ -151,8 +175,10 @@ class DIContainer:
                 and no instance yet.
         """
         with self._lock:
-            if getattr(interface, "_is_protocol", False) and not isinstance(
-                instance, interface
+            if (
+                getattr(interface, "_is_protocol", False)
+                and getattr(interface, "_is_runtime_protocol", False)
+                and not isinstance(instance, interface)
             ):
                 raise DIException(
                     f"Registered instance of type "
@@ -224,17 +250,16 @@ class DIContainer:
         A game calls this when a run starts (a new roguelike descent, a new
         campaign) so `SCOPED` services registered for run-lifetime data --
         a per-run RNG stream, per-run loot tables -- get fresh instances.
-        Disposing the previous scope first means a run scope is never
-        silently abandoned by starting another one without ending the last.
+        The previous one is always disposed, so a run scope is never silently
+        abandoned by starting another without ending the last.
 
         Returns:
             The newly opened scope, also available afterwards as
             `self.run_scope`.
         """
-        if self._run_scope is not None:
-            self._run_scope.dispose()
-        self._run_scope = self.create_scope()
-        return self._run_scope
+        started = self.create_scope()
+        self._replace_run_scope(started)
+        return started
 
     def end_run_scope(self) -> None:
         """Dispose the active run scope, if any. A no-op otherwise.
@@ -243,9 +268,14 @@ class DIContainer:
         the main menu -- so run-scoped services are torn down deterministically
         rather than waiting for the next `begin_run_scope()` to displace them.
         """
-        if self._run_scope is not None:
-            self._run_scope.dispose()
-            self._run_scope = None
+        self._replace_run_scope(None)
+
+    def _replace_run_scope(self, scope: DIScope | None) -> None:
+        """Put a scope, or none, in place of the run scope, and dispose that."""
+        with self._lock:
+            previous, self._run_scope = self._run_scope, scope
+        if previous is not None:
+            previous.dispose()
 
     def _register_service(
         self,
@@ -518,7 +548,10 @@ class DIScope:
         self._scoped_services: dict[type[Any], Any] = {}
         self._disposed = False
         self._disposables: list[Any] = []
-        self._lock = threading.RLock()
+        # The container's lock and no second one: a resolution holds it before
+        # it reaches a scope, so a lock of the scope's own would be taken in
+        # the opposite order by whoever starts from the scope.
+        self._lock = container._lock
 
     @property
     def disposed(self) -> bool:
@@ -541,22 +574,29 @@ class DIScope:
             ServiceNotFoundException: If the service is not registered.
             CircularDependencyException: If the dependency graph has a cycle.
         """
+        with self._lock:
+            self._require_open()
+            return self._container._resolve_service(service_type, scope=self)
+
+    def _require_open(self) -> None:
+        """Refuse to go on once this scope is disposed.
+
+        Raises:
+            DIException: If it is.
+        """
         if self._disposed:
             raise DIException(
                 "Cannot resolve from a disposed DIScope; anything created now "
                 "would never be disposed. Create a new scope instead."
             )
-        # Take the container lock, as DIContainer.get() does. Without it,
-        # resolutions through a scope raced registry and singleton access.
-        with self._container._lock:
-            return self._container._resolve_service(service_type, scope=self)
 
     def dispose(self) -> None:
         """Dispose every scoped service this scope created, newest first.
 
         Calls `dispose()` if present, otherwise `close()`. A failure is logged
         and the remaining objects are still disposed. Calling this twice is a
-        no-op.
+        no-op. No lock is held meanwhile, so a service may wait for a thread
+        that uses the container.
         """
         with self._lock:
             if self._disposed:
@@ -564,22 +604,26 @@ class DIScope:
             # Set first: a disposal callback that reaches back into this scope
             # gets the clear "disposed" error rather than a half-torn-down one.
             self._disposed = True
-
-            for disposable in reversed(self._disposables):
-                try:
-                    if hasattr(disposable, "dispose"):
-                        disposable.dispose()
-                    elif hasattr(disposable, "close"):
-                        disposable.close()
-                except Exception:
-                    logger.error(
-                        f"Error disposing {type(disposable).__name__!r} in "
-                        f"DIScope; continuing with the remaining services.",
-                        exc_info=True,
-                    )
-
+            disposables = self._disposables
+            self._disposables = []
             self._scoped_services.clear()
-            self._disposables.clear()
+        for disposable in reversed(disposables):
+            self._dispose_one(disposable)
+
+    @staticmethod
+    def _dispose_one(service: Any) -> None:
+        """Dispose or close a service, if it can be, and log a failure."""
+        try:
+            if hasattr(service, "dispose"):
+                service.dispose()
+            elif hasattr(service, "close"):
+                service.close()
+        except Exception:
+            logger.error(
+                f"Error disposing {type(service).__name__!r} in "
+                f"DIScope; continuing with the remaining services.",
+                exc_info=True,
+            )
 
     def _get_scoped_service(
         self, service_type: type[T], registration: ServiceRegistration
@@ -592,12 +636,19 @@ class DIScope:
 
         Returns:
             The scope-local instance.
+
+        Raises:
+            DIException: If this scope is disposed, before the service is
+                built or by building it. What was built is disposed too.
         """
         with self._lock:
+            self._require_open()
             if service_type in self._scoped_services:
                 return cast(T, self._scoped_services[service_type])
-
             instance = self._container._create_instance(registration, self)
+            if self._disposed:
+                self._dispose_one(instance)
+                self._require_open()
             self._scoped_services[service_type] = instance
 
             if hasattr(instance, "dispose") or hasattr(instance, "close"):

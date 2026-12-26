@@ -15,8 +15,9 @@ from __future__ import annotations
 from imgui_bundle import imgui
 
 from pyguara.log import get_logger
+from pyguara.studio.agent.journal import Actor
 from pyguara.studio.commands.base import EditError
-from pyguara.studio.panels.base import EditorPanel, PanelContext
+from pyguara.studio.panels.base import EditorPanel, PanelContext, SessionProvider
 from pyguara.studio.session import StudioSession
 
 logger = get_logger(__name__)
@@ -25,15 +26,17 @@ logger = get_logger(__name__)
 class HistoryPanel(EditorPanel):
     """Shows what has been done, and lets it be taken back."""
 
-    def __init__(self, session: StudioSession, *, visible: bool = True) -> None:
+    def __init__(
+        self, session_provider: SessionProvider, *, visible: bool = True
+    ) -> None:
         """Initialize the panel.
 
         Args:
-            session: The session whose history to show.
+            session_provider: Returns the session whose history to show.
             visible: Whether it draws from the first frame.
         """
         super().__init__("History", visible=visible)
-        self._session = session
+        self._session_provider = session_provider
 
     def draw(self, context: PanelContext) -> None:
         """Draw the history.
@@ -44,26 +47,30 @@ class HistoryPanel(EditorPanel):
         """
         imgui.begin(self.title)
         try:
-            self._draw_controls()
+            session = self._session_provider()
+            if session is None:
+                imgui.text_disabled("No scene is open.")
+                return
+            self._draw_controls(session)
             imgui.separator()
-            self._draw_entries()
+            self._draw_entries(session)
         finally:
             # Dear ImGui owes an End for every Begin, collapsed or not.
             imgui.end()
 
-    def _draw_controls(self) -> None:
+    def _draw_controls(self, session: StudioSession) -> None:
         """Draw the undo and redo buttons, disabled when they would fail."""
-        stack = self._session.stack
+        stack = session.stack
 
-        imgui.begin_disabled(not stack.can_undo)
+        imgui.begin_disabled(session.playing or not stack.can_undo)
         if imgui.button("Undo"):
-            self._session.undo()
+            session.undo(actor=Actor.HUMAN)
         imgui.end_disabled()
 
         imgui.same_line()
-        imgui.begin_disabled(not stack.can_redo)
+        imgui.begin_disabled(session.playing or not stack.can_redo)
         if imgui.button("Redo"):
-            self._session.redo()
+            session.redo(actor=Actor.HUMAN)
         imgui.end_disabled()
 
         imgui.same_line()
@@ -71,9 +78,9 @@ class HistoryPanel(EditorPanel):
             f"{len(stack.undo_labels)} undoable / {len(stack.redo_labels)} redoable"
         )
 
-    def _draw_entries(self) -> None:
+    def _draw_entries(self, session: StudioSession) -> None:
         """Draw the undoable and redoable entries."""
-        stack = self._session.stack
+        stack = session.stack
         undo_labels = stack.undo_labels
 
         if not undo_labels and not stack.redo_labels:
@@ -104,9 +111,14 @@ class HistoryPanel(EditorPanel):
         Args:
             index: The row clicked, which becomes the first edit undone.
         """
+        session = self._session_provider()
+        if session is None:
+            return
         try:
-            self._session.stack.undo_to(index)
+            session.undo_to(index, actor=Actor.HUMAN)
         except (EditError, ValueError) as exc:
             # The history can move between the click and this call --
-            # another panel, or an agent, may have undone something.
+            # another panel, or an agent, may have undone something. And a
+            # playing game's cannot move at all.
             logger.warning(f"Could not rewind the history: {exc}")
+            self.report(str(exc), level="warning")

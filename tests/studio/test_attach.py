@@ -163,6 +163,7 @@ class TestAttachToARealApplication:
             "the_editor_gets_the_whole_window",
             "the_edit_lifecycle_works",
             "editing_and_playing_are_separate",
+            "the_editor_follows_a_scene_switch",
         ],
     )
     def test_scenario(self, scenario: str) -> None:

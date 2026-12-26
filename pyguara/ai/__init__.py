@@ -36,6 +36,7 @@ from pyguara.ai.components import (
     SteeringBehaviorType,
 )
 from pyguara.ai.context import AIContext
+from pyguara.ai.flocking_system import FlockingAgent, FlockingSystem
 from pyguara.ai.fsm import State, StateMachine
 from pyguara.ai.navmesh import (
     NavMesh,
@@ -57,8 +58,10 @@ from pyguara.ai.pathfinding import (
     smooth_path,
     world_to_grid_coords,
 )
+from pyguara.ai.pathfinding.flow_field_service import FlowFieldService
 from pyguara.ai.steering import SteeringBehavior
 from pyguara.ai.steering_system import SteeringSystem
+from pyguara.ai.swarm import Swarm, SwarmKind, SwarmLook
 
 __all__ = [
     # Behavior Trees
@@ -96,6 +99,12 @@ __all__ = [
     # Steering
     "SteeringBehavior",
     "SteeringSystem",
+    # Crowds
+    "FlockingAgent",
+    "FlockingSystem",
+    "Swarm",
+    "SwarmKind",
+    "SwarmLook",
     # Blackboard
     "Blackboard",
     # Pathfinding
@@ -110,6 +119,7 @@ __all__ = [
     "world_to_grid_coords",
     "dijkstra_map",
     "flow_field",
+    "FlowFieldService",
     # Navmesh
     "NavMesh",
     "NavMeshPolygon",

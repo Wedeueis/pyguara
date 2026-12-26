@@ -10,7 +10,7 @@ from __future__ import annotations
 from pyguara.graphics.pipeline.buffers import HDR_DTYPE, STANDARD_CHAIN
 from pyguara.graphics.pipeline.device import GraphicsDevice
 from pyguara.graphics.pipeline.framebuffer import FramebufferManager
-from pyguara.graphics.pipeline.render_pass import BaseRenderPass
+from pyguara.graphics.protocols import IRenderPass
 from pyguara.log import get_logger
 
 logger = get_logger(__name__)
@@ -44,7 +44,7 @@ class RenderGraph:
         """
         self._device = device
         self._fbo_manager = FramebufferManager(self._device, width, height)
-        self._passes: list[BaseRenderPass] = []
+        self._passes: list[IRenderPass] = []
         # Where the rendered image lands, and how big the window holding
         # it is. The same until the game is letterboxed; see `resize`.
         self._screen_rect: tuple[int, int, int, int] = (0, 0, width, height)
@@ -68,7 +68,7 @@ class RenderGraph:
         return self._fbo_manager
 
     @property
-    def passes(self) -> list[BaseRenderPass]:
+    def passes(self) -> list[IRenderPass]:
         """The render passes, in execution order.
 
         A snapshot: mutate the pipeline through `add_pass()`,
@@ -76,7 +76,7 @@ class RenderGraph:
         """
         return list(self._passes)
 
-    def add_pass(self, render_pass: BaseRenderPass) -> None:
+    def add_pass(self, render_pass: IRenderPass) -> None:
         """Append a render pass to the pipeline.
 
         Args:
@@ -87,7 +87,7 @@ class RenderGraph:
         self._warn_if_name_taken(render_pass)
         self._passes.append(render_pass)
 
-    def insert_pass(self, index: int, render_pass: BaseRenderPass) -> None:
+    def insert_pass(self, index: int, render_pass: IRenderPass) -> None:
         """Insert a render pass at a position in the pipeline.
 
         Args:
@@ -98,7 +98,7 @@ class RenderGraph:
         self._warn_if_name_taken(render_pass)
         self._passes.insert(index, render_pass)
 
-    def _warn_if_name_taken(self, render_pass: BaseRenderPass) -> None:
+    def _warn_if_name_taken(self, render_pass: IRenderPass) -> None:
         """Report that a pass name now refers to more than one pass.
 
         Both execute -- the pass list is the source of truth -- but `get_pass()`
@@ -115,7 +115,7 @@ class RenderGraph:
                 f"reach the first. Give each pass a distinct name."
             )
 
-    def remove_pass(self, name: str) -> BaseRenderPass | None:
+    def remove_pass(self, name: str) -> IRenderPass | None:
         """Remove a render pass by name.
 
         Args:
@@ -129,7 +129,7 @@ class RenderGraph:
                 return self._passes.pop(i)
         return None
 
-    def get_pass(self, name: str) -> BaseRenderPass | None:
+    def get_pass(self, name: str) -> IRenderPass | None:
         """Get a render pass by name.
 
         Args:
@@ -163,7 +163,8 @@ class RenderGraph:
     ) -> None:
         """Handle viewport resize.
 
-        Resizes all framebuffers and notifies passes.
+        Resizes all framebuffers and notifies passes. A size of zero, which
+        a minimised window reports, is ignored.
 
         Three sizes, which are the same thing until the game is
         letterboxed and then are not:
@@ -180,6 +181,8 @@ class RenderGraph:
                 directly to the screen needs -- the editor's chrome fills
                 the window, not the letterbox. Defaults to the render size.
         """
+        if min(width, height, *(window or ())) <= 0:
+            return
         self._fbo_manager.resize_all(width, height)
         self._window_size = window if window is not None else (width, height)
         self._screen_rect = screen if screen is not None else (0, 0, width, height)

@@ -133,3 +133,43 @@ def test_the_command_fails_on_errors_and_optionally_on_unreviewed(
     broken = runner.invoke(main, ["i18n", "check", str(tmp_path)])
     assert broken.exit_code == 1
     assert "de: 'room.waiting' is missing" in broken.output
+
+
+def test_a_form_for_one_number_may_leave_the_number_out(tmp_path: Path) -> None:
+    _write(tmp_path, "en", EN)
+    _write(
+        tmp_path,
+        "de",
+        EN | {"hud.salvage": {"one": "ein Schrott", "other": "{count} Schrott"}},
+    )
+    assert check_directory(tmp_path).errors == []
+
+
+def test_a_form_for_many_numbers_may_not(tmp_path: Path) -> None:
+    """Russian "one" is 21 as well."""
+    _write(tmp_path, "en", EN)
+    _write(
+        tmp_path,
+        "ru",
+        EN | {"hud.salvage": {"one": "лом", "few": "{count}", "many": "{count}"}},
+    )
+    errors = check_directory(tmp_path).errors
+    assert len(errors) == 1
+    assert "'hud.salvage'['one'] has placeholders none" in errors[0]
+
+
+def test_the_source_is_held_to_the_same_rules(tmp_path: Path) -> None:
+    _write(tmp_path, "en", EN | {"hud.salvage": {"other": "{count} scraps"}})
+    assert check_directory(tmp_path).errors == [
+        "en: 'hud.salvage' lacks the plural forms one"
+    ]
+
+
+def test_plural_forms_the_source_gives_no_count_for_are_an_error(
+    tmp_path: Path,
+) -> None:
+    _write(tmp_path, "en", EN)
+    _write(tmp_path, "de", EN | {"title": {"one": "R", "other": "R"}})
+    errors = check_directory(tmp_path).errors
+    assert len(errors) == 1
+    assert "nothing gives it a count" in errors[0]

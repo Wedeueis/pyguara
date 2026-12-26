@@ -22,14 +22,30 @@ class RenderQueue:
         1. Layer: background to UI.
         2. Sort group (`Sprite.sort_group`): coarse ordering within the layer.
         3. Depth (`z_index`): a y-sorted command carries its world Y here.
-        4. Material ID: groups commands at equal depth for the batcher.
+        4. Material ID, texture and blending: groups commands at equal depth
+           for the batcher.
 
-        The sort is stable, so commands equal on every key keep their
-        submission order.
+        Textures go in the order they were first submitted, and the sort is
+        stable, so a frame submitted the same way is drawn the same way.
         """
-        self._commands.sort(
-            key=lambda cmd: (cmd.layer, cmd.sort_group, cmd.z_index, cmd.material_id)
-        )
+        order: dict[int, int] = {}
+
+        def key(cmd: RenderCommand) -> tuple[int, int, float, int, int, bool]:
+            material = cmd.material
+            texture = id(cmd.texture)
+            place = order.get(texture)
+            if place is None:
+                place = order[texture] = len(order)
+            return (
+                cmd.layer,
+                cmd.sort_group,
+                cmd.z_index,
+                0 if material is None else material.id,
+                place,
+                cmd.additive,
+            )
+
+        self._commands.sort(key=key)
 
     def clear(self) -> None:
         """Reset the queue for the next frame."""

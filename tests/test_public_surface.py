@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ast
+import importlib
+import pkgutil
 import re
 import subprocess
 import sys
@@ -35,6 +37,40 @@ pyguara.run = run
 @pytest.mark.parametrize("name", pyguara.__all__)
 def test_every_export_exists(name: str) -> None:
     assert getattr(pyguara, name) is not None
+
+
+def _packages() -> list[str]:
+    found = pkgutil.walk_packages(pyguara.__path__, "pyguara.")
+    # The command line needs an extra that a game does not.
+    return [m.name for m in found if m.ispkg and "moderngl" not in m.name]
+
+
+@pytest.mark.parametrize("name", _packages())
+def test_every_package_says_what_it_exports(name: str) -> None:
+    package = importlib.import_module(name)
+
+    exported = package.__all__
+
+    assert len(set(exported)) == len(exported)
+    assert [n for n in exported if not hasattr(package, n)] == []
+
+
+def test_no_package_imports_what_another_keeps_private() -> None:
+    found = []
+    for path in sorted((ROOT / "pyguara").rglob("*.py")):
+        own = path.relative_to(ROOT).parts[1]
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.ImportFrom) or not node.module:
+                continue
+            package, *inside = node.module.split(".")
+            if package != "pyguara" or not inside or inside[0] == own:
+                continue
+            found += [
+                f"{path.name}: {node.module}.{alias.name}"
+                for alias in node.names
+                if alias.name.startswith("_")
+            ]
+    assert found == []
 
 
 def test_importing_the_package_loads_no_engine() -> None:
@@ -111,6 +147,7 @@ def test_the_stub_names_everything_the_extension_has() -> None:
         elif isinstance(node, ast.AnnAssign):
             declared[node.target.id] = set()  # type: ignore[union-attr]
 
+    declared.pop("__version__")
     exposed = {name: item for name, item in vars(module).items() if name[0] != "_"}
     assert set(exposed) - {"Vector2"} == set(declared)
     for name, item in exposed.items():

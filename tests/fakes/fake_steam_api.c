@@ -44,6 +44,8 @@ static int reads_while_held;
 static int released;
 static int receive_extra;
 static int received_messages;
+static int claimed_size;
+static bool refuse_start;
 static bool null_user, null_utils, null_persona, null_apps;
 static char language_buffer[128] = "english";
 static const char *language = language_buffer;
@@ -69,6 +71,8 @@ EXPORT void fake_language(const char *name, int null_interface) {
 EXPORT void fake_reset(void) {
     queued = next_callback = frees = reads_while_held = released = 0;
     receive_extra = received_messages = result_size = 0;
+    claimed_size = 1;
+    refuse_start = false;
     holding = null_user = null_utils = null_persona = null_apps = false;
     strcpy(language_buffer, "english");
     language = language_buffer;
@@ -102,6 +106,12 @@ EXPORT void fake_messages(int count, int extra) {
     receive_extra = extra;
 }
 
+/* The size each message claims; every one holds a single byte. */
+EXPORT void fake_message_size(int size) { claimed_size = size; }
+
+/* Fail to start, with an error message that has no terminator. */
+EXPORT void fake_refuse_start(void) { refuse_start = true; }
+
 EXPORT int fake_frees(void) { return frees; }
 EXPORT int fake_reads_while_held(void) { return reads_while_held; }
 EXPORT int fake_released(void) { return released; }
@@ -111,7 +121,12 @@ EXPORT int fake_released(void) { return released; }
 static int dummy_interface;
 #define INTERFACE ((void *)&dummy_interface)
 
-EXPORT int SteamAPI_InitFlat(char *error) { (void)error; return 0; }
+/* `error` is a SteamErrMsg, 1024 bytes. */
+EXPORT int SteamAPI_InitFlat(char *error) {
+    if (!refuse_start) return 0;
+    memset(error, 'x', 1024);
+    return 1;
+}
 EXPORT void SteamAPI_Shutdown(void) {}
 EXPORT void SteamAPI_ManualDispatch_Init(void) {}
 EXPORT void SteamAPI_ManualDispatch_RunFrame(int pipe) { (void)pipe; }
@@ -169,7 +184,7 @@ EXPORT int SteamAPI_ISteamNetworkingMessages_ReceiveMessagesOnChannel(
         uint8_t *message = calloc(1, 16 + 136);
         uint8_t *data = malloc(1);
         data[0] = (uint8_t)i;
-        int size = 1;
+        int size = claimed_size;
         uint64_t peer = 1000 + (uint64_t)i;
         memcpy(message, &data, sizeof data);
         memcpy(message + 8, &size, sizeof size);
@@ -236,8 +251,11 @@ EXPORT void SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog(void *self, u
     (void)self; (void)lobby;
 }
 
+/* Left out to stand for a steam_api of another version. */
+#ifndef FAKE_WITHOUT_APPS
 EXPORT void *SteamAPI_SteamApps_v009(void) { return null_apps ? NULL : INTERFACE; }
 EXPORT const char *SteamAPI_ISteamApps_GetCurrentGameLanguage(void *self) {
     (void)self;
     return language;
 }
+#endif

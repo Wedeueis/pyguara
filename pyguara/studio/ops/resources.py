@@ -57,11 +57,15 @@ def resources_operation(session: StudioSession, arguments: dict[str, Any]) -> An
             limit=int(arguments.get("limit") or DEFAULT_LIMIT),
         )
     if verb == "preview":
-        return preview_resource(manager, str(_argument(arguments, "name")))
+        return preview_resource(
+            manager,
+            str(_argument(arguments, "name")),
+            project_root=session.project_root,
+        )
     if verb == "spawn":
         return _spawn(session, manager, arguments)
     if verb == "reload":
-        return _reload(manager, str(_argument(arguments, "name")))
+        return _reload(session, manager, str(_argument(arguments, "name")))
     raise OperationError(
         f"Unknown resources operation '{verb}'. Valid: {', '.join(VERBS)}."
     )
@@ -115,7 +119,9 @@ def list_resources(
     }
 
 
-def preview_resource(manager: ResourceManager, name: str) -> dict[str, Any]:
+def preview_resource(
+    manager: ResourceManager, name: str, *, project_root: Path | None = None
+) -> dict[str, Any]:
     """Describe one resource, with its contents when it is a data file.
 
     A data file that is not loaded yet is loaded to be read. Anything
@@ -125,16 +131,18 @@ def preview_resource(manager: ResourceManager, name: str) -> dict[str, Any]:
     Args:
         manager: The resource manager to read.
         name: An indexed name or a path.
+        project_root: The project, for a path that is not indexed.
 
     Returns:
         The resolved path, whether it is loaded, its type and size when
         it is, and `data` for a data file.
 
     Raises:
-        OperationError: If a data file cannot be read.
+        OperationError: If the name is not one of the project's resources,
+            or a data file cannot be read.
     """
-    path = resolve_path(manager, name)
-    cached = dict(manager.iter_cached()).get(path)
+    path = resolve_path(manager, name, project_root=project_root)
+    cached = manager.cached(path)
 
     if cached is None and Path(path).suffix.lower() in DATA_EXTENSIONS:
         cached = _load_data(manager, path)
@@ -149,17 +157,40 @@ def preview_resource(manager: ResourceManager, name: str) -> dict[str, Any]:
     return preview
 
 
-def resolve_path(manager: ResourceManager, name: str) -> str:
-    """Turn an indexed name into its path; a path is returned as given.
+def resolve_path(
+    manager: ResourceManager, name: str, *, project_root: Path | None = None
+) -> str:
+    """Turn a name or a path into the path of one of the project's resources.
+
+    An indexed name gives the file it stands for. A path is returned as
+    given if it is indexed, loaded, or inside `project_root`.
 
     Args:
         manager: The resource manager whose index to read.
         name: An indexed name or a path.
+        project_root: The project, or None to accept only what the manager
+            already knows.
 
     Returns:
         The path the manager would load.
+
+    Raises:
+        OperationError: If the path is outside all of those.
     """
-    return dict(manager.iter_indexed()).get(name, name)
+    indexed = dict(manager.iter_indexed())
+    if name in indexed:
+        return indexed[name]
+    if name in indexed.values() or name in dict(manager.iter_cached()):
+        return name
+    # Resolved, so neither `..` nor a link leads out of the project.
+    if project_root is not None and Path(name).resolve().is_relative_to(
+        project_root.resolve()
+    ):
+        return name
+    raise OperationError(
+        f"'{name}' is not one of this project's resources: it is not indexed or "
+        f"loaded, and it is not inside the project. 'list' reports what is."
+    )
 
 
 def _spawn(
@@ -184,7 +215,9 @@ def _spawn(
         OperationError: If the file is not a data file, holds no
             component, or one of its components cannot be built.
     """
-    path = resolve_path(manager, str(_argument(arguments, "name")))
+    path = resolve_path(
+        manager, str(_argument(arguments, "name")), project_root=session.project_root
+    )
     data = _load_data(manager, path).native_handle
     if not isinstance(data, dict):
         raise OperationError(
@@ -225,10 +258,13 @@ def _spawn(
     return outcome
 
 
-def _reload(manager: ResourceManager, name: str) -> dict[str, Any]:
+def _reload(
+    session: StudioSession, manager: ResourceManager, name: str
+) -> dict[str, Any]:
     """Re-read a loaded resource from disk.
 
     Args:
+        session: The session, for its project.
         manager: The resource manager holding it.
         name: An indexed name or a path.
 
@@ -238,7 +274,7 @@ def _reload(manager: ResourceManager, name: str) -> dict[str, Any]:
     Raises:
         OperationError: If it is not loaded, or the file no longer loads.
     """
-    path = resolve_path(manager, name)
+    path = resolve_path(manager, name, project_root=session.project_root)
     try:
         resource = manager.reload(path)
     except KeyError as exc:
@@ -353,7 +389,13 @@ OPERATIONS: tuple[Operation, ...] = (
             "entry -- and reports the keys that were not components. "
             "'reload' re-reads a loaded resource from disk; not undoable."
         ),
-        risk=RiskClass.EDIT,
+        risk=RiskClass.RUN,
+        verb_risks={
+            "list": RiskClass.READ,
+            "preview": RiskClass.READ,
+            "spawn": RiskClass.EDIT,
+            "reload": RiskClass.RUN,
+        },
         parameters=schema(
             {
                 "operation": {
@@ -364,8 +406,9 @@ OPERATIONS: tuple[Operation, ...] = (
                 "name": {
                     "type": "string",
                     "description": (
-                        "An indexed name ('hero', 'hero.json') or a path. "
-                        "Required by 'preview', 'spawn' and 'reload'."
+                        "An indexed name ('hero', 'hero.json'), or a path "
+                        "inside the project. Required by 'preview', 'spawn' "
+                        "and 'reload'."
                     ),
                 },
                 "entity_id": {

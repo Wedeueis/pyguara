@@ -2,24 +2,25 @@
 
 from __future__ import annotations
 
-import contextlib
 import copy
 import json
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import fields
 from enum import Enum
 from pathlib import Path
 from types import UnionType
 from typing import Any, TypeVar, Union, get_args, get_origin, get_type_hints
 
+from pyguara.common.codec import decode, type_names
+from pyguara.common.files import write_atomic
 from pyguara.config.events import (
     OnConfigurationChanged,
     OnConfigurationLoaded,
     OnConfigurationSaved,
 )
 from pyguara.config.sections import SectionRegistry
-from pyguara.config.types import AudioBackend, GameConfig, RenderingBackend
+from pyguara.config.types import GameConfig
 from pyguara.config.validation import (
     ConfigValidator,
     ValidationIssue,
@@ -27,7 +28,6 @@ from pyguara.config.validation import (
 )
 from pyguara.events.dispatcher import EventDispatcher
 from pyguara.log.logger import EngineLogger
-from pyguara.log.types import LogLevel
 
 DEFAULT_CONFIG_PATH = Path("config/game_config.json")
 
@@ -35,6 +35,16 @@ ENV_PREFIX = "PYGUARA_"
 
 _TRUE_WORDS = frozenset({"1", "true", "yes", "on"})
 _FALSE_WORDS = frozenset({"0", "false", "no", "off"})
+_NONE_WORDS = frozenset({"none", "null"})
+
+# Names that do not follow `PYGUARA_<SECTION>_<FIELD>`, and what they set.
+_ENV_ALIASES = {
+    "PYGUARA_LOG_LEVEL": ("debug", "log_level"),
+    "PYGUARA_BACKEND": ("display", "backend"),
+    "PYGUARA_AUDIO_BACKEND": ("audio", "backend"),
+    "PYGUARA_WINDOW_WIDTH": ("display", "screen_width"),
+    "PYGUARA_WINDOW_HEIGHT": ("display", "screen_height"),
+}
 
 
 class _Unparseable:
@@ -97,6 +107,9 @@ class ConfigManager:
         # whatever the layers did.
         self._base: dict[str, dict[str, Any]] = {}
         self._stack: list[tuple[str, dict[str, dict[str, Any]]]] = []
+        # What the environment set for this launch: (section, setting) -> the
+        # value underneath it, and the one it gave.
+        self._from_env: dict[tuple[str, str], tuple[Any, Any]] = {}
         self._snapshot_base()
 
     @property
@@ -171,8 +184,9 @@ class ConfigManager:
     def load(self, file_path: str | Path | None = None) -> bool:
         """Read configuration from a JSON file, then apply env overrides.
 
-        A missing file is not an error: defaults are written to that path so
-        the game has something to edit, and the call succeeds.
+        A missing file is not an error: it is written, with the settings the
+        game ships or else the engine's defaults, so there is something to
+        edit, and the call succeeds.
 
         Args:
             file_path: File to read. Defaults to `file_path` from the
@@ -186,36 +200,27 @@ class ConfigManager:
         """
         target_path = Path(file_path) if file_path else self._file_path
 
-        shipped = self._defaults_path
-        if not target_path.exists() and shipped is not None and shipped.is_file():
-            loaded = self.load(shipped)
-            self.save(target_path)
-            return loaded
+        first_run = not target_path.exists()
+        source: Path | None = target_path
+        if first_run:
+            shipped = self._defaults_path
+            source = shipped if shipped is not None and shipped.is_file() else None
 
-        if not target_path.exists():
+        if source is not None:
+            try:
+                with open(source, encoding="utf-8") as handle:
+                    data = json.load(handle)
+                self._config = GameConfig.from_dict(data, self._registry)
+            except (OSError, json.JSONDecodeError, TypeError, ValueError) as error:
+                if self._logger:
+                    self._logger.error(f"Failed to load config from {source}: {error}")
+                return False
+            self._from_env.clear()
+        else:
             self._log(
                 ValidationSeverity.WARNING,
                 f"Config file not found: {target_path}. Writing defaults.",
             )
-            self._loaded = True
-            self._stack.clear()
-            self.save(target_path)
-            # After the write, not before: the file is meant to hold the
-            # engine's defaults for the game to edit, while an environment
-            # override is a property of *this* launch. Applying them first
-            # baked `PYGUARA_BACKEND` permanently into a first-run config.
-            self._apply_env_overrides()
-            self._snapshot_base()
-            return True
-
-        try:
-            with open(target_path, encoding="utf-8") as handle:
-                data = json.load(handle)
-            self._config = GameConfig.from_dict(data, self._registry)
-        except (OSError, json.JSONDecodeError, TypeError, ValueError) as error:
-            if self._logger:
-                self._logger.error(f"Failed to load config from {target_path}: {error}")
-            return False
 
         self._loaded = True
         # A load re-establishes the base truth, so whatever was layered over
@@ -223,22 +228,38 @@ class ConfigManager:
         # a config that no longer exists would re-apply them over unrelated
         # settings on the next pop.
         self._stack.clear()
+        if first_run:
+            self.save(target_path)
         self._apply_env_overrides()
         self._snapshot_base()
         self._report(self.validate())
 
-        if self._dispatcher:
+        if source is not None and self._dispatcher:
             self._dispatcher.dispatch(
-                OnConfigurationLoaded(config_file=str(target_path), success=True)
+                OnConfigurationLoaded(config_file=str(source), success=True)
             )
         return True
+
+    def adjust(self, hook: Callable[[GameConfig], None]) -> None:
+        """Let a function write to the configuration directly.
+
+        For what a game decides before anything is built from it, such as its
+        window's title. The result is what profiles are layered over, as a
+        loaded file is. Nothing is checked, and no event is dispatched.
+
+        Args:
+            hook: Called with the live configuration.
+        """
+        hook(self._config)
+        self._snapshot_base()
 
     def save(self, file_path: str | Path | None = None) -> bool:
         """Write the current configuration to a JSON file.
 
-        A setting an active profile overrides is written with the value
-        underneath it. A profile holds for a while and is popped; the file
-        is what the game starts from next time.
+        A setting an active profile or the environment overrides is written
+        with the value underneath it. A profile holds for a while and an
+        environment variable for one launch; the file is what the game starts
+        from next time.
 
         Args:
             file_path: File to write. Defaults to `file_path` from the
@@ -251,11 +272,8 @@ class ConfigManager:
 
         try:
             target_path.parent.mkdir(parents=True, exist_ok=True)
-            # Beside it, then over it: a crash halfway leaves the old settings.
-            partial = target_path.with_name(target_path.name + ".tmp")
-            with open(partial, "w", encoding="utf-8") as handle:
-                json.dump(self._document(), handle, indent=4)
-            os.replace(partial, target_path)
+            document = json.dumps(self._document(), indent=4)
+            write_atomic(target_path, document.encode("utf-8"))
         except (OSError, TypeError) as error:
             if self._logger:
                 self._logger.error(f"Failed to save config to {target_path}: {error}")
@@ -268,29 +286,32 @@ class ConfigManager:
         return True
 
     def _document(self) -> dict[str, Any]:
-        """Serialize the configuration as it stands under the profiles.
+        """Serialize the configuration as it stands under every override.
 
         The live sections are the only thing `to_dict()` reads, so each
-        overridden setting is set to its base value for the call and put
-        back afterwards.
+        overridden setting is set to the value underneath for the call and
+        put back afterwards.
 
         Returns:
             The document `save()` writes.
         """
-        overridden = {
-            (section, setting)
+        underneath = {
+            (section, setting): self._base[section][setting]
             for _, layer in self._stack
             for section, overrides in layer.items()
             for setting in overrides
         }
+        for key, (filed, given) in self._from_env.items():
+            section_obj = self._config.get_section(key[0])
+            # Unless something has been written over it since.
+            if underneath.get(key, getattr(section_obj, key[1], None)) == given:
+                underneath[key] = filed
         live: dict[tuple[str, str], Any] = {}
         try:
-            for section, setting in overridden:
+            for (section, setting), value in underneath.items():
                 section_obj = self._config.get_section(section)
                 live[(section, setting)] = getattr(section_obj, setting)
-                setattr(
-                    section_obj, setting, copy.deepcopy(self._base[section][setting])
-                )
+                setattr(section_obj, setting, copy.deepcopy(value))
             return self._config.to_dict()
         finally:
             for (section, setting), value in live.items():
@@ -330,6 +351,7 @@ class ConfigManager:
         old_value = getattr(section_obj, setting)
         setattr(section_obj, setting, value)
         self._base.setdefault(section, {})[setting] = value
+        self._from_env.pop((section, setting), None)
 
         if self._dispatcher:
             self._dispatcher.dispatch(
@@ -377,7 +399,7 @@ class ConfigManager:
             How serious the refusal is and why, or None to accept.
         """
         section_obj = self._config.get_section(section)
-        if section_obj is None or not hasattr(section_obj, setting):
+        if section_obj is None or setting not in _setting_names(section_obj):
             return (
                 ValidationSeverity.WARNING,
                 f"Unknown config setting '{section}.{setting}'.",
@@ -394,7 +416,7 @@ class ConfigManager:
             )
 
         old_value = getattr(section_obj, setting)
-        expected = _type_mismatch(section_obj, setting, old_value, value)
+        expected = _type_mismatch(section_obj, setting, value)
         if expected is not None:
             return (
                 ValidationSeverity.ERROR,
@@ -459,7 +481,7 @@ class ConfigManager:
                 read from a file, which is reported and refused at push
                 time.
         """
-        problems = self._structural_problems(overrides)
+        _, problems = self._typed_layer(overrides)
         if problems:
             raise ValueError(
                 f"Profile {name!r} cannot be defined: " + "; ".join(problems)
@@ -500,8 +522,8 @@ class ConfigManager:
             )
             return False
 
-        layer = overrides if overrides is not None else self._config.profiles.get(name)
-        if layer is None:
+        named = overrides if overrides is not None else self._config.profiles.get(name)
+        if named is None:
             known = ", ".join(self.available_profiles) or "none"
             self._log(
                 ValidationSeverity.ERROR,
@@ -511,7 +533,7 @@ class ConfigManager:
             )
             return False
 
-        problems = self._structural_problems(layer)
+        layer, problems = self._typed_layer(named)
         if problems:
             self._log(
                 ValidationSeverity.ERROR,
@@ -600,12 +622,14 @@ class ConfigManager:
         self._dispatch_diff(before, None)
         return True
 
-    def _structural_problems(self, layer: Mapping[str, Any]) -> list[str]:
-        """Check a layer names real settings with usable values.
+    def _typed_layer(
+        self, layer: Mapping[str, Any]
+    ) -> tuple[dict[str, dict[str, Any]], list[str]]:
+        """Read a layer's values as the types their settings declare.
 
-        Typed loosely on purpose: a profile read from the config file is
-        unvalidated JSON, so `overrides` may be any shape at all, and this
-        is the one place that finds out.
+        A profile read from the config file is unvalidated JSON, so
+        `overrides` may be any shape at all, an enum is its name and a
+        `Color` is an object, as they are in a section.
 
         Rejecting rather than skipping the bad keys is deliberate: a
         difficulty profile that silently fails to apply one of its three
@@ -616,8 +640,9 @@ class ConfigManager:
             layer: `section -> setting -> value`.
 
         Returns:
-            One message per problem, empty when the layer is sound.
+            The layer, and one message per problem, empty when it is sound.
         """
+        typed: dict[str, dict[str, Any]] = {}
         problems: list[str] = []
         for section_name, overrides in layer.items():
             section_obj = self._config.get_section(section_name)
@@ -633,17 +658,18 @@ class ConfigManager:
                     f"{type(overrides).__name__}"
                 )
                 continue
+            hints = get_type_hints(type(section_obj))
             for setting, value in overrides.items():
-                if not hasattr(section_obj, setting):
+                if setting not in _setting_names(section_obj):
                     problems.append(f"no setting '{section_name}.{setting}'")
                     continue
-                if not _is_assignable(getattr(section_obj, setting), value):
-                    problems.append(
-                        f"'{section_name}.{setting}' expects "
-                        f"{type(getattr(section_obj, setting)).__name__}, got "
-                        f"{type(value).__name__} ({value!r})"
+                try:
+                    typed.setdefault(section_name, {})[setting] = decode(
+                        value, hints[setting]
                     )
-        return problems
+                except ValueError as error:
+                    problems.append(f"'{section_name}.{setting}': {error}")
+        return typed, problems
 
     def pinned_by(self, section: str, setting: str) -> str | None:
         """Return the name of the active profile that sets a field, if any.
@@ -750,46 +776,26 @@ class ConfigManager:
     def _apply_env_overrides(self) -> None:
         """Let `PYGUARA_*` environment variables override loaded settings.
 
-        Two layers. The four short aliases are applied first; their names do
-        not follow the general rule (`PYGUARA_WINDOW_WIDTH` means
+        Two layers. The short aliases are applied first; their names do not
+        follow the general rule (`PYGUARA_WINDOW_WIDTH` means
         `display.screen_width`). Then the generic `PYGUARA_<SECTION>_<FIELD>`
         pass, which wins where both name a field and also reaches
         game-defined sections.
 
         An unparseable value is reported and skipped.
         """
-        self._override_enum(
-            "PYGUARA_LOG_LEVEL", self._config.debug, "log_level", LogLevel
-        )
-        self._override_enum(
-            "PYGUARA_BACKEND", self._config.display, "backend", RenderingBackend
-        )
-        self._override_enum(
-            "PYGUARA_AUDIO_BACKEND", self._config.audio, "backend", AudioBackend
-        )
-        self._override_int("PYGUARA_WINDOW_WIDTH", self._config.display, "screen_width")
-        self._override_int(
-            "PYGUARA_WINDOW_HEIGHT", self._config.display, "screen_height"
-        )
-        self._apply_generic_env_overrides()
-
-    def _apply_generic_env_overrides(self) -> None:
-        """Apply every `PYGUARA_<SECTION>_<FIELD>` variable that matches.
-
-        Matching is driven from the section names, not by splitting the
-        variable: field names contain underscores (`fps_target`), so
-        `PYGUARA_DISPLAY_FPS_TARGET` has no unambiguous split of its own.
-        Testing each known section as a prefix instead makes the remainder
-        the field name exactly, which also means a variable whose section
-        matches but whose field does not is a *typo* worth reporting, while
-        one naming no section at all is left alone -- it belongs to
-        something else (`PYGUARA_BACKEND`, or another tool entirely).
-        """
         environment = {name: value for name, value in os.environ.items() if value}
+        for variable, (section_name, setting) in _ENV_ALIASES.items():
+            if variable in environment:
+                self._override(section_name, setting, environment[variable], variable)
+        # Matching is driven from the section names, not by splitting the
+        # variable: a field name has underscores of its own, so
+        # `PYGUARA_DISPLAY_FPS_TARGET` has no unambiguous split. With the
+        # section as a prefix, one whose field does not match is a typo worth
+        # reporting, while one naming no section belongs to something else.
         for section_name, section_obj in self._config.sections():
             prefix = f"{ENV_PREFIX}{section_name.upper()}_"
-            known = {f.name for f in fields(section_obj)}
-            hints = get_type_hints(type(section_obj))
+            known = _setting_names(section_obj)
             for variable, raw in environment.items():
                 if not variable.startswith(prefix):
                     continue
@@ -802,9 +808,30 @@ class ConfigManager:
                         f"{', '.join(sorted(known))}.",
                     )
                     continue
-                parsed = self._parse_env_value(hints[setting], raw, variable)
-                if parsed is not _UNPARSEABLE:
-                    setattr(section_obj, setting, parsed)
+                self._override(section_name, setting, raw, variable)
+
+    def _override(
+        self, section_name: str, setting: str, raw: str, variable: str
+    ) -> None:
+        """Set one setting from an environment string, for this launch.
+
+        Args:
+            section_name: The setting's section.
+            setting: The field.
+            raw: The variable's value.
+            variable: Its name, for messages.
+        """
+        section_obj = self._config.get_section(section_name)
+        declared = get_type_hints(type(section_obj))[setting]
+        parsed = self._parse_env_value(declared, raw, variable)
+        if parsed is _UNPARSEABLE:
+            return
+        key = section_name, setting
+        filed = getattr(section_obj, setting)
+        if key in self._from_env and self._from_env[key][1] == filed:
+            filed = self._from_env[key][0]
+        self._from_env[key] = copy.deepcopy(filed), copy.deepcopy(parsed)
+        setattr(section_obj, setting, parsed)
 
     def _parse_env_value(self, target_type: Any, raw: str, variable: str) -> Any:
         """Turn an environment string into a value of the declared type.
@@ -825,25 +852,20 @@ class ConfigManager:
             or the type cannot be handled -- which is reported, never
             silent.
         """
+        if get_origin(target_type) in (Union, UnionType):
+            members = [m for m in get_args(target_type) if m is not type(None)]
+            optional = len(members) < len(get_args(target_type))
+            if optional and raw.strip().lower() in _NONE_WORDS:
+                return None
+            if len(members) == 1:
+                target_type = members[0]
+
         if isinstance(target_type, type) and issubclass(target_type, Enum):
             try:
-                return target_type[raw.upper()]
-            except KeyError:
-                pass
-            for member in target_type:
-                if str(member.value).lower() == raw.lower():
-                    return member
-            # Asked by value too, so an enum that refuses a retired value
-            # by name (`_missing_` raising) is heard rather than ignored.
-            with contextlib.suppress(ValueError):
-                target_type(raw)
-            valid = ", ".join(member.name for member in target_type)
-            self._log(
-                ValidationSeverity.WARNING,
-                f"Ignoring {variable}={raw!r}: not a valid "
-                f"{target_type.__name__}. Expected one of {valid}.",
-            )
-            return _UNPARSEABLE
+                return decode(raw, target_type)
+            except ValueError as error:
+                self._log(ValidationSeverity.WARNING, f"Ignoring {variable}: {error}.")
+                return _UNPARSEABLE
 
         # bool before int: bool is an int subclass, and int("true") raises.
         if target_type is bool:
@@ -876,54 +898,6 @@ class ConfigManager:
             f"from the environment. Set it in the config file instead.",
         )
         return _UNPARSEABLE
-
-    def _override_enum(
-        self, variable: str, section: Any, setting: str, enum_type: type[Enum]
-    ) -> None:
-        """Apply an enum-valued environment override.
-
-        Args:
-            variable: Environment variable name.
-            section: Config section object to write to.
-            setting: Field name within that section.
-            enum_type: Enum to resolve the value against, by name or by value.
-        """
-        raw = os.getenv(variable)
-        if not raw:
-            return
-        try:
-            setattr(section, setting, enum_type[raw.upper()])
-            return
-        except KeyError:
-            pass
-        try:
-            setattr(section, setting, enum_type(raw.lower()))
-        except ValueError:
-            valid = ", ".join(member.name for member in enum_type)
-            self._log(
-                ValidationSeverity.WARNING,
-                f"Ignoring {variable}={raw!r}: not a valid {enum_type.__name__}. "
-                f"Expected one of {valid}.",
-            )
-
-    def _override_int(self, variable: str, section: Any, setting: str) -> None:
-        """Apply an integer-valued environment override.
-
-        Args:
-            variable: Environment variable name.
-            section: Config section object to write to.
-            setting: Field name within that section.
-        """
-        raw = os.getenv(variable)
-        if not raw:
-            return
-        try:
-            setattr(section, setting, int(raw))
-        except ValueError:
-            self._log(
-                ValidationSeverity.WARNING,
-                f"Ignoring {variable}={raw!r}: not an integer.",
-            )
 
     def _report(self, issues: list[ValidationIssue]) -> None:
         """Log validation issues, each at its own severity.
@@ -974,98 +948,34 @@ def _values_of(section: Any) -> dict[str, Any]:
     return {f.name: copy.deepcopy(getattr(section, f.name)) for f in fields(section)}
 
 
-def _type_mismatch(
-    section: Any, setting: str, old_value: Any, new_value: Any
-) -> str | None:
+def _setting_names(section: Any) -> set[str]:
+    """Return a section's settings, which are its fields.
+
+    A property such as `PhysicsConfig.fixed_dt` is worked out from them.
+    """
+    return {f.name for f in fields(section)}
+
+
+def _type_mismatch(section: Any, setting: str, value: Any) -> str | None:
     """Name the type a setting wants when a new value is not one.
 
-    The current value decides, except where None is involved: a setting
-    holding None says nothing about what it accepts, and None itself is
-    acceptable only where the declaration allows it. Those two cases are
-    read from the section's annotations.
+    Stricter than `isinstance`, which treats a `bool` as an `int`, and looser
+    about an int where a float is declared.
 
     Args:
         section: The section instance holding the setting.
         setting: The field name.
-        old_value: The setting's current value.
-        new_value: The candidate value.
+        value: The candidate value.
 
     Returns:
         The expected type's name, or None when the value fits.
     """
-    if old_value is not None and new_value is not None:
-        if _is_assignable(old_value, new_value):
-            return None
-        return type(old_value).__name__
-
+    declared = get_type_hints(type(section))[setting]
     try:
-        declared = get_type_hints(type(section)).get(setting)
-    except (NameError, TypeError):
-        declared = None
-    if declared is None:
-        return None
-
-    members = get_args(declared) if _is_union(declared) else (declared,)
-    if new_value is None:
-        return None if type(None) in members else _type_names(members)
-    if any(_fits_type(member, new_value) for member in members):
-        return None
-    return _type_names(members)
-
-
-def _fits_type(declared: Any, value: Any) -> bool:
-    """Report whether a value is an instance of one declared member type.
-
-    `bool` is kept out of the numeric types and an int is accepted where
-    a float is declared, as `_is_assignable` does. An annotation that is
-    not a plain class accepts anything.
-    """
-    if declared is type(None):
-        return False
-    if not isinstance(declared, type):
-        return True
-    if declared is bool:
-        return isinstance(value, bool)
-    if declared in (int, float):
-        accepted = (int,) if declared is int else (int, float)
-        return isinstance(value, accepted) and not isinstance(value, bool)
-    return isinstance(value, declared)
-
-
-def _is_union(declared: Any) -> bool:
-    """Report whether an annotation is `X | Y` or `Optional[X]`."""
-    return get_origin(declared) in (Union, UnionType)
-
-
-def _type_names(members: tuple[Any, ...]) -> str:
-    """Join the names of an annotation's member types, None excluded."""
-    return " or ".join(
-        getattr(member, "__name__", str(member))
-        for member in members
-        if member is not type(None)
-    )
-
-
-def _is_assignable(old_value: Any, new_value: Any) -> bool:
-    """Report whether a new value may replace an existing setting.
-
-    Stricter than `isinstance`, which treats `bool` as an `int` and so let
-    `fps_target = True` through, and looser about ints where a float is
-    declared, which is the one widening JSON and Python both expect.
-
-    Args:
-        old_value: The current value, whose type defines what is acceptable.
-        new_value: The candidate value.
-
-    Returns:
-        True if the assignment is type-compatible.
-    """
-    if old_value is None:
-        return True
-    if isinstance(old_value, bool):
-        return isinstance(new_value, bool)
-    if isinstance(old_value, int):
-        return isinstance(new_value, int) and not isinstance(new_value, bool)
-    if isinstance(old_value, float):
-        return isinstance(new_value, (int, float)) and not isinstance(new_value, bool)
-    return isinstance(new_value, type(old_value))
+        typed = decode(value, declared)
+    except ValueError:
+        return type_names(declared)
+    # What a file spells another way, a caller must give as it is. An int is
+    # a number to both.
+    fits = type(typed) is type(value) or (declared is float and type(value) is int)
+    return None if fits else type_names(declared)

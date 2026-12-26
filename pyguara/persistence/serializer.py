@@ -2,6 +2,7 @@
 
 import dataclasses
 import json
+from enum import Enum
 from typing import Any
 
 import msgpack
@@ -9,14 +10,25 @@ import msgpack
 from pyguara.common.types import Color, Rect, Vector2
 from pyguara.persistence.types import SerializationFormat
 
+_HASHABLE_TAGS = frozenset({"Vector2", "Color", "frozenset"})
+"""The tagged values that can be members of a set once decoded."""
+
 # --- Pre-processing for JSON ---
 
 
 def prepare_for_json(o: Any) -> Any:
-    """Recursively convert game objects into JSON-friendly dicts.
+    """Recursively convert game objects into what JSON can hold.
 
-    This bypasses json.dumps treating iterables (Vector2) as lists,
-    and avoids dataclasses.asdict() deepcopy issues with C-types.
+    Engine value types, sets and dataclasses become dicts tagged with their
+    type. An enum member becomes its value, and a tuple a list: both read
+    back as that, as JSON has always written them.
+
+    Args:
+        o: The object to convert.
+
+    Raises:
+        TypeError: If a set holds something that could not go back into one,
+            such as a dataclass.
     """
     # 1. Engine Types
     if isinstance(o, Vector2):
@@ -29,7 +41,7 @@ def prepare_for_json(o: Any) -> Any:
         return {"__type__": "Rect", "x": o.x, "y": o.y, "w": o.width, "h": o.height}
 
     # 2. Dataclasses (Components)
-    if dataclasses.is_dataclass(o):
+    if dataclasses.is_dataclass(o) and not isinstance(o, type):
         data = {}
         # Manually iterate fields to avoid deepcopy issues in asdict
         for field in dataclasses.fields(o):
@@ -41,14 +53,50 @@ def prepare_for_json(o: Any) -> Any:
         return data
 
     # 3. Containers
-    if isinstance(o, list):
+    if isinstance(o, (list, tuple)):
         return [prepare_for_json(i) for i in o]
 
     if isinstance(o, dict):
-        return {k: prepare_for_json(v) for k, v in o.items()}
+        return {
+            k.value if isinstance(k, Enum) else k: prepare_for_json(v)
+            for k, v in o.items()
+        }
+
+    if isinstance(o, (set, frozenset)):
+        items = [prepare_for_json(i) for i in o]
+        for item in items:
+            _require_set_member(item)
+        # A set has no order of its own, and one that changed per process
+        # would make every save of the same state a different file.
+        items.sort(key=lambda item: json.dumps(item, sort_keys=True))
+        return {"__type__": type(o).__name__, "items": items}
+
+    if isinstance(o, Enum):
+        return prepare_for_json(o.value)
 
     # 4. Primitives
     return o
+
+
+def _require_set_member(item: Any) -> None:
+    """Refuse a converted set member that would come back unhashable.
+
+    Raises:
+        TypeError: If it, or a part of it, would.
+    """
+    if isinstance(item, list):
+        for part in item:
+            _require_set_member(part)
+    elif isinstance(item, dict) and item.get("__type__") not in _HASHABLE_TAGS:
+        raise TypeError(
+            f"A set can be saved with numbers, strings, enums, tuples and engine "
+            f"value types in it, not {item.get('__type__', 'a dict')!r}"
+        )
+
+
+def _as_set_member(item: Any) -> Any:
+    """Turn a list back into the tuple it was inside a set."""
+    return tuple(map(_as_set_member, item)) if isinstance(item, list) else item
 
 
 # --- Custom Decoders ---
@@ -63,8 +111,8 @@ def game_object_hook(dct: dict[str, Any]) -> Any:
         dct: One decoded JSON object.
 
     Returns:
-        A `Vector2`, `Color` or `Rect` when the dict carries a matching
-        `__type__` tag, otherwise the dict unchanged.
+        A `Vector2`, `Color`, `Rect`, set or frozenset when the dict carries
+        a matching `__type__` tag, otherwise the dict unchanged.
     """
     if "__type__" in dct:
         t = dct["__type__"]
@@ -75,6 +123,10 @@ def game_object_hook(dct: dict[str, Any]) -> Any:
             return Color(dct["r"], dct["g"], dct["b"], dct.get("a", 255))
         if t == "Rect":
             return Rect(dct["x"], dct["y"], dct["w"], dct["h"])
+        if t == "set":
+            return {_as_set_member(item) for item in dct["items"]}
+        if t == "frozenset":
+            return frozenset(_as_set_member(item) for item in dct["items"])
 
         # Dataclass reconstruction happens here if we have a registry.
         # For now, we leave it as a dict with metadata, letting the loader

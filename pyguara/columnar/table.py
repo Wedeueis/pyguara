@@ -98,7 +98,8 @@ class Table[T]:
     columns wide, a `Color` four. Rows keep the order they were added in.
 
     An array covers the rows there were when it was read. Adding or removing
-    makes the arrays read before it read-only: read them again.
+    makes the arrays read before it read-only, and later ones reuse their
+    memory: read them again.
 
     Example:
         ```python
@@ -130,6 +131,10 @@ class Table[T]:
             name: np.empty(field.shape(0), field.dtype)
             for name, field in self._fields.items()
         }
+        # Where the rows that stay are gathered when some are removed. The two
+        # take turns, so removing allocates nothing and room is kept.
+        self._spare: dict[str, NDArray[Any]] = {}
+        self._spare_ids: NDArray[np.int64] = np.empty(0, np.int64)
         # The arrays handed out since rows were last added or removed.
         self._views: dict[str, NDArray[Any]] = {}
 
@@ -164,8 +169,17 @@ class Table[T]:
         return True
 
     def __getstate__(self) -> dict[str, Any]:
-        """Copy the columns, and not the arrays handed out over them."""
-        return {**self.__dict__, "_views": {}}
+        """Copy the rows, and neither spare room nor the arrays handed out."""
+        return {
+            **self.__dict__,
+            "_columns": {
+                name: column[: self._count] for name, column in self._columns.items()
+            },
+            "_ids": self._ids[: self._count],
+            "_spare": {},
+            "_spare_ids": np.empty(0, np.int64),
+            "_views": {},
+        }
 
     def __contains__(self, name: object) -> bool:
         """Whether there is a column of this name."""
@@ -281,12 +295,22 @@ class Table[T]:
         kept = np.flatnonzero(keep)
         gone = self._count - len(kept)
         if gone:
-            # `take` by row number is several times faster than the mask.
-            for name, column in self._columns.items():
-                self._columns[name] = column.take(kept, axis=0)
-            self._ids = self._ids.take(kept)
+            if len(self._spare_ids) != len(self._ids):
+                self._spare = {
+                    name: np.empty_like(column)
+                    for name, column in self._columns.items()
+                }
+                self._spare_ids = np.empty_like(self._ids)
             self._retire()
             self._count = len(kept)
+            # `take` by row number is several times faster than the mask, and
+            # with `clip`, which nothing here needs, writes straight to `out`.
+            for name, column in self._columns.items():
+                spare = self._spare[name]
+                column.take(kept, axis=0, out=spare[: self._count], mode="clip")
+                self._columns[name], self._spare[name] = spare, column
+            self._ids.take(kept, out=self._spare_ids[: self._count], mode="clip")
+            self._ids, self._spare_ids = self._spare_ids, self._ids
         return gone
 
     def clear(self) -> None:
@@ -368,7 +392,7 @@ class Table[T]:
             TypeError: If a field that has no default is missing.
         """
         try:
-            ids = np.asarray(data["ids"], dtype=np.int64).reshape(-1)
+            ids = np.array(data["ids"], dtype=np.int64).reshape(-1)
             next_id = int(data["next_id"])
             columns = {
                 name: value
@@ -377,10 +401,13 @@ class Table[T]:
             }
         except (KeyError, TypeError, AttributeError, OverflowError) as error:
             raise ValueError(f"not a saved table: {error!r}") from error
-        if ids.size and (
-            ids[0] < 1 or ids[-1] >= next_id or bool(np.any(np.diff(ids) <= 0))
+        if next_id < 1 or (
+            ids.size
+            and (ids[0] < 1 or ids[-1] >= next_id or bool(np.any(np.diff(ids) <= 0)))
         ):
-            raise ValueError("a saved table's ids must rise, and stay below `next_id`")
+            raise ValueError(
+                "a saved table's ids must rise from 1, and stay below `next_id`"
+            )
         try:
             arrays = {
                 name: np.asarray(value, dtype=self._fields[name].dtype).reshape(
@@ -393,7 +420,8 @@ class Table[T]:
         filled = Table(self._row_type)
         filled.spawn(ids.size, **arrays)
         self._retire()
-        self._columns, self._ids = filled._columns, ids
+        filled._ids[: ids.size] = ids
+        self._columns, self._ids = filled._columns, filled._ids
         self._count, self._next_id = ids.size, next_id
 
     def _field(self, name: str) -> _Field:

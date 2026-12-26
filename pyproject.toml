@@ -9,7 +9,7 @@
 # being rejected by released `twine`/`pkginfo`. maturin 1.15 emits 2.4 and
 # `twine check` passes on its wheel, so the workaround retires with the
 # backend rather than being carried over.
-requires = ["maturin>=1.9,<2.0"]
+requires = ["maturin>=1.9.4,<2.0"]
 build-backend = "maturin"
 
 [project]
@@ -82,7 +82,7 @@ dev = [
     # `maturin develop` is on PATH for a contributor rebuilding the
     # extension in place. `uv sync` gets it either way, through the
     # isolated build environment, but cannot run it.
-    "maturin>=1.9,<2.0",
+    "maturin>=1.9.4,<2.0",
 
     # The editor layer and Studio (pyguara/studio): Dear ImGui panels drawn
     # through the wgpu frame. A dev extra, not a runtime dependency -- a
@@ -284,12 +284,14 @@ target-version = "py312"
 #        preview rule, enabled alone as PLW1514 is. Its counterpart DOC502
 #        (a documented exception is not raised) is left off: it cannot see
 #        an exception raised by a callee, which is most of what it reports.
+# UP042 - `StrEnum` rather than `(str, Enum)`, whose members print as
+#        `Class.MEMBER`. A preview rule, enabled alone as PLW1514 is.
 # PLW1514 - text-mode `open()` / `read_text()` without an `encoding`. The
 #        default is the locale's, which is cp1252 on Windows: a theme or
 #        atlas named in anything but ASCII round-tripped wrongly there, and
 #        nothing ran on Windows to notice. A preview rule, enabled alone by
 #        `explicit-preview-rules` below.
-select = ["E4", "E7", "E9", "F", "UP", "B", "I", "SIM", "D", "DOC501", "PLW1514"]
+select = ["E4", "E7", "E9", "F", "UP", "B", "I", "SIM", "D", "DOC501", "PLW1514", "UP042"]
 preview = true
 explicit-preview-rules = true
 ignore = [
@@ -400,6 +402,9 @@ python_version = "3.12"
 # which is a different and wider gate than the one the project holds.
 files = ["pyguara"]
 exclude = ["tests"]
+# Passing a protocol where a `type[T]` is wanted: `container.get(IRenderer)`,
+# which is what the container is for, and which registers no protocol itself.
+disable_error_code = ["type-abstract"]
 warn_return_any = true
 warn_unused_configs = true
 warn_redundant_casts = true

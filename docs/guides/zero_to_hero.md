@@ -367,7 +367,7 @@ For advanced simulation, PyGuara runs the **Rapier** rigid body engine, in its n
 ### 1. Attaching Physical Components
 ```python
 from pyguara.physics.components import RigidBody, Collider
-from pyguara.physics.types import BodyType, ShapeType
+from pyguara.physics.types import BodyType
 
 # Create a dynamic falling circle
 ball = self.entity_manager.create_entity("ball")
@@ -375,8 +375,8 @@ ball.add_component(Transform(position=Vector2(400, 100)))
 # RigidBody carries mass and body type; friction/restitution live on the
 # Collider's PhysicsMaterial.
 ball.add_component(RigidBody(body_type=BodyType.DYNAMIC, mass=1.0))
-# Collider dimensions are [radius] for a circle, [width, height] for a box.
-ball.add_component(Collider(shape_type=ShapeType.CIRCLE, dimensions=[20.0]))
+# circle(radius), box(width, height), capsule(width, height), polygon(points).
+ball.add_component(Collider.circle(20))
 ```
 
 ### 2. Managing Static Ground Boundaries
@@ -387,7 +387,7 @@ ground.add_component(Transform(position=Vector2(400, 500)))
 # Static body does not move under gravity or collisions
 ground.add_component(RigidBody(body_type=BodyType.STATIC))
 # Box collider bounds
-ground.add_component(Collider(shape_type=ShapeType.BOX, dimensions=[800, 40]))
+ground.add_component(Collider.box(800, 40))
 ```
 
 ---
@@ -437,6 +437,21 @@ def on_click(btn: Button):
 button.on_click = on_click
 panel.add_child(button)
 ```
+
+### 2. Rows, grids and scrolling lists
+A `BoxContainer`, `GridContainer` or `ScrollContainer` places its own
+children inside its `padding`. A child's `constraints` still give its size
+and margin there; its `anchor` is ignored, since the container says where it
+goes. `keep_aspect_ratio=True` keeps a picture's shape whatever sizes it.
+
+### 3. Who gets a click
+The front-most widget with a use for it: one that takes the focus, has an
+`on_click`, or keeps the pointer from the game (`blocks_pointer`, as a panel
+does). A label or a layout box lets it through to what is behind, and what is
+scrolled out of view, hidden or disabled gets nothing.
+
+A dialog goes on `UILayer.OVERLAY`. While that layer has something to focus
+it is modal: nothing below it can be hovered, clicked or typed into.
 
 > If you mutate something a layout depends on after the first frame -- a
 > label's text, an element's `visible` flag -- call

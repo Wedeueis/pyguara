@@ -4,7 +4,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from enum import Enum, auto
 
-from pyguara.ecs.component import StrictComponent
+from pyguara.ecs.component import BaseComponent
 from pyguara.graphics.components.sprite import Sprite
 from pyguara.log import get_logger
 from pyguara.resources.types import Texture
@@ -125,7 +125,7 @@ class AnimationClip:
         return self.mode
 
 
-class Animator(StrictComponent):
+class Animator(BaseComponent):
     """Component that manages playback of AnimationClips.
 
     It 'drives' a Sprite component. Every frame, it calculates which texture
@@ -244,7 +244,7 @@ class AnimationState:
     on_complete: Callable[[], None] | None = None
 
 
-class AnimationStateMachine(StrictComponent):
+class AnimationStateMachine(BaseComponent):
     """Hierarchical Finite State Machine for animation control.
 
     Manages states, transitions, and callbacks for complex animation behavior.
@@ -478,9 +478,13 @@ def _step_cursor(
     mode = clip.playback_mode
 
     if total_frames == 1:
-        # Nothing to advance through; a one-frame ONCE clip still has to
-        # stop, or `is_finished` never becomes true.
-        if mode is PlaybackMode.ONCE:
+        # Nothing to advance through; a one-frame clip that ends still has
+        # to stop, or `is_finished` never becomes true.
+        if mode is PlaybackMode.LOOP_TIMES:
+            animator._loops_done += frames_advanced
+        if mode is PlaybackMode.ONCE or (
+            mode is PlaybackMode.LOOP_TIMES and animator._loops_done >= clip.loop_count
+        ):
             animator._playing = False
             animator._current_time = 0.0
         return []
@@ -505,6 +509,9 @@ def _step_cursor(
     if mode is PlaybackMode.LOOP_TIMES:
         raw = previous_index + frames_advanced
         crossed = list(range(previous_index + 1, raw + 1))
+        # The last frame there is, counted as `raw` is, from the start of
+        # the loop now playing.
+        last = (clip.loop_count - animator._loops_done) * total_frames - 1
         animator._loops_done += raw // total_frames
         if animator._loops_done >= clip.loop_count:
             animator._current_frame_index = total_frames - 1
@@ -512,8 +519,7 @@ def _step_cursor(
             animator._playing = False
             # Trim what never played: the clip stopped at the end of its
             # last loop, so anything past that was not crossed.
-            allowed = clip.loop_count * total_frames - 1
-            return [index for index in crossed if index <= allowed]
+            return [index for index in crossed if index <= last]
         animator._current_frame_index = raw % total_frames
         return crossed
 
@@ -638,11 +644,14 @@ def _take_due_transition(machine: AnimationStateMachine) -> None:
     if not state:
         return
 
-    for transition in sorted(state.transitions, key=lambda t: t.priority, reverse=True):
-        due = transition.condition == TransitionCondition.IMMEDIATE or (
-            transition.condition == TransitionCondition.ANIMATION_END
-            and machine._animator.is_finished
-        )
-        if due:
-            transition_to(machine, transition.to_state)
-            break
+    finished = machine._animator.is_finished
+    due = (
+        transition
+        for transition in state.transitions
+        if transition.condition == TransitionCondition.IMMEDIATE
+        or (transition.condition == TransitionCondition.ANIMATION_END and finished)
+    )
+    # The first of equals, as `max` returns.
+    taken = max(due, key=lambda transition: transition.priority, default=None)
+    if taken is not None:
+        transition_to(machine, taken.to_state)

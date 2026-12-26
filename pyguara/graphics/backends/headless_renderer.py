@@ -83,6 +83,11 @@ class HeadlessWindowBackend:
         """Return None: there is no monitor."""
         return None
 
+    @property
+    def scale_factor(self) -> float | None:
+        """Return None: there is no display to scale for."""
+        return None
+
     def set_fullscreen(self, fullscreen: bool) -> None:
         """Record what was asked for."""
         self._fullscreen = fullscreen

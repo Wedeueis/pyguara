@@ -18,6 +18,15 @@ from pyguara.common.types import Rect, Vector2
 # ===== Camera Effects Data Structures =====
 
 
+def _approach(dt: float, smooth_time: float) -> float:
+    """How much of the way to a target to go in `dt`, from 0 to 1.
+
+    The same whatever the frame rate: two steps of `dt` go as far as one of
+    twice that. `smooth_time` seconds go about two thirds of the way.
+    """
+    return 1.0 if smooth_time <= 0.0 else 1.0 - math.exp(-dt / smooth_time)
+
+
 @dataclass
 class CameraShake:
     """Camera shake effect for impact feedback.
@@ -25,7 +34,8 @@ class CameraShake:
     Attributes:
         duration (float): Total shake duration in seconds.
         magnitude (float): Maximum shake offset in pixels.
-        frequency (float): Shake oscillation speed.
+        frequency (float): How many times a second the view is thrown a new
+            way. It moves smoothly from one to the next.
         elapsed (float): Time elapsed since shake started.
         rng (RandomStream): Random stream driving the shake angle. Defaults
             to a fresh, unseeded stream per shake instance.
@@ -36,6 +46,24 @@ class CameraShake:
     frequency: float = 20.0
     elapsed: float = 0.0
     rng: RandomStream = field(default_factory=RandomStream)
+    _throws: tuple[Vector2, Vector2] = field(init=False, repr=False)
+    _thrown: int = field(default=0, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        """Pick the first way to throw the view, and the next.
+
+        Raises:
+            ValueError: If `frequency` is not a positive number.
+        """
+        if not (0.0 < self.frequency < math.inf):
+            raise ValueError(
+                f"a shake's frequency must be positive, got {self.frequency}"
+            )
+        self._throws = (self._direction(), self._direction())
+
+    def _direction(self) -> Vector2:
+        angle = self.rng.uniform(0, math.tau)
+        return Vector2(math.cos(angle), math.sin(angle))
 
     def update(self, dt: float) -> Vector2:
         """Calculate shake offset for current frame.
@@ -55,12 +83,14 @@ class CameraShake:
         progress = self.elapsed / self.duration
         current_magnitude = self.magnitude * (1.0 - progress)
 
-        # Random offset based on frequency
-        angle = self.rng.uniform(0, 360)
-        offset_x = math.cos(math.radians(angle)) * current_magnitude
-        offset_y = math.sin(math.radians(angle)) * current_magnitude
-
-        return Vector2(offset_x, offset_y)
+        throws = self.elapsed * self.frequency
+        while self._thrown < int(throws):
+            self._thrown += 1
+            self._throws = (self._throws[1], self._direction())
+        before, after = self._throws
+        t = throws - self._thrown
+        t = t * t * (3.0 - 2.0 * t)
+        return (before + (after - before) * t) * current_magnitude
 
 
 @dataclass
@@ -121,7 +151,8 @@ class CameraFollowConstraints:
     Attributes:
         deadzone (Rect): Rectangle where target can move without camera moving.
         max_speed (float): Maximum camera movement speed in pixels/second.
-        smooth_time (float): Smoothing factor (smaller = more responsive).
+        smooth_time (float): Seconds in which the camera closes about two
+            thirds of its distance, at any frame rate. 0 snaps.
         lookahead (float): Seconds of the target's own velocity to lead by.
             The camera derives that velocity from how far the followed point
             moved since the last frame -- the caller does not have to hand
@@ -153,8 +184,8 @@ class CameraFraming:
             willing to go before it gives up and lets someone off screen.
         max_zoom: Ceiling, so a single target (a zero-size box) does not
             zoom to infinity.
-        smooth_time: Seconds of exponential smoothing on both position and
-            zoom. 0 snaps.
+        smooth_time: Seconds in which position and zoom close about two
+            thirds of their distance, at any frame rate. 0 snaps.
         adjust_zoom: When False the camera only centres the targets and
             leaves zoom alone, for a game that wants a fixed scale.
     """
@@ -487,7 +518,11 @@ class Camera2D:
         Args:
             magnitude (float): Maximum shake offset in pixels.
             duration (float): Shake duration in seconds.
-            frequency (float): Shake oscillation speed (default: 20.0).
+            frequency (float): How many times a second the view is thrown
+                a new way (default: 20.0).
+
+        Raises:
+            ValueError: If `frequency` is not a positive number.
 
         Example:
             camera.shake(magnitude=10.0, duration=0.3)  # On explosion
@@ -522,7 +557,7 @@ class Camera2D:
         self._zoom_transition = CameraZoomTransition(
             target_zoom=target_zoom,
             duration=duration,
-            start_zoom=self.zoom,
+            start_zoom=self._zoom,
             easing=easing,
         )
 
@@ -649,20 +684,22 @@ class Camera2D:
             return
 
         viewport = self._default_viewport
-        half_width = (viewport.width / self.zoom) / 2.0
-        half_height = (viewport.height / self.zoom) / 2.0
+        half_width = (viewport.width / self._zoom) / 2.0
+        half_height = (viewport.height / self._zoom) / 2.0
         box = self._bounds
 
         if half_width * 2.0 >= box.width:
             x = float(box.centerx)
         else:
-            x = min(max(self.position.x, box.left + half_width), box.right - half_width)
+            x = min(
+                max(self._position.x, box.left + half_width), box.right - half_width
+            )
 
         if half_height * 2.0 >= box.height:
             y = float(box.centery)
         else:
             y = min(
-                max(self.position.y, box.top + half_height), box.bottom - half_height
+                max(self._position.y, box.top + half_height), box.bottom - half_height
             )
 
         self.position = Vector2(x, y)
@@ -678,10 +715,8 @@ class Camera2D:
         ys = [target.y for target in framing.targets]
         desired_position = Vector2((min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0)
 
-        blend = (
-            1.0 if framing.smooth_time <= 0.0 else min(1.0, dt / framing.smooth_time)
-        )
-        self.position = self.position + (desired_position - self.position) * blend
+        blend = _approach(dt, framing.smooth_time)
+        self._position = self._position + (desired_position - self._position) * blend
 
         if not framing.adjust_zoom:
             return
@@ -730,11 +765,7 @@ class Camera2D:
             if previous is not None and dt > 0.0
             else Vector2.zero()
         )
-        blend = (
-            1.0
-            if constraints.smooth_time <= 0.0
-            else min(1.0, dt / constraints.smooth_time)
-        )
+        blend = _approach(dt, constraints.smooth_time)
         self._follow_target_velocity = (
             self._follow_target_velocity + (raw - self._follow_target_velocity) * blend
         )
@@ -783,7 +814,7 @@ class Camera2D:
                 constraints = self._follow_constraints
 
                 # Calculate offset from camera to target
-                offset = aim - self.position
+                offset = aim - self._position
 
                 # Check if target is outside deadzone
                 deadzone = constraints.deadzone
@@ -797,11 +828,7 @@ class Camera2D:
                     desired_offset = Vector2(offset.x - clamped_x, offset.y - clamped_y)
 
                     # Smooth damping
-                    if constraints.smooth_time > 0:
-                        smooth_factor = min(1.0, dt / constraints.smooth_time)
-                        movement = desired_offset * smooth_factor
-                    else:
-                        movement = desired_offset
+                    movement = desired_offset * _approach(dt, constraints.smooth_time)
 
                     # Apply max speed limit
                     movement_magnitude = movement.magnitude
@@ -810,7 +837,7 @@ class Camera2D:
                             (movement / movement_magnitude) * constraints.max_speed * dt
                         )
 
-                    self.position = self.position + movement
+                    self._position = self._position + movement
             else:
                 # Instant follow (no constraints)
                 self.position = Vector2(aim.x, aim.y)

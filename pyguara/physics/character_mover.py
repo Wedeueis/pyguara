@@ -1,14 +1,12 @@
 """Move a character by sweeping it and stopping flush against what it hits.
 
-The mover steps the character itself and stops it the moment the next
-step would overlap a solid, so it never penetrates geometry. This is
-the model of Celeste's `Actor` and `Solid`.
-
-Position is kept to whole pixels. A float `remainder` accumulates the
-motion that has not yet added up to a pixel, so nothing is lost to
-rounding. Every whole pixel stepped is tested, so a fast character
-cannot tunnel. The box does not turn; given a `step_height` it walks up
-and down slopes and steps. See `docs/physics/character-movement.md`.
+The mover steps the character a whole pixel at a time and stops it the
+moment the next step would overlap a solid, so it never penetrates geometry
+and a fast one cannot tunnel. A float `remainder` accumulates the motion
+that has not yet added up to a pixel. A one-way shape stops it only by its
+solid face, and a `layer` says what it collides with. The box does not turn;
+given a `step_height` it walks up and down slopes and steps. See
+`docs/physics/character-movement.md`.
 """
 
 from __future__ import annotations
@@ -17,6 +15,7 @@ from dataclasses import dataclass
 
 from pyguara.common.types import Vector2
 from pyguara.physics.protocols import IPhysicsEngine
+from pyguara.physics.types import CollisionLayer
 
 # The probe box is shrunk by this much on each side before every overlap
 # query. Without it, a character resting exactly flush against a surface
@@ -87,6 +86,7 @@ class CharacterMover:
         remainder: Vector2 = Vector2(0.0, 0.0),
         entity_id: int | str | None = None,
         step_height: int = 0,
+        layer: CollisionLayer | None = None,
     ) -> MoveResult:
         """Move as far along `delta` as the world allows.
 
@@ -104,13 +104,15 @@ class CharacterMover:
                 walked, to stay on the ground. 1 is a slope of 45 degrees, 2
                 of 63, and a kerb no taller is stepped onto. For a character
                 that is standing: one in the air passes 0.
+            layer: What the character is and collides with, normally its
+                `Collider.layer`. None is stopped by every solid.
 
         Returns:
             The final position, the leftover remainder, and what stopped it.
         """
         if step_height > 0 and delta.x != 0.0:
             return self._walk(
-                position, half_extents, delta, remainder, entity_id, step_height
+                position, half_extents, delta, remainder, entity_id, step_height, layer
             )
         if self._sweep is not None:
             swept = self._sweep(
@@ -121,6 +123,7 @@ class CharacterMover:
                 delta,
                 remainder,
                 entity_id,
+                layer,
             )
             # A tuple and nothing else: None is the engine declining, and
             # an engine that merely *appears* to have `sweep_box` -- a test
@@ -146,6 +149,7 @@ class CharacterMover:
             position,
             horizontal=True,
             entity_id=entity_id,
+            layer=layer,
         )
         return self._fall(
             Vector2(x, position.y),
@@ -154,6 +158,7 @@ class CharacterMover:
             Vector2(rem_x, remainder.y),
             entity_id,
             block_x,
+            layer,
         )
 
     def _fall(
@@ -164,6 +169,7 @@ class CharacterMover:
         remainder: Vector2,
         entity_id: int | str | None,
         block_x: int | str | None,
+        layer: CollisionLayer | None,
     ) -> MoveResult:
         """Move along y, and put the result together."""
         y, rem_y, hit_y, block_y = self._move_axis(
@@ -174,6 +180,7 @@ class CharacterMover:
             position,
             horizontal=False,
             entity_id=entity_id,
+            layer=layer,
         )
         return MoveResult(
             position=Vector2(position.x, y),
@@ -193,6 +200,7 @@ class CharacterMover:
         remainder: Vector2,
         entity_id: int | str | None,
         step_height: int,
+        layer: CollisionLayer | None,
     ) -> MoveResult:
         """Move along x keeping to the ground, then along y."""
         x, y = position.x, position.y
@@ -202,27 +210,32 @@ class CharacterMover:
         step = 1 if amount > 0 else -1
         blocking: int | str | None = None
 
-        def blocker(at_x: float, at_y: float) -> int | str | None:
-            return self._overlaps(
-                Vector2(at_x, at_y), half_extents, at_x, True, entity_id
-            )
+        def blocker(at_x: float, at_y: float, moving: Vector2) -> int | str | None:
+            centre = Vector2(at_x, at_y)
+            return self._overlaps(centre, half_extents, moving, entity_id, layer)
+
+        # Down as well as along: a one-way slope is ground to walk up.
+        climbing, along, down = Vector2(step, 1), Vector2(step, 0), Vector2(0, 1)
 
         for _ in range(abs(amount)):
             ahead = x + step
-            found = blocker(ahead, y)
-            if found is not None:
+            if blocker(ahead, y, climbing) is not None:
                 for rise in range(1, step_height + 1):
-                    if blocker(ahead, y - rise) is None:
+                    if blocker(ahead, y - rise, climbing) is None:
                         x, y = ahead, y - rise
                         break
                 else:
-                    blocking, rem_x = found, 0.0
-                    break
+                    # Too high to climb, which a one-way shape is walked past.
+                    blocking = blocker(ahead, y, along)
+                    if blocking is not None:
+                        rem_x = 0.0
+                        break
+                    x = ahead
                 continue
             x = ahead
             # Down only where there is ground to meet: past an edge it falls.
             for drop in range(step_height + 1):
-                if blocker(x, y + drop + 1) is not None:
+                if blocker(x, y + drop + 1, down) is not None:
                     y += drop
                     break
         return self._fall(
@@ -232,6 +245,7 @@ class CharacterMover:
             Vector2(rem_x, remainder.y),
             entity_id,
             blocking,
+            layer,
         )
 
     def slide(
@@ -240,6 +254,7 @@ class CharacterMover:
         half_extents: Vector2,
         lost: Vector2,
         entity_id: int | str | None = None,
+        layer: CollisionLayer | None = None,
     ) -> tuple[Vector2, Vector2]:
         """Spend motion a diagonal wall stopped, along the wall.
 
@@ -254,6 +269,7 @@ class CharacterMover:
             lost: The motion `move()` did not make on each axis that was
                 blocked, and 0 on one that was not.
             entity_id: The character, excluded from the tests.
+            layer: Its layer, as for `move()`.
 
         Returns:
             Where it ended up, and the motion still unspent on the axis of the
@@ -266,9 +282,9 @@ class CharacterMover:
         x, y = position.x, position.y
 
         def free(forward: int, aside: int) -> bool:
-            by_x, by_y = (forward, aside) if horizontal else (aside, forward)
-            centre = Vector2(x + by_x, y + by_y)
-            found = self._overlaps(centre, half_extents, centre.x, True, entity_id)
+            by = Vector2(forward, aside) if horizontal else Vector2(aside, forward)
+            centre = Vector2(x + by.x, y + by.y)
+            found = self._overlaps(centre, half_extents, by, entity_id, layer)
             return found is None
 
         side = 1 if across > 0 else -1
@@ -304,6 +320,7 @@ class CharacterMover:
         half_extents: Vector2,
         direction: Vector2,
         entity_id: int | str | None = None,
+        layer: CollisionLayer | None = None,
     ) -> int | str | None:
         """Report what, if anything, is one pixel away in `direction`.
 
@@ -322,6 +339,7 @@ class CharacterMover:
                 so `Vector2(0, 1)` probes one pixel below and
                 `Vector2(-1, 0)` probes one pixel to the left.
             entity_id: The character, excluded from the test.
+            layer: Its layer, as for `move()`.
 
         Returns:
             The entity id found there, or None if that pixel is clear.
@@ -331,10 +349,30 @@ class CharacterMover:
             1.0 if direction.y > 0 else -1.0 if direction.y < 0 else 0.0,
         )
         centre = Vector2(position.x + offset.x, position.y + offset.y)
-        probe_half = Vector2(
-            max(half_extents.x - SKIN, 0.01), max(half_extents.y - SKIN, 0.01)
-        )
-        return self._engine.overlap_box(centre, probe_half, ignore_entity_id=entity_id)
+        return self._overlaps(centre, half_extents, offset, entity_id, layer)
+
+    def fits(
+        self,
+        position: Vector2,
+        half_extents: Vector2,
+        moving: Vector2,
+        entity_id: int | str | None = None,
+        layer: CollisionLayer | None = None,
+    ) -> bool:
+        """Report whether a character would be clear of every solid somewhere.
+
+        Args:
+            position: The centre its box would have.
+            half_extents: Half width and half height of that box.
+            moving: Which way it would be moving, for one-way shapes.
+            entity_id: The character, excluded from the test.
+            layer: Its layer, as for `move()`.
+
+        Returns:
+            True if nothing is in the way there. What lies between is not
+            looked at: that is `move()`.
+        """
+        return self._overlaps(position, half_extents, moving, entity_id, layer) is None
 
     def _move_axis(
         self,
@@ -345,6 +383,7 @@ class CharacterMover:
         position: Vector2,
         horizontal: bool,
         entity_id: int | str | None,
+        layer: CollisionLayer | None,
     ) -> tuple[float, float, bool, int | str | None]:
         """Advance along one axis by whole pixels, banking the remainder.
 
@@ -357,6 +396,7 @@ class CharacterMover:
                 fixed while this one is swept.
             horizontal: True for x, False for y.
             entity_id: Body to ignore.
+            layer: The character's layer, or None.
 
         Returns:
             The coordinate reached, the new remainder, whether something
@@ -370,12 +410,16 @@ class CharacterMover:
             return current, remainder, False, None
 
         step = 1 if amount > 0 else -1
+        moving = Vector2(step, 0) if horizontal else Vector2(0, step)
         blocking: int | str | None = None
         while amount != 0:
             candidate = current + step
-            blocker = self._overlaps(
-                position, half_extents, candidate, horizontal, entity_id
+            centre = (
+                Vector2(candidate, position.y)
+                if horizontal
+                else Vector2(position.x, candidate)
             )
+            blocker = self._overlaps(centre, half_extents, moving, entity_id, layer)
             if blocker is not None:
                 blocking = blocker
                 # Discard the banked remainder for the distance that
@@ -391,19 +435,16 @@ class CharacterMover:
 
     def _overlaps(
         self,
-        position: Vector2,
+        centre: Vector2,
         half_extents: Vector2,
-        coordinate: float,
-        horizontal: bool,
+        moving: Vector2,
         entity_id: int | str | None,
+        layer: CollisionLayer | None,
     ) -> int | str | None:
-        """Test the character's box at one candidate coordinate."""
-        centre = (
-            Vector2(coordinate, position.y)
-            if horizontal
-            else Vector2(position.x, coordinate)
-        )
+        """Test the character's box where a step of `moving` would put it."""
         probe = Vector2(
             max(half_extents.x - SKIN, 0.01), max(half_extents.y - SKIN, 0.01)
         )
-        return self._engine.overlap_box(centre, probe, ignore_entity_id=entity_id)
+        return self._engine.overlap_box(
+            centre, probe, ignore_entity_id=entity_id, layer=layer, moving=moving
+        )

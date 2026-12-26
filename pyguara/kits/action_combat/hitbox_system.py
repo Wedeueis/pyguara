@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from pyguara.ecs.entity import Entity
 from pyguara.ecs.manager import EntityManager
+from pyguara.ecs.relations import ChildOf
 from pyguara.events.dispatcher import EventDispatcher
 from pyguara.kits.action_combat.damage import apply_damage
 from pyguara.kits.action_combat.health import Health
@@ -16,7 +18,8 @@ class HitboxSystem:
     """Applies damage when a `Hitbox`'s active `TriggerVolume` meets a `Hurtbox`.
 
     Each target is hit once for each time the volume is switched on, whether
-    it walks in or was standing there already.
+    it walks in or was standing there already. An attack never hits whoever
+    makes it: its `attacker`, or an entity that owns it through `ChildOf`.
 
     Purely event-driven -- `update()` is a no-op present only to satisfy
     `pyguara.systems.protocols.System` for `SystemManager` registration.
@@ -42,6 +45,24 @@ class HitboxSystem:
     def update(self, dt: float) -> None:
         """No-op: see class docstring."""
 
+    def cleanup(self) -> None:
+        """Stop listening for overlaps."""
+        self._dispatcher.unsubscribe(OnVolumeEnter, self._on_volume_enter)
+
+    def _is_own(self, volume: Entity, hitbox: Hitbox, target: Entity) -> bool:
+        """Whether a target is who the attack comes from."""
+        if target.id == hitbox.attacker:
+            return True
+        owner: Entity | None = volume
+        while owner is not None:
+            if owner is target:
+                return True
+            if not owner.has_component(ChildOf):
+                return False
+            owner_id = owner.get_component(ChildOf).parent_id
+            owner = self._entity_manager.get_entity(owner_id)
+        return False
+
     def _on_volume_enter(self, event: OnVolumeEnter) -> None:
         trigger_entity = self._entity_manager.get_entity(event.volume_entity)
         if trigger_entity is None or not trigger_entity.has_component(Hitbox):
@@ -49,7 +70,7 @@ class HitboxSystem:
         hitbox = trigger_entity.get_component(Hitbox)
 
         target = self._entity_manager.get_entity(event.other_entity)
-        if target is None:
+        if target is None or self._is_own(trigger_entity, hitbox, target):
             return
         if not target.has_component(Hurtbox) or not target.has_component(Health):
             return

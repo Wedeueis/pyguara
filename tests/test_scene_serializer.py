@@ -429,11 +429,11 @@ def core_registry():
     missing from the real one. Tests that assert on fidelity have to use
     the registry a game actually gets.
     """
-    from pyguara.application.bootstrap import _register_core_components
+    from pyguara.application.bootstrap import register_core_components
     from pyguara.prefabs.registry import ComponentRegistry
 
     registry = ComponentRegistry()
-    _register_core_components(registry)
+    register_core_components(registry)
     return registry
 
 

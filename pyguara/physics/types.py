@@ -1,5 +1,6 @@
 """Physics domain types and enumerations."""
 
+import math
 from dataclasses import dataclass
 from enum import Enum, auto
 
@@ -39,6 +40,20 @@ class ShapeType(Enum):
     CAPSULE = auto()
 
 
+def checked_sizes(**sizes: float) -> list[float]:
+    """Return the sizes of a shape, in the order given.
+
+    Raises:
+        ValueError: If one is not a finite number above 0.
+    """
+    for name, size in sizes.items():
+        if not (math.isfinite(size) and size > 0):
+            raise ValueError(
+                f"the {name} of a shape must be a finite number above 0, got {size!r}"
+            )
+    return [float(size) for size in sizes.values()]
+
+
 class JointType(Enum):
     """Types of physics joints/constraints.
 
@@ -74,6 +89,16 @@ class CollisionLayer:
     category: int = 1
     mask: int = 0xFFFFFFFF
     group: int = 0
+
+
+def layers_collide(first: CollisionLayer, second: CollisionLayer) -> bool:
+    """Whether shapes on two layers collide: each has to accept the other.
+
+    Two in the same non-zero group never do.
+    """
+    if first.group != 0 and first.group == second.group:
+        return False
+    return bool(first.category & second.mask) and bool(second.category & first.mask)
 
 
 @dataclass(frozen=True)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterator
+from dataclasses import astuple
 
 from pyguara.common.components import Transform
 from pyguara.common.types import Vector2
@@ -11,7 +12,7 @@ from pyguara.ecs.entity import Entity
 from pyguara.ecs.manager import EntityManager
 from pyguara.log import get_logger
 from pyguara.physics.components import Collider, ExtraColliders, RigidBody
-from pyguara.physics.types import BodyType, ShapeType
+from pyguara.physics.types import BodyType
 from pyguara.tilemap.components import TileCollision, TilemapView
 from pyguara.tilemap.layer import (
     EMPTY_GID,
@@ -63,7 +64,12 @@ class TilemapSystem:
         current = (
             tilemap,
             collision.layers,
-            tuple(layer.revision for layer in tilemap.layers.values()),
+            tuple(
+                (name, layer, layer.revision, tuple(layer.offset))
+                for name, layer in tilemap.layers.items()
+            ),
+            collision.material,
+            astuple(collision.collision_layer),
         )
         if collision._built == current:
             return
@@ -97,7 +103,9 @@ def tile_colliders(
         layers: The tile layers to use, by name. None is all of them.
 
     Returns:
-        The colliders, their offsets measured from the map's corner.
+        The colliders, their offsets measured from the map's corner. A
+        layer's own offset is in them, as it is in what is drawn; parallax is
+        not, since it moves the picture and not the ground.
 
     Raises:
         KeyError: If a named layer is not in the map.
@@ -113,11 +121,11 @@ def tile_colliders(
 
             for rect in layer.merged_rects(blocks, size):
                 colliders.append(
-                    Collider(
-                        dimensions=[float(rect.width), float(rect.height)],
-                        offset=Vector2(
-                            rect.x + rect.width / 2, rect.y + rect.height / 2
-                        ),
+                    Collider.box(
+                        rect.width,
+                        rect.height,
+                        offset=layer.offset
+                        + Vector2(rect.x + rect.width / 2, rect.y + rect.height / 2),
                         one_way=one_way,
                     )
                 )
@@ -145,11 +153,11 @@ def _shaped(tilemap: Tilemap, layer: TileLayer) -> Iterator[Collider]:
             key = gid, layer.orientation((x, y))
             if key not in outlines:
                 outlines[key] = _tile_outlines(tilemap, *key)
-            corner = Vector2(x * tilemap.tile_width, y * tilemap.tile_height)
+            corner = layer.offset + Vector2(
+                x * tilemap.tile_width, y * tilemap.tile_height
+            )
             for points in outlines[key]:
-                yield Collider(
-                    shape_type=ShapeType.POLYGON, points=list(points), offset=corner
-                )
+                yield Collider.polygon(list(points), offset=corner)
 
 
 def _tile_outlines(tilemap: Tilemap, gid: int, orientation: int) -> list[list[Vector2]]:

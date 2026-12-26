@@ -17,7 +17,7 @@ import bisect
 from dataclasses import dataclass, field
 
 from pyguara.common.types import Color
-from pyguara.ecs.component import StrictComponent
+from pyguara.ecs.component import BaseComponent
 from pyguara.ecs.manager import EntityManager
 from pyguara.graphics.lighting.components import AmbientLight
 
@@ -41,7 +41,7 @@ class LightKeyframe:
 
 
 @dataclass(slots=True)
-class AmbientCycle(StrictComponent):
+class AmbientCycle(BaseComponent):
     """Pure data: a loop of keyframes and where in it this entity is.
 
     Goes on the same entity as the `AmbientLight` it drives.
@@ -60,16 +60,6 @@ class AmbientCycle(StrictComponent):
     duration: float = 60.0
     phase: float = 0.0
     playing: bool = True
-
-    def __post_init__(self) -> None:
-        """Initialise the StrictComponent state the dataclass __init__ skips.
-
-        Calls the base explicitly rather than via `super()`: with
-        `slots=True` the decorator returns a *new* class, and a
-        zero-argument `super()` still resolves against the discarded
-        original, raising TypeError on every instantiation.
-        """
-        StrictComponent.__init__(self)
 
 
 def sample_cycle(

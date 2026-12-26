@@ -548,3 +548,25 @@ class TestLayerGroupsAreNoLongerDropped:
         tilemap = load_tmx(_write(tmp_path, _GROUPED_MAP))
 
         assert _grid(tilemap, "ground") == [[1, 2], [2, 1]]
+
+
+def test_a_groups_offset_and_visibility_reach_its_objects(tmp_path: Path) -> None:
+    path = tmp_path / "level.tmx"
+    path.write_text(
+        '<map version="1.10" orientation="orthogonal" width="1" height="1" '
+        'tilewidth="8" tileheight="8">'
+        '<group name="outer" offsetx="100" offsety="10">'
+        '<group name="inner" offsetx="5" visible="0">'
+        '<objectgroup name="hidden"><object id="1" x="1" y="2"/></objectgroup>'
+        "</group>"
+        '<objectgroup name="shown" offsety="0.5">'
+        '<object id="2" x="1" y="2"/></objectgroup>'
+        "</group></map>"
+    )
+    layers = load_tmx(path).object_layers
+
+    [hidden], [shown] = layers["hidden"].objects, layers["shown"].objects
+    assert (hidden.x, hidden.y) == (106.0, 12.0)
+    assert (shown.x, shown.y) == (101.0, 12.5)
+    assert not layers["hidden"].visible
+    assert layers["shown"].visible

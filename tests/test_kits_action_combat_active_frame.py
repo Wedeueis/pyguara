@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from pyguara.ecs.manager import EntityManager
+from pyguara.events.dispatcher import EventDispatcher
 from pyguara.graphics.events import AnimationFrameEvent
 from pyguara.kits.action_combat import ActiveFrameSystem, ActiveFrameWindow
 from pyguara.physics.trigger_volume import TriggerVolume
@@ -91,3 +92,17 @@ def test_update_is_a_noop(event_dispatcher: Any) -> None:
     system = ActiveFrameSystem(manager, event_dispatcher)
 
     system.update(0.016)  # must not raise
+
+
+def test_a_removed_system_no_longer_switches_volumes() -> None:
+    manager = EntityManager()
+    dispatcher = EventDispatcher()
+    system = ActiveFrameSystem(manager, dispatcher)
+    entity = manager.create_entity()
+    entity.add_component(ActiveFrameWindow(activate_on="on", deactivate_on="off"))
+    volume = entity.add_component(TriggerVolume(active=False))
+
+    system.cleanup()
+    dispatcher.dispatch(AnimationFrameEvent(entity.id, "swing", 1, "on"))
+
+    assert not volume.active

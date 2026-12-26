@@ -13,11 +13,20 @@ import os
 os.environ["SDL_VIDEODRIVER"] = "dummy"
 os.environ["SDL_AUDIODRIVER"] = "dummy"
 
+from typing import Any
+
 import pygame
 import pytest
 
 from pyguara.application.application import Application
 from pyguara.application.bootstrap import create_headless_application
+from pyguara.common.components import Transform
+from pyguara.common.types import Vector2
+from pyguara.events.input import KeyDownEvent
+from pyguara.input import keys
+from pyguara.input.events import OnRawKeyEvent
+from pyguara.physics.components import Collider, RigidBody
+from pyguara.physics.types import BodyType
 from tests.integration._scenes import ClearScene
 
 
@@ -43,7 +52,7 @@ class TestStep:
     def test_step_before_begin_is_a_no_op(self, app: Application) -> None:
         """No scene, no armed timestep -- so it must not loop forever.
 
-        `_fixed_dt` is 0.0 until `begin()`, and the accumulator loop would
+        The fixed step is 0 until `begin()`, and the accumulator loop would
         never terminate against it.
         """
         assert app.step() is False
@@ -74,9 +83,9 @@ class TestStep:
 
     def test_begin_arms_the_fixed_timestep(self, app: Application) -> None:
         """`_fixed_dt` is what `_render()` divides by for its alpha."""
-        assert app._fixed_dt == 0.0
+        assert app._timestep.dt == 0.0
         app.begin(_scene(app))
-        assert app._fixed_dt > 0.0
+        assert app._timestep.dt > 0.0
         app.shutdown()
 
     def test_begin_dispatches_application_start(self, app: Application) -> None:
@@ -111,6 +120,80 @@ class TestStep:
         app._is_running = False
         app.step()
         assert app._has_shut_down is False
+        app.shutdown()
+
+
+class _Yard(ClearScene):
+    """A crate falling onto the ground, and what each phase saw."""
+
+    def on_enter(self) -> None:
+        self.use_physics(gravity=Vector2(0, 900))
+        self.seen: list[str] = []
+        manager = self.entity_manager
+        ground = manager.create_entity("ground")
+        ground.add_component(Transform(position=Vector2(0, 200)))
+        ground.add_component(RigidBody(body_type=BodyType.STATIC))
+        ground.add_component(Collider(dimensions=[400, 40]))
+        self.crate = manager.create_entity("crate")
+        self.crate.add_component(Transform(position=Vector2(0, 0)))
+        self.crate.add_component(RigidBody())
+        self.crate.add_component(Collider(dimensions=[20, 20]))
+        self.event_dispatcher.subscribe(
+            KeyDownEvent, lambda _: self.seen.append("queued"), owner=self
+        )
+        self.event_dispatcher.subscribe(
+            OnRawKeyEvent, lambda _: self.seen.append("input"), owner=self
+        )
+
+    def fixed_update(self, fixed_dt: float) -> None:
+        super().fixed_update(fixed_dt)
+        self.seen.append("fixed")
+
+    def update(self, dt: float) -> None:
+        super().update(dt)
+        self.seen.append("update")
+
+    def render(self, *args: Any, **kwargs: Any) -> None:
+        super().render(*args, **kwargs)
+        self.seen.append("render")
+
+
+@pytest.mark.integration
+class TestAWholeFrame:
+    """The real container, window, input, physics and scene, nothing patched."""
+
+    def test_input_events_updates_and_the_picture_come_in_order(
+        self, app: Application
+    ) -> None:
+        scene = _Yard(app._event_dispatcher)
+        app.begin(scene)
+        app.step()
+        scene.seen.clear()
+
+        backend: Any = app._window.backend
+        polled = iter([[KeyDownEvent(key_code=keys.SPACE)]])
+        backend.poll_events = lambda: next(polled, [])
+        app._event_dispatcher.queue_event(KeyDownEvent(key_code=keys.SPACE))
+        app._timestep.accumulator = app._timestep.dt
+        app.step()
+
+        assert scene.seen[:2] == ["input", "queued"]
+        assert scene.seen[-2:] == ["update", "render"]
+        assert set(scene.seen[2:-2]) == {"fixed"}
+        app.shutdown()
+
+    def test_a_crate_falls_and_comes_to_rest_on_the_ground(
+        self, app: Application
+    ) -> None:
+        scene = _Yard(app._event_dispatcher)
+        app.begin(scene)
+        for _ in range(240):
+            app.step()
+        assert app.fixed_tick > 200
+        # Its half height above the top of the ground.
+        assert scene.crate.get_component(Transform).position.y == pytest.approx(
+            170, abs=1.0
+        )
         app.shutdown()
 
 

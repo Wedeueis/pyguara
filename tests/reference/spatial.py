@@ -94,6 +94,8 @@ class ReferenceSpatialHash[K]:
         stores. A caller that wants a particular one of several results must
         pick it (by distance, by id), not take the first.
         """
+        if not radius >= 0.0:
+            raise ValueError(f"a radius must be 0 or more, got {radius}")
         cell_size = self._cell_size
         min_cx = math.floor((center.x - radius) / cell_size)
         max_cx = math.floor((center.x + radius) / cell_size)

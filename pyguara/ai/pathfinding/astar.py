@@ -22,25 +22,29 @@ class AStarPathfinder:
         # order-comparable, so (priority, node) tuples raise TypeError. The
         # counter is always distinct, so the node is never compared.
         counter = count()
-        frontier: list[tuple[float, int, Node]] = []
-        heapq.heappush(frontier, (0.0, next(counter), start))
+        frontier: list[tuple[float, int, Node, float]] = []
+        heapq.heappush(frontier, (0.0, next(counter), start, 0.0))
 
         came_from: dict[Node, Node | None] = {start: None}
         cost_so_far: dict[Node, float] = {start: 0.0}
 
         while frontier:
-            _, _, current = heapq.heappop(frontier)
+            _, _, current, cost = heapq.heappop(frontier)
 
             if current == goal:
                 break
+            if cost > cost_so_far[current]:
+                continue  # a cheaper route to it was already followed
 
             for next_node in graph.get_neighbors(current):
-                new_cost = cost_so_far[current] + graph.cost(current, next_node)
+                new_cost = cost + graph.cost(current, next_node)
 
                 if next_node not in cost_so_far or new_cost < cost_so_far[next_node]:
                     cost_so_far[next_node] = new_cost
                     priority = new_cost + heuristic.estimate(next_node, goal)
-                    heapq.heappush(frontier, (priority, next(counter), next_node))
+                    heapq.heappush(
+                        frontier, (priority, next(counter), next_node, new_cost)
+                    )
                     came_from[next_node] = current
 
         return self._reconstruct_path(came_from, start, goal)

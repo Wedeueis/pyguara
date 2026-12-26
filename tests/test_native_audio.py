@@ -519,7 +519,7 @@ class TestTheSwitch:
     def test_a_missing_extension_fails_at_startup(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setitem(__import__("sys").modules, native._MODULE_NAME, None)
+        monkeypatch.setitem(__import__("sys").modules, native.MODULE_NAME, None)
         monkeypatch.setattr(native, "_candidate_paths", list)
         native.reset_lookup()
         try:

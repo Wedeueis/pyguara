@@ -20,7 +20,7 @@ use pyo3::exceptions::{
 };
 use pyo3::intern;
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyFloat, PyIterator, PyList, PyTuple, PyType};
+use pyo3::types::{PyBool, PyFloat, PyInt, PyIterator, PyList, PyTuple, PyType};
 
 /// An immutable 2D vector for positions, velocities and directions.
 ///
@@ -239,21 +239,25 @@ fn round_to_whole(value: f64) -> PyResult<f64> {
     Ok(value.round_ties_even() + 0.0)
 }
 
+/// A whole value as an `int`.
+fn whole_int<'py>(python: Python<'py>, value: f64) -> PyResult<Bound<'py, PyAny>> {
+    // The largest range in which every whole `f64` is an `i64`.
+    const EXACT: f64 = 9_007_199_254_740_992.0;
+    if value.abs() <= EXACT {
+        return Ok((value as i64).into_pyobject(python)?.into_any());
+    }
+    python.get_type::<PyInt>().call1((value,))
+}
+
 /// Python's `round(value)`: half to even, as an `int`, raising for a
 /// non-finite value as Python does.
 fn python_round<'py>(python: Python<'py>, value: f64) -> PyResult<Bound<'py, PyAny>> {
-    python
-        .import(intern!(python, "builtins"))?
-        .getattr(intern!(python, "round"))?
-        .call1((value,))
+    whole_int(python, value.round_ties_even())
 }
 
 /// Python's `int(value)`: truncation towards zero, as an `int`.
 fn python_int<'py>(python: Python<'py>, value: f64) -> PyResult<Bound<'py, PyAny>> {
-    python
-        .import(intern!(python, "builtins"))?
-        .getattr(intern!(python, "int"))?
-        .call1((value,))
+    whole_int(python, value.trunc())
 }
 
 const HASH_BITS: u32 = 61;

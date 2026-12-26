@@ -42,7 +42,7 @@ rejected because `ring` brings C and assembly, which ADR 0006 has so far avoided
 Neither is safe as shipped, and each of these was reproduced against the versions
 `Cargo.toml` pins exactly:
 
-| Problem | Who can trigger it | Guard in `rust/src/net/core.rs` |
+| Problem | Who can trigger it | Guard in `rust/src/net/`, `core.rs` and `link.rs` |
 | --- | --- | --- |
 | One datagram with a sequence length over 8 panics `renetcode` | Anyone, before any authentication | `plausible()` |
 | One datagram too short for its MAC panics `renetcode` | Anyone, before any authentication | `plausible()` |
@@ -72,24 +72,42 @@ read that session. So an invite is a secret, and a new one is made per session.
 **6. Only authenticated traffic counts against a peer.** A UDP source address is spoofable,
 so throttling or kicking by address before the MAC check would let a stranger remove a real
 player with forged packets. Unauthenticated datagrams share one global budget, which can
-delay a joiner and nothing else.
+delay a joiner and nothing else. A datagram from a player's address is spared that budget
+only if it is of a kind a connected client seals, which the MAC check then accepts or drops;
+a request to join from there is dropped unread. A panic is blamed on a peer only once their
+packet has passed the check. What waits for Python is limited per peer as well as in all, so
+one player cannot fill the inbox of the others.
 
 **7. A sans-IO core under one mutex.** The core takes datagrams and a time step, and returns
 datagrams and messages, with no socket, thread or clock inside. A seeded in-process network
 can therefore drive the code that ships. The socket thread and Python share it through a
 `Mutex` held for microseconds, rather than through queues in each direction.
 
-**8. Snapshots are complete states, read directly from components.** No movement system calls
-`notify_component_changed`, so replication can't rely on it. A lost snapshot costs nothing, because
-the next one is whole, which gives a client convergence for free. Delta encoding stays out until a
-measurement asks for it: at 500 entities a client costs 0.88 Mbit/s.
+**8. A snapshot is what a client is not known to have, read directly from components.** No movement
+system calls `notify_component_changed`, so replication can't rely on it: the host reads every
+entity and compares. Amended 2026-12-24; snapshots were complete states until then.
+
+- **A record is whole, never a difference.** Each message has a number, and a client acknowledges
+  the numbers. The host sends an entity until a message with its state as it is now has been
+  acknowledged. So a lost snapshot still costs nothing, and a client that acknowledges nothing is
+  sent everything.
+- **A client acknowledges a message only if it could use all of it.** One that names an entity whose
+  spawn is still on its way comes again.
+- **A record says how long its entity had been still.** Otherwise a client would blend from a state
+  a minute old, and what starts to move would jump.
+- **A snapshot is sent even with nothing in it,** because it carries the client's clock.
+
+Differences within a record were rejected: they need the state each client last had, for every
+client, and a component is about ten bytes.
 
 **9. Spawns and despawns run on the delayed timeline.** They are applied when the render clock
 reaches their tick, in order, so things appear and vanish in step with the motion around them. A
 spawn that has arrived but not been applied keeps its records.
 
 **10. Visibility is per player, decided by `Replicated.owner`.** A drop's entity is never sent to
-anyone but its owner, which saves bandwidth and leaves nothing to find in a hacked client.
+anyone but its owner, which saves bandwidth and leaves nothing to find in a hacked client. With an
+`Interest`, an entity out of a player's reach is despawned on their client and spawned again when it
+comes back, rather than left standing where it was last seen.
 
 ## Consequences
 

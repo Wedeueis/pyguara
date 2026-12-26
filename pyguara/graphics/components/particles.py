@@ -15,10 +15,9 @@ from typing import TYPE_CHECKING
 from pyguara.common.random import RandomStream
 from pyguara.common.types import Rect, Vector2
 from pyguara.graphics.components.camera import Camera2D
-from pyguara.graphics.pipeline.batch import turn_with_camera
 from pyguara.graphics.pipeline.viewport import Viewport
-from pyguara.graphics.protocols import IRenderer
-from pyguara.graphics.types import RenderBatch
+from pyguara.graphics.protocols import IRenderer, RowBatchRenderer
+from pyguara.graphics.types import RenderBatch, RowBatch
 from pyguara.native import require_extension
 from pyguara.resources.types import Texture
 
@@ -135,7 +134,7 @@ class ParticleSystem:
         if slot is None:
             slot = len(self._rects)
             self._rect_ids[key] = slot
-            self._rects.append(rect)
+            self._rects.append(key)
         return slot
 
     def clear(self) -> None:
@@ -146,8 +145,8 @@ class ParticleSystem:
     def _forget_textures(self) -> None:
         self._textures: list[Texture] = []
         self._texture_ids: dict[int, int] = {}
-        self._rects: list[Rect | None] = [None]
-        self._rect_ids: dict[tuple[float, float, float, float], int] = {}
+        self._rects: list[tuple[int, int, int, int] | None] = [None]
+        self._rect_ids: dict[tuple[int, int, int, int], int] = {}
 
     def emit(
         self,
@@ -185,7 +184,8 @@ class ParticleSystem:
             spread (float): Angle spread in degrees (360 = circle, 0 = laser).
             life: Duration in seconds before disappearing, or a pair.
             acceleration (Vector2): Constant acceleration (e.g., Vector2(0, 200) for gravity).
-            damping (float): Velocity damping (1.0 = none, 0.98 = slight air resistance).
+            damping (float): Speed kept over each sixtieth of a second, at any
+                frame rate (1.0 = all of it, 0.98 = slight air resistance).
             angular_velocity (float): Rotation speed in degrees per second.
             scale (Vector2): Initial scale.
             scale_velocity (Vector2): Scale change per second.
@@ -201,6 +201,9 @@ class ParticleSystem:
             fade_out: The share of their life they take to disappear.
             source_rect: The part of `texture` to show, in pixels, or several
                 for each particle to pick from. None is all of it.
+
+        Raises:
+            ValueError: If `damping` is negative or not finite.
         """
         # The random draws stay in Python: an emission takes at least three
         # per particle from the engine's seeded stream, and a replay restores
@@ -283,6 +286,9 @@ class ParticleSystem:
 
         Returns:
             How many were spawned.
+
+        Raises:
+            ValueError: If a `drag` is not from 0 to 1.
         """
         rows: list[tuple[float, ...]] = []
         shown: list[int] = []
@@ -379,17 +385,27 @@ class ParticleSystem:
     def render(
         self, backend: IRenderer, camera: Camera2D, viewport: Viewport | None = None
     ) -> None:
-        """Draw all active particles, one `RenderBatch` per texture.
+        """Draw all active particles, one batch per texture.
 
-        Each is centred on its position, at its own rotation and scale.
+        Each is centred on its position, at its own rotation and scale. They
+        are placed, tinted and grouped in Rust, and a `RowBatchRenderer` is
+        handed them without a Python value for each.
         """
         if viewport is None:
             viewport = Viewport(0, 0, backend.width, backend.height)
 
-        batches = self.batches(camera.zoom, camera.screen_offset(viewport))
-        turn_with_camera(batches, camera, viewport)
-        for batch in batches:
-            backend.render_batch(batch)
+        placed = self._place(
+            camera.zoom,
+            camera.screen_offset(viewport),
+            camera.rotation,
+            (viewport.centerx, viewport.centery),
+        )
+        takes_rows = isinstance(backend, RowBatchRenderer)
+        for batch in placed:
+            if takes_rows:
+                backend.render_rows(batch)  # type: ignore[attr-defined]
+            else:
+                backend.render_batch(batch.as_render_batch(camera.zoom))
 
     def batches(self, zoom: float, offset: Vector2) -> list[RenderBatch]:
         """Return what `render` would draw, one `RenderBatch` per texture.
@@ -401,26 +417,22 @@ class ParticleSystem:
             zoom: How many pixels one world unit takes.
             offset: The pixel the world's origin is at.
         """
-        # The world-to-screen transform, the colour lerp and the grouping
-        # by texture happen in Rust; this wraps each group for the renderer.
+        return [batch.as_render_batch(zoom) for batch in self._place(zoom, offset)]
+
+    def _place(
+        self,
+        zoom: float,
+        offset: Vector2,
+        rotation: float = 0.0,
+        pivot: tuple[float, float] = (0.0, 0.0),
+    ) -> list[RowBatch]:
+        """Place, tint and group the particles, one `RowBatch` per texture."""
+        placed = self._native.place(
+            (zoom, offset.x, offset.y, rotation, *pivot), self._rects
+        )
         return [
-            RenderBatch(
-                self._textures[slot],
-                destinations,
-                rotations=rotations,
-                scales=scales,
-                transforms_enabled=bool(rotations),
-                colors=tints,
-                colors_enabled=bool(tints),
-                source_rects=[self._rects[rect] for rect in rects],
-                source_rects_enabled=bool(rects),
-                centered=True,
-                zoom=zoom,
-                additive=self.additive,
-            )
-            for slot, destinations, tints, rotations, scales, rects in (
-                self._native.pack_for_render(zoom, offset.x, offset.y)
-            )
+            RowBatch(self._textures[slot], placed, run, self.additive)
+            for run, (slot, _) in enumerate(placed.runs())
         ]
 
 

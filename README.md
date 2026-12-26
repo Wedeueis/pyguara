@@ -96,7 +96,6 @@ from pyguara import (
     Color,
     RigidBody,
     Scene,
-    ShapeType,
     Transform,
     Vector2,
     run,
@@ -109,12 +108,12 @@ class Game(Scene):
         floor = self.entity_manager.create_entity("floor")
         floor.add_component(Transform(position=Vector2(400, 560), rotation=0.05))
         floor.add_component(RigidBody(body_type=BodyType.STATIC))
-        floor.add_component(Collider(dimensions=[760, 40]))
+        floor.add_component(Collider.box(760, 40))
 
         ball = self.entity_manager.create_entity("ball")
         ball.add_component(Transform(position=Vector2(120, 80)))
         ball.add_component(RigidBody())
-        ball.add_component(Collider(shape_type=ShapeType.CIRCLE, dimensions=[24]))
+        ball.add_component(Collider.circle(24))
 
     def render(self, world_renderer, ui_renderer) -> None:
         world_renderer.clear(Color(20, 24, 32))

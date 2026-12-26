@@ -1,6 +1,8 @@
 """Tests for navigation mesh system."""
 
+import itertools
 import math
+import random
 
 import pytest
 
@@ -962,8 +964,8 @@ class TestThePortalOrientationHelper:
     def test_it_puts_the_endpoints_in_a_consistent_order(self) -> None:
         edge = NavMeshEdge(0, 1, Vector2(10, 0), Vector2(10, 10))
 
-        forward = _orient_portal(edge, Vector2(5, 5), Vector2(15, 5))
-        backward = _orient_portal(edge, Vector2(15, 5), Vector2(5, 5))
+        forward = _orient_portal(edge, Vector2(15, 5))
+        backward = _orient_portal(edge, Vector2(5, 5))
 
         assert forward == (backward[1], backward[0])
 
@@ -972,9 +974,18 @@ class TestThePortalOrientationHelper:
         one_way = NavMeshEdge(0, 1, Vector2(10, 0), Vector2(10, 10))
         other_way = NavMeshEdge(0, 1, Vector2(10, 10), Vector2(10, 0))
 
-        assert _orient_portal(one_way, Vector2(5, 5), Vector2(15, 5)) == (
-            _orient_portal(other_way, Vector2(5, 5), Vector2(15, 5))
+        assert _orient_portal(one_way, Vector2(15, 5)) == (
+            _orient_portal(other_way, Vector2(15, 5))
         )
+
+    def test_a_slanting_route_does_not_swap_the_sides(self) -> None:
+        """What orients a portal is the side entered, not the step's angle."""
+        edge = NavMeshEdge(0, 1, Vector2(10, 0), Vector2(10, 10))
+
+        straight = _orient_portal(edge, Vector2(15, 5))
+
+        assert _orient_portal(edge, Vector2(11, 90)) == straight
+        assert _orient_portal(edge, Vector2(11, -90)) == straight
 
 
 class TestTheCollinearPrune:
@@ -1080,3 +1091,55 @@ class TestTheFunnelRestartsFromEachNewApex:
 
         for first, second in zip(path, path[1:], strict=False):
             assert (first.x, first.y) != (second.x, second.y)
+
+
+class TestAWindingCorridor:
+    def test_the_path_is_the_shortest_one_inside(self) -> None:
+        """A strip that jinks, so a step between centres misses the edge."""
+        rng = random.Random(1)
+        for _ in range(60):
+            mesh = NavMesh()
+            y, doors = 0.0, []
+            for _ in range(6):
+                left = rng.uniform(-60, 60)
+                doors.append((left, left + rng.uniform(3, 60), y))
+                y += rng.uniform(4, 30)
+            for index, (above, below) in enumerate(itertools.pairwise(doors)):
+                (a, b, top), (d, c, bottom) = above, below
+                corners = [(a, top), (b, top), (c, bottom), (d, bottom)]
+                mesh.add_polygon(
+                    NavMeshPolygon(id=index, vertices=[Vector2(*v) for v in corners])
+                )
+            mesh.build_connections()
+            start = mesh.get_polygon(0).center
+            goal = mesh.get_polygon(4).center
+
+            path = NavMeshPathfinder(mesh).find_path(start, goal)
+
+            assert path is not None
+            length = sum((b - a).length for a, b in itertools.pairwise(path))
+            assert length == pytest.approx(_shortest(start, goal, doors[1:-1]))
+
+
+def _shortest(
+    start: Vector2, goal: Vector2, doors: list[tuple[float, float, float]]
+) -> float:
+    """The shortest way through level doors, trying every corner of them."""
+    rows = [[start]]
+    rows += [[Vector2(left, y), Vector2(right, y)] for left, right, y in doors]
+    rows += [[goal]]
+    best = {(0, 0): 0.0}
+    for j in range(1, len(rows)):
+        for n, to in enumerate(rows[j]):
+            ways = []
+            for i in range(j):
+                for m, at in enumerate(rows[i]):
+                    slope = (to.x - at.x) / (to.y - at.y)
+                    if (i, m) in best and all(
+                        left - 1e-9 <= at.x + slope * (y - at.y) <= right + 1e-9
+                        for left, right, y in doors[i : j - 1]
+                    ):
+                        ways.append(best[i, m] + (to - at).length)
+            if ways:
+                best[j, n] = min(ways)
+    return best[len(rows) - 1, 0]

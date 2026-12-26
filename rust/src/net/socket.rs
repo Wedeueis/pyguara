@@ -9,25 +9,21 @@
 use std::net::{SocketAddr, UdpSocket};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use super::core::Core;
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
+use super::link::{self, lock};
+
+pub type UdpCore = link::Core<SocketAddr>;
 
 /// `renet` spends its byte budget per tick, so this also paces sends.
 pub const TICK: Duration = Duration::from_micros(8_333);
-/// How long a `recv` may block, which bounds how late a tick can start. Incoming
-/// traffic wakes it sooner.
-const POLL: Duration = Duration::from_millis(2);
 /// Over any real MTU, so a datagram too large for the protocol arrives whole
 /// and is rejected, rather than being truncated into something plausible.
 const RECEIVE_BUFFER_BYTES: usize = 2048;
-
-/// A panic elsewhere must not stop the rest of the network working.
-pub fn lock(core: &Mutex<Core>) -> MutexGuard<'_, Core> {
-    core.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
 
 pub struct SocketThread {
     stop: Arc<AtomicBool>,
@@ -36,9 +32,9 @@ pub struct SocketThread {
 }
 
 impl SocketThread {
-    pub fn start(core: Arc<Mutex<Core>>, bind: SocketAddr) -> std::io::Result<Self> {
+    pub fn start(core: Arc<Mutex<UdpCore>>, bind: SocketAddr) -> std::io::Result<Self> {
         let socket = UdpSocket::bind(bind)?;
-        socket.set_read_timeout(Some(POLL))?;
+        socket.set_nonblocking(true)?;
         let local_addr = socket.local_addr()?;
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
@@ -58,7 +54,7 @@ impl SocketThread {
     }
 }
 
-fn run(core: &Mutex<Core>, socket: &UdpSocket, stop: &AtomicBool) {
+fn run(core: &Mutex<UdpCore>, socket: &UdpSocket, stop: &AtomicBool) {
     // The core guards each peer. This is the last line behind that: if the loop
     // itself dies, Python is told, because a thread that vanished silently is
     // exactly what the plan forbids.
@@ -68,11 +64,32 @@ fn run(core: &Mutex<Core>, socket: &UdpSocket, stop: &AtomicBool) {
     }
 }
 
-fn pump(core: &Mutex<Core>, socket: &UdpSocket, stop: &AtomicBool) {
+/// The next datagram, waiting no longer than `wait` for one.
+///
+/// By `poll`, never by a timeout on the socket (`SO_RCVTIMEO`). On Windows the
+/// result of a `recv` that had timed out was written over this thread's stack
+/// after it had returned, and the game crashed. On Linux the timeout is rounded
+/// up to a timer tick, which can be longer than a network tick.
+fn receive(
+    socket: &UdpSocket,
+    buffer: &mut [u8],
+    wait: Duration,
+) -> std::io::Result<(usize, SocketAddr)> {
+    let timeout = Timespec { tv_sec: 0, tv_nsec: wait.subsec_nanos() as _ };
+    if let Err(error) = poll(&mut [PollFd::new(socket, PollFlags::IN)], Some(&timeout)) {
+        // The loop must not spin on an error that keeps coming.
+        std::thread::sleep(wait);
+        return Err(error.into());
+    }
+    socket.recv_from(buffer)
+}
+
+fn pump(core: &Mutex<UdpCore>, socket: &UdpSocket, stop: &AtomicBool) {
     let mut buffer = [0u8; RECEIVE_BUFFER_BYTES];
     let mut last_tick = Instant::now();
     while !stop.load(Ordering::Acquire) {
-        if let Ok((length, source)) = socket.recv_from(&mut buffer) {
+        let left = TICK.saturating_sub(last_tick.elapsed());
+        if let Ok((length, source)) = receive(socket, &mut buffer, left) {
             lock(core).on_datagram(source, &mut buffer[..length]);
         }
         let elapsed = last_tick.elapsed();
@@ -96,5 +113,27 @@ fn pump(core: &Mutex<Core>, socket: &UdpSocket, stop: &AtomicBool) {
     };
     for (address, wire) in outgoing {
         let _ = socket.send_to(&wire, address);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_datagram_is_received_at_once_and_none_is_waited_for_no_longer_than_asked() {
+        let socket = UdpSocket::bind("127.0.0.1:0").expect("a free port");
+        socket.set_nonblocking(true).expect("it can be");
+        let mut buffer = [0u8; 16];
+        let began = Instant::now();
+        assert!(receive(&socket, &mut buffer, TICK).is_err());
+        assert!((TICK..TICK * 60).contains(&began.elapsed()), "waited {:?}", began.elapsed());
+
+        let here = socket.local_addr().expect("it is bound");
+        socket.send_to(b"hello", here).expect("it is open");
+        let began = Instant::now();
+        let heard = receive(&socket, &mut buffer, Duration::from_millis(900)).expect("it was sent");
+        assert_eq!((heard, &buffer[..5]), ((5, here), &b"hello"[..]));
+        assert!(began.elapsed() < Duration::from_millis(500));
     }
 }

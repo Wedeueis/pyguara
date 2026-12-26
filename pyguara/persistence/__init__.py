@@ -1,7 +1,7 @@
 """Data persistence system.
 
 Provides save/load functionality with:
-- Multiple serialization formats (JSON, MessagePack, binary)
+- Multiple serialization formats (JSON, MessagePack)
 - Integrity verification via checksums, with fallback to a backup copy
 - Schema migration support for versioned save files
 - Pluggable storage backends, including the per-user data directory
@@ -27,16 +27,21 @@ from pyguara.persistence.multi_scope import MultiScopePersistence, SaveProfile
 from pyguara.persistence.quick_save import QuickSaver
 from pyguara.persistence.storage import FileStorageBackend, user_data_path
 from pyguara.persistence.types import (
+    DEFAULT_MAX_SAVE_BYTES,
     BackupCapableStorage,
+    ExistenceCheckingStorage,
     HeaderReadableStorage,
     SaveMetadata,
+    SaveTooLargeError,
     SerializationFormat,
     StorageBackend,
 )
 
 __all__ = [
     "CONTAINER_FORMAT_VERSION",
+    "DEFAULT_MAX_SAVE_BYTES",
     "BackupCapableStorage",
+    "ExistenceCheckingStorage",
     "FileStorageBackend",
     "HeaderReadableStorage",
     "LoadResult",
@@ -50,6 +55,7 @@ __all__ = [
     "QuickSaver",
     "SaveMetadata",
     "SaveProfile",
+    "SaveTooLargeError",
     "SerializationFormat",
     "StorageBackend",
     "UnsupportedSaveFormatError",

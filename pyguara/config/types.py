@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from dataclasses import asdict, dataclass, field, fields, is_dataclass
+from dataclasses import dataclass, field, fields, is_dataclass
 from enum import Enum
-from typing import TYPE_CHECKING, Any, TypeVar, get_type_hints
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    TypeVar,
+    get_type_hints,
+)
 
+from pyguara.common.codec import decode, encode
 from pyguara.common.types import Color
 from pyguara.log import get_logger
 from pyguara.log.types import LogLevel
@@ -70,6 +76,7 @@ class WindowConfig:
 
     screen_width: int = 1200
     screen_height: int = 800
+    # 0 is no cap: as fast as the machine, or the monitor with vsync, goes.
     fps_target: int = 60
     fullscreen: bool = False
     # Off by default: a game that lays its UI out for one resolution and
@@ -380,15 +387,11 @@ class GameConfig:
         so the document reads the same whether a section came from the
         engine or the game, and `from_dict()` need not know which it was.
 
-        Enums are reduced to their `.value` throughout. `asdict()` leaves
-        `RenderingBackend` as a plain `Enum` instance (unlike `LogLevel`, an
-        `IntEnum` that is already JSON-safe) and `json.dump()` then rejects
-        it; doing it generically means the next enum field added anywhere,
-        including in a game's own section, does not repeat that bug.
+        Values are written as `pyguara.common.codec.encode()` gives them.
         """
-        data = asdict(self)
-        data.update(data.pop("custom", {}))
-        document: dict[str, Any] = _jsonify(data)
+        document = {name: encode(section) for name, section in self.sections()}
+        document["version"] = self.version
+        document["profiles"] = encode(self.profiles)
         return document
 
     @classmethod
@@ -468,26 +471,6 @@ def _report_unknown_sections(data: dict[str, Any], config: GameConfig) -> None:
             )
 
 
-def _jsonify(value: Any) -> Any:
-    """Reduce enums to their values, recursively, leaving everything else.
-
-    Args:
-        value: Any already-`asdict()`-ed structure.
-
-    Returns:
-        The same structure with every `Enum` replaced by `member.value`.
-    """
-    if isinstance(value, Enum):
-        return value.value
-    if isinstance(value, dict):
-        return {key: _jsonify(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_jsonify(item) for item in value]
-    if isinstance(value, tuple):
-        return [_jsonify(item) for item in value]
-    return value
-
-
 def _build_section(
     section_type: type[Any], data: dict[str, Any], section_name: str
 ) -> Any:
@@ -502,7 +485,7 @@ def _build_section(
         The constructed section.
     """
     hints = get_type_hints(section_type)
-    known = {f.name for f in fields(section_type)}
+    known = {f.name for f in fields(section_type) if f.init}
 
     kwargs: dict[str, Any] = {}
     for key, value in data.items():
@@ -512,67 +495,12 @@ def _build_section(
                 f"Check for a typo, or a setting from a different engine version."
             )
             continue
-        kwargs[key] = _coerce(hints[key], value, f"{section_name}.{key}")
+        try:
+            kwargs[key] = decode(value, hints[key])
+        except ValueError as error:
+            logger.warning(
+                f"Config value for '{section_name}.{key}' ignored, and its default "
+                f"kept: {error}."
+            )
 
     return section_type(**kwargs)
-
-
-def _coerce(target_type: Any, value: Any, label: str) -> Any:
-    """Convert a decoded JSON value to the type a config field declares.
-
-    JSON has no enums and no dataclasses, so a round trip through a file turns
-    `Color` into a dict and `RenderingBackend` into a string. Without this,
-    `default_color` came back as a plain dict and every reader of it broke on
-    attribute access.
-
-    Args:
-        target_type: The field's declared type.
-        value: The decoded value.
-        label: Dotted field name, for log messages.
-
-    Returns:
-        The coerced value, or the original if no rule applies.
-    """
-    if isinstance(target_type, type):
-        if isinstance(value, target_type) and not isinstance(value, bool):
-            return value
-
-        if is_dataclass(target_type) and isinstance(value, dict):
-            nested = {f.name for f in fields(target_type)}
-            return target_type(**{k: v for k, v in value.items() if k in nested})
-
-        if issubclass(target_type, Enum):
-            return _coerce_enum(target_type, value, label)
-
-    return value
-
-
-def _coerce_enum(enum_type: type[Enum], value: Any, label: str) -> Any:
-    """Resolve an enum from its value, or from its member name.
-
-    Args:
-        enum_type: The enum to resolve into.
-        value: A member value, or a member name such as `"DEBUG"`.
-        label: Dotted field name, for log messages.
-
-    Returns:
-        The matching member, or the enum's engine default when nothing matches.
-    """
-    if isinstance(value, enum_type):
-        return value
-    try:
-        return enum_type(value)
-    except ValueError:
-        pass
-    if isinstance(value, str):
-        try:
-            return enum_type[value.upper()]
-        except KeyError:
-            pass
-
-    fallback = next(iter(enum_type))
-    logger.warning(
-        f"Config value {value!r} is not a valid {enum_type.__name__} for "
-        f"'{label}'; falling back to {fallback.name}."
-    )
-    return fallback

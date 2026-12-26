@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import queue
+import threading
 import time
 import weakref
 from collections import defaultdict, deque
@@ -71,6 +72,8 @@ class HandlerRecord:
     """One subscription: the callback plus how and when it should run.
 
     Attributes:
+        event_type: What it was subscribed to, which may be a base of the
+            event delivered.
         callback: Receives the event. Returning False stops propagation.
         priority: Higher runs first.
         filter_func: Optional predicate; the callback runs only if it passes.
@@ -82,6 +85,7 @@ class HandlerRecord:
         once: True if the subscription removes itself after one delivery.
     """
 
+    event_type: type[Event]
     callback: Callable[[Any], bool | None]
     priority: int
     filter_func: Callable[[Any], bool] | None
@@ -138,6 +142,8 @@ class EventDispatcher:
         self._resolved: dict[type[Event], list[HandlerRecord]] = {}
 
         self._event_queue: queue.Queue[Event] = queue.Queue()
+        # The queued event being delivered, and the thread delivering it.
+        self._delivering: tuple[int, Event] | None = None
         # (remaining seconds, event) for `dispatch_after`. A countdown
         # rather than a deadline, so the caller's clock decides what a
         # second is -- see `advance()`.
@@ -187,6 +193,7 @@ class EventDispatcher:
         if owner is None:
             owner = getattr(handler, "__self__", None)
         record = HandlerRecord(
+            event_type=event_type,
             callback=handler,
             priority=priority,
             filter_func=filter_func,
@@ -286,6 +293,32 @@ class EventDispatcher:
         else:
             self._listeners.clear()
         self._resolved.clear()
+
+    def has_subscribers(self, event_type: type[Event]) -> bool:
+        """Whether anything would hear an event of this type.
+
+        Safe to ask from any thread.
+
+        Args:
+            event_type: The class of the event. Handlers of a base class count.
+        """
+        return any(self._listeners.get(cls) for cls in event_type.__mro__)
+
+    def is_delivering(self, *event_types: type[Event]) -> bool:
+        """Whether this thread is inside a handler of such a queued event.
+
+        For whatever queues events in answer to what handlers do, which could
+        otherwise keep itself going from frame to frame.
+
+        Args:
+            *event_types: The classes to look for. Subclasses match too.
+        """
+        delivering = self._delivering
+        return (
+            delivering is not None
+            and delivering[0] == threading.get_ident()
+            and isinstance(delivering[1], event_types)
+        )
 
     def dispatch(self, event: Event) -> bool:
         """Deliver an event to its subscribers immediately, on this thread.
@@ -414,7 +447,11 @@ class EventDispatcher:
                 event = self._event_queue.get_nowait()
             except queue.Empty:
                 break
-            self.dispatch(event)
+            outer, self._delivering = self._delivering, (threading.get_ident(), event)
+            try:
+                self.dispatch(event)
+            finally:
+                self._delivering = outer
             processed += 1
 
         return processed
@@ -492,20 +529,15 @@ class EventDispatcher:
     def _retire(self, record: HandlerRecord) -> None:
         """Drop a spent one-shot subscription.
 
-        Searched by identity across the listener lists, because the record
-        reached `_process_handlers` through the resolved cache and no
-        longer knows which event type it was registered against -- a
-        subclass dispatch pulls in handlers registered on every base.
-
         Args:
-            record: The subscription to remove.
+            record: The subscription to remove, found by identity.
         """
-        for records in self._listeners.values():
-            for i, existing in enumerate(records):
-                if existing is record:
-                    del records[i]
-                    self._resolved.clear()
-                    return
+        records = self._listeners[record.event_type]
+        for i, existing in enumerate(records):
+            if existing is record:
+                del records[i]
+                self._resolved.clear()
+                return
 
     def _handle_error(
         self, record: HandlerRecord, event: Event, error: Exception

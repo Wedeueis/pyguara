@@ -6,7 +6,7 @@ device uploads happen. A loader that declares `threaded_decode` also
 has its decode phase run on a worker, which pays only for a decode
 that releases the GIL; see `docs/guides/performance.md`.
 
-A worker only turns a path into bytes. Call `load()`, `load_async()`
+A worker only turns a path, and its `.meta`, into a decoded payload. Call `load()`, `load_async()`
 and `pump()` from one thread; there is no cache lock.
 """
 
@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import TYPE_CHECKING
@@ -22,7 +22,6 @@ from typing import TYPE_CHECKING
 from pyguara.log import get_logger
 
 if TYPE_CHECKING:
-    from pyguara.resources.meta import AssetMeta
     from pyguara.resources.types import Resource
 
 logger = get_logger(__name__)
@@ -76,7 +75,6 @@ class LoadRequest:
     # A main-thread decode that has not run yet.
     _inline_decode: Callable[[], object] | None = field(default=None, repr=False)
     _decoded: object = field(default=None, repr=False)
-    _meta: AssetMeta | None = field(default=None, repr=False)
 
     @property
     def done(self) -> bool:
@@ -99,6 +97,11 @@ class LoadBatch:
             requests: The requests this batch tracks.
         """
         self._requests = requests
+
+    @property
+    def requests(self) -> tuple[LoadRequest, ...]:
+        """The requests this batch tracks."""
+        return tuple(self._requests)
 
     @property
     def total(self) -> int:
@@ -220,8 +223,145 @@ class Budget:
         return (time.perf_counter() - self._start) * 1000.0
 
 
+class AsyncLoadQueue:
+    """The loads that have been asked for and are not finished.
+
+    It decides when each is worked on, and on which thread. What finishing
+    one means -- uploading, checking, caching -- is the resource manager's.
+    """
+
+    def __init__(
+        self,
+        settle: Callable[[LoadRequest], bool],
+        finish: Callable[[LoadRequest, object], Resource],
+    ) -> None:
+        """Create an empty queue, starting no thread.
+
+        Args:
+            settle: Finishes a request whose resource is cached by now, and
+                returns whether it was.
+            finish: Makes the resource of what a request's decode returned,
+                on the thread that pumps.
+        """
+        self.pool = DecodePool()
+        self._settle = settle
+        self._finish = finish
+        self._requests: list[LoadRequest] = []
+
+    @property
+    def pending(self) -> int:
+        """How many loads have not finished."""
+        return sum(1 for request in self._requests if not request.done)
+
+    def add(
+        self, request: LoadRequest, decode: Callable[[], object], *, threaded: bool
+    ) -> None:
+        """Queue a request.
+
+        Args:
+            request: What was asked for.
+            decode: The part of the load that needs no device.
+            threaded: Whether to run it on a worker, now. Otherwise a pump
+                runs it, which only spreads the work across frames.
+        """
+        if threaded:
+            # One decode for however many asked for it.
+            request._future = next(
+                (
+                    other._future
+                    for other in self._requests
+                    if other.key == request.key and other._future is not None
+                ),
+                None,
+            ) or self.pool.submit(decode)
+        else:
+            request._inline_decode = decode
+        self._requests.append(request)
+
+    def pump(self, budget_ms: float) -> int:
+        """Advance the loads for `budget_ms`; see `ResourceManager.pump()`.
+
+        Returns:
+            How many requests reached a terminal state.
+        """
+        if not self._requests:
+            return 0
+
+        budget = Budget(budget_ms)
+        finished = 0
+        still_pending: list[LoadRequest] = []
+
+        # A loader may queue more while one of these loads.
+        queued, self._requests = self._requests, []
+        for request in queued:
+            if finished and budget.spent:
+                still_pending.append(request)
+            elif self._advance(request):
+                finished += 1
+            else:
+                # Decode still in flight; costs no budget to skip.
+                still_pending.append(request)
+
+        self._requests = still_pending + self._requests
+        return finished
+
+    def wait_for(self, batch: LoadBatch, budget_ms: float) -> None:
+        """Pump until `batch` is finished.
+
+        Raises:
+            ValueError: If a request of the batch is not queued here. Waiting
+                for it would never end.
+        """
+        while not batch.done:
+            queued = {id(request) for request in self._requests}
+            lost = [r for r in batch.requests if not r.done and id(r) not in queued]
+            if lost:
+                raise ValueError(
+                    f"waiting for {lost[0].requested_as!r}, which this manager is "
+                    f"not loading"
+                )
+            if self.pump(budget_ms) == 0:
+                # Every remaining request is mid-decode on a worker.
+                wait(
+                    [r._future for r in self._requests if r._future is not None],
+                    return_when=FIRST_COMPLETED,
+                )
+
+    def _advance(self, request: LoadRequest) -> bool:
+        """Move one request forward as far as it can go now.
+
+        Returns:
+            True if it reached a terminal state, False if it is waiting on
+            a worker.
+        """
+        # Loaded since it was queued, by an earlier request or a `load()`.
+        if self._settle(request):
+            return True
+        try:
+            if request._future is not None:
+                if not request._future.done():
+                    return False
+                request._decoded = request._future.result()
+                request._future = None
+                request.state = LoadState.DECODED
+            elif request._inline_decode is not None:
+                request._decoded = request._inline_decode()
+                request._inline_decode = None
+                request.state = LoadState.DECODED
+
+            request.resource = self._finish(request, request._decoded)
+            request._decoded = None
+            request.state = LoadState.READY
+        except Exception as e:
+            request.error = e
+            request.state = LoadState.FAILED
+            logger.error("Async load failed for '%s': %s", request.requested_as, e)
+        return True
+
+
 __all__ = [
     "DEFAULT_PUMP_BUDGET_MS",
+    "AsyncLoadQueue",
     "Budget",
     "DecodePool",
     "LoadBatch",

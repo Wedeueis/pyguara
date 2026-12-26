@@ -485,3 +485,25 @@ def test_an_out_of_range_slot_is_refused() -> None:
 
     with pytest.raises(ValueError, match="slot"):
         game.fire(slot=NO_SLOT)
+
+
+def test_a_shot_over_before_it_is_drawn_is_never_shown() -> None:
+    """Both of its events reach the client in one frame, before it draws."""
+    game = Game(seed=3)
+    game.connect()
+    (player,) = game.players
+    key = {"slot": NO_SLOT, "tick": game.fixed_tick, "index": 0}
+
+    player.dispatcher.dispatch(
+        ProjectileFired(
+            **key,
+            kind="bolt",
+            origin=Vector2(0, 0),
+            velocity=Vector2(SPEED, 0),
+            life=3.0,
+        )
+    )
+    player.dispatcher.dispatch(ProjectileEnded(**key, position=Vector2(5, 0)))
+    player.shots.update(DT)
+
+    assert player.shown() == []

@@ -36,17 +36,17 @@
 //! `renet`'s slice panic (`core.rs`) is reachable here exactly as there, by a
 //! peer the host admitted; `catch_unwind` still drops that peer and no one else.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
 
 use renet::{RenetClient, RenetServer, ServerEvent};
 
-use super::core::{
-    Bucket, CHANNELS, Counters, DISCONNECT_REPEATS, Event, FLUSH_TIMEOUT, INBOX_LIMIT_BYTES,
-    LinkStats, PEER_DATAGRAM_BURST, PEER_DATAGRAMS_PER_SECOND, PEER_DROPS_BEFORE_KICK,
-    SLICE_SIZE, TIMEOUT_SECONDS, UNAUTH_DATAGRAM_BURST, UNAUTH_DATAGRAMS_PER_SECOND,
-    bytes_to_check, connection_config,
+use super::link::{
+    self, Bucket, DISCONNECT_REPEATS, Event, FLUSH_TIMEOUT, LinkStats, Mail, PEER_DATAGRAM_BURST,
+    PEER_DATAGRAMS_PER_SECOND, PEER_DROPS_BEFORE_KICK, SLICE_SIZE, Side, TIMEOUT_SECONDS,
+    UNAUTH_DATAGRAM_BURST, UNAUTH_DATAGRAMS_PER_SECOND, connection_config, is_flushed, send_from,
+    send_to,
 };
 
 pub const HELLO: u8 = 0x01;
@@ -65,8 +65,11 @@ const MAX_REASON_BYTES: usize = 200;
 const HELLO_INTERVAL: Duration = Duration::from_millis(100);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_millis(250);
 const TIMEOUT: Duration = Duration::from_secs(TIMEOUT_SECONDS as u64);
+/// A connected client is never quiet for this long, so a `HELLO` after it is
+/// from a game that was started again, not one that was delayed on the way.
+const REJOIN_SILENCE: Duration = Duration::from_secs(1);
 
-type Outgoing = Vec<(u64, Vec<u8>)>;
+type Outgoing = link::Outgoing<u64>;
 
 fn tagged(tag: u8, body: &[u8]) -> Vec<u8> {
     let mut wire = Vec::with_capacity(1 + body.len());
@@ -91,6 +94,8 @@ struct Peer {
     budget: Bucket,
     consecutive_drops: u32,
     last_heard: Duration,
+    /// When it last sent what only a connected client sends.
+    last_connected: Option<Duration>,
     since_sent: Duration,
     flush_deadline: Option<Duration>,
     kick_reason: Option<String>,
@@ -106,10 +111,7 @@ pub struct SteamHostCore {
     strangers: Bucket,
     now: Duration,
     outgoing: Outgoing,
-    events: VecDeque<Event>,
-    inbox_bytes: usize,
-    counters: Counters,
-    fatal: bool,
+    mail: Mail,
 }
 
 impl SteamHostCore {
@@ -122,27 +124,7 @@ impl SteamHostCore {
             strangers: Bucket::new(UNAUTH_DATAGRAMS_PER_SECOND, UNAUTH_DATAGRAM_BURST),
             now: Duration::ZERO,
             outgoing: Vec::new(),
-            events: VecDeque::new(),
-            inbox_bytes: 0,
-            counters: Counters::default(),
-            fatal: false,
-        }
-    }
-
-    pub fn allow(&mut self, id: u64) {
-        if let Some(allowed) = &mut self.allowed {
-            allowed.insert(id);
-        }
-    }
-
-    /// Stop admitting `id`, and drop it if connected.
-    pub fn revoke(&mut self, id: u64) {
-        if let Some(allowed) = &mut self.allowed {
-            allowed.remove(&id);
-        }
-        if self.peers.contains_key(&id) {
-            self.kick(id, "removed from the room");
-            self.drain_renet_events();
+            mail: Mail::shared_by(max_clients),
         }
     }
 
@@ -156,88 +138,19 @@ impl SteamHostCore {
             wire[0] = REFUSED;
             self.outgoing.push((source, wire));
         } else {
-            self.counters.unauth_over_budget += 1;
+            self.mail.counters.unauth_over_budget += 1;
         }
     }
 
-    fn on_datagram(&mut self, source: u64, datagram: &[u8]) {
-        let Some((&tag, body)) = datagram.split_first() else {
-            self.counters.implausible += 1;
-            return;
-        };
-        if datagram.len() > MAX_DATAGRAM_BYTES {
-            self.counters.implausible += 1;
-            return;
+    /// Remove a peer that has gone, at once: it may be joining again already.
+    fn leave(&mut self, peer: u64) {
+        if let Some(state) = self.peers.get_mut(&peer) {
+            state.kick_reason.get_or_insert_with(|| "left".to_string());
         }
-        if !self.peers.contains_key(&source) {
-            if tag != HELLO {
-                self.counters.wrong_source += 1;
-                return;
-            }
-            if body.len() > USER_DATA_BYTES {
-                self.counters.implausible += 1;
-                return;
-            }
-            if !self.admits(source) {
-                self.counters.wrong_source += 1;
-                self.refuse(source, "not invited to this room");
-                return;
-            }
-            if self.peers.len() >= self.max_clients {
-                self.refuse(source, "ConnectionDenied");
-                return;
-            }
-            self.peers.insert(
-                source,
-                Peer {
-                    budget: Bucket::new(PEER_DATAGRAMS_PER_SECOND, PEER_DATAGRAM_BURST),
-                    consecutive_drops: 0,
-                    last_heard: self.now,
-                    since_sent: Duration::ZERO,
-                    flush_deadline: None,
-                    kick_reason: None,
-                },
-            );
-            self.renet.add_connection(source);
-            self.events.push_back(Event::Connected { peer: source, user_data: body.to_vec() });
-            self.outgoing.push((source, vec![WELCOME]));
-            return;
-        }
-
-        let now = self.now;
-        let Some(peer) = self.peers.get_mut(&source) else {
-            return;
-        };
-        if !peer.budget.take() {
-            self.counters.peer_over_budget += 1;
-            peer.consecutive_drops += 1;
-            if peer.consecutive_drops > PEER_DROPS_BEFORE_KICK {
-                self.kick(source, "dropped: sending far over the rate limit");
-            }
-            return;
-        }
-        peer.consecutive_drops = peer.consecutive_drops.saturating_sub(1);
-        peer.last_heard = now;
-        match tag {
-            HELLO => self.outgoing.push((source, vec![WELCOME])),
-            PAYLOAD => {
-                let outcome = catch_unwind(AssertUnwindSafe(|| {
-                    let _ = self.renet.process_packet_from(body, source);
-                }));
-                if outcome.is_err() {
-                    self.counters.panics += 1;
-                    self.kick(source, "dropped: a packet from this peer broke the protocol");
-                }
-            }
-            BYE => {
-                if let Some(peer) = self.peers.get_mut(&source) {
-                    peer.kick_reason.get_or_insert_with(|| "left".to_string());
-                }
-                self.renet.remove_connection(source);
-            }
-            KEEPALIVE => {}
-            _ => self.counters.implausible += 1,
-        }
+        // Its last words came before its goodbye.
+        self.pump_peer(peer);
+        self.renet.remove_connection(peer);
+        self.drain_renet_events();
     }
 
     /// Say goodbye and remove a peer now. Safe after a panic in that peer's
@@ -253,10 +166,151 @@ impl SteamHostCore {
         self.renet.remove_connection(peer);
     }
 
-    fn is_flushed(&self, peer: u64) -> bool {
-        CHANNELS.iter().filter(|spec| spec.reliable).all(|spec| {
-            self.renet.channel_available_memory(peer, spec.id) == spec.host_to_client_bytes
-        })
+    fn drain_renet_events(&mut self) {
+        while let Some(event) = self.renet.get_event() {
+            if let ServerEvent::ClientDisconnected { client_id, reason } = event {
+                let Some(state) = self.peers.remove(&client_id) else {
+                    continue;
+                };
+                self.mail.push(Event::Disconnected {
+                    peer: client_id,
+                    reason: state.kick_reason.unwrap_or_else(|| format!("{reason:?}")),
+                });
+            }
+        }
+    }
+
+    fn pump_messages(&mut self) {
+        for peer in self.renet.clients_id() {
+            self.pump_peer(peer);
+        }
+    }
+
+    fn pump_peer(&mut self, peer: u64) {
+        self.mail.pump(peer, |channel| self.renet.receive_message(peer, channel));
+    }
+
+    fn send_packets(&mut self) {
+        for peer in self.renet.clients_id() {
+            let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), ()> {
+                let packets = self.renet.get_packets_to_send(peer).map_err(|_| ())?;
+                let state = self.peers.get_mut(&peer).ok_or(())?;
+                if !packets.is_empty() {
+                    state.since_sent = Duration::ZERO;
+                } else if state.since_sent >= KEEPALIVE_INTERVAL {
+                    state.since_sent = Duration::ZERO;
+                    self.outgoing.push((peer, vec![KEEPALIVE]));
+                }
+                for packet in packets {
+                    self.outgoing.push((peer, tagged(PAYLOAD, &packet)));
+                }
+                Ok(())
+            }));
+            if result.is_err() {
+                self.mail.counters.panics += 1;
+                self.kick(peer, "dropped: its connection failed internally");
+            }
+        }
+    }
+}
+
+impl Side<u64> for SteamHostCore {
+    fn mail(&mut self) -> &mut Mail {
+        &mut self.mail
+    }
+
+    fn outgoing(&mut self) -> &mut Outgoing {
+        &mut self.outgoing
+    }
+
+    fn on_datagram(&mut self, source: u64, datagram: &mut [u8]) {
+        let Some((&tag, body)) = datagram.split_first() else {
+            self.mail.counters.implausible += 1;
+            return;
+        };
+        if datagram.len() > MAX_DATAGRAM_BYTES {
+            self.mail.counters.implausible += 1;
+            return;
+        }
+        if !self.peers.contains_key(&source) {
+            if tag != HELLO {
+                self.mail.counters.wrong_source += 1;
+                return;
+            }
+            if body.len() > USER_DATA_BYTES {
+                self.mail.counters.implausible += 1;
+                return;
+            }
+            if !self.admits(source) {
+                self.mail.counters.wrong_source += 1;
+                self.refuse(source, "not invited to this room");
+                return;
+            }
+            if self.peers.len() >= self.max_clients {
+                self.refuse(source, "ConnectionDenied");
+                return;
+            }
+            self.peers.insert(
+                source,
+                Peer {
+                    budget: Bucket::new(PEER_DATAGRAMS_PER_SECOND, PEER_DATAGRAM_BURST),
+                    consecutive_drops: 0,
+                    last_heard: self.now,
+                    last_connected: None,
+                    since_sent: Duration::ZERO,
+                    flush_deadline: None,
+                    kick_reason: None,
+                },
+            );
+            self.renet.add_connection(source);
+            self.mail.push(Event::Connected { peer: source, user_data: body.to_vec() });
+            self.outgoing.push((source, vec![WELCOME]));
+            return;
+        }
+
+        let now = self.now;
+        let Some(peer) = self.peers.get_mut(&source) else {
+            return;
+        };
+        if !peer.budget.take() {
+            self.mail.counters.peer_over_budget += 1;
+            peer.consecutive_drops += 1;
+            if peer.consecutive_drops > PEER_DROPS_BEFORE_KICK {
+                self.kick(source, "dropped: sending far over the rate limit");
+                self.drain_renet_events();
+            }
+            return;
+        }
+        peer.consecutive_drops = peer.consecutive_drops.saturating_sub(1);
+        peer.last_heard = now;
+        if matches!(tag, PAYLOAD | KEEPALIVE) {
+            peer.last_connected = Some(now);
+        }
+        match tag {
+            HELLO
+                if peer
+                    .last_connected
+                    .is_some_and(|last| now.saturating_sub(last) >= REJOIN_SILENCE) =>
+            {
+                // Its old connection's acks and order mean nothing to it.
+                self.leave(source);
+                self.on_datagram(source, datagram);
+            }
+            HELLO => self.outgoing.push((source, vec![WELCOME])),
+            PAYLOAD => {
+                let outcome = catch_unwind(AssertUnwindSafe(|| {
+                    let _ = self.renet.process_packet_from(body, source);
+                }));
+                if outcome.is_err() {
+                    self.mail.counters.panics += 1;
+                    self.kick(source, "dropped: a packet from this peer broke the protocol");
+                    self.drain_renet_events();
+                }
+            }
+            BYE => self.leave(source),
+            KEEPALIVE => {}
+            _ => self.mail.counters.implausible += 1,
+        }
     }
 
     fn tick(&mut self, dt: Duration) {
@@ -282,11 +336,7 @@ impl SteamHostCore {
         let due: Vec<u64> = self
             .peers
             .iter()
-            .filter(|(id, peer)| {
-                peer.flush_deadline.is_some_and(|deadline| {
-                    now >= deadline || (self.renet.is_connected(**id) && self.is_flushed(**id))
-                })
-            })
+            .filter(|(id, peer)| is_flushed(&self.renet, **id, peer.flush_deadline, self.now))
             .map(|(id, _)| *id)
             .collect();
         for peer in due {
@@ -300,68 +350,8 @@ impl SteamHostCore {
         self.send_packets();
     }
 
-    fn drain_renet_events(&mut self) {
-        while let Some(event) = self.renet.get_event() {
-            if let ServerEvent::ClientDisconnected { client_id, reason } = event {
-                let Some(state) = self.peers.remove(&client_id) else {
-                    continue;
-                };
-                self.events.push_back(Event::Disconnected {
-                    peer: client_id,
-                    reason: state.kick_reason.unwrap_or_else(|| format!("{reason:?}")),
-                });
-            }
-        }
-    }
-
-    fn pump_messages(&mut self) {
-        for peer in self.renet.clients_id() {
-            for spec in &CHANNELS {
-                while self.inbox_bytes < INBOX_LIMIT_BYTES {
-                    let Some(message) = self.renet.receive_message(peer, spec.id) else {
-                        break;
-                    };
-                    self.inbox_bytes += message.len();
-                    self.events.push_back(Event::Message {
-                        peer,
-                        channel: spec.id,
-                        data: message.to_vec(),
-                    });
-                }
-            }
-        }
-    }
-
-    fn send_packets(&mut self) {
-        for peer in self.renet.clients_id() {
-            let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), ()> {
-                let packets = self.renet.get_packets_to_send(peer).map_err(|_| ())?;
-                let state = self.peers.get_mut(&peer).ok_or(())?;
-                if !packets.is_empty() {
-                    state.since_sent = Duration::ZERO;
-                } else if state.since_sent >= KEEPALIVE_INTERVAL {
-                    state.since_sent = Duration::ZERO;
-                    self.outgoing.push((peer, vec![KEEPALIVE]));
-                }
-                for packet in packets {
-                    self.outgoing.push((peer, tagged(PAYLOAD, &packet)));
-                }
-                Ok(())
-            }));
-            if result.is_err() {
-                self.counters.panics += 1;
-                self.kick(peer, "dropped: its connection failed internally");
-            }
-        }
-    }
-
     fn send(&mut self, peer: u64, channel: u8, data: &[u8]) -> bool {
-        let needed = bytes_to_check(channel, data.len(), |spec| spec.host_to_client_bytes);
-        if !self.renet.is_connected(peer) || !self.renet.can_send_message(peer, channel, needed) {
-            return false;
-        }
-        self.renet.send_message(peer, channel, data.to_vec());
-        true
+        send_to(&mut self.renet, peer, channel, data)
     }
 
     fn disconnect(&mut self, peer: u64, flush: bool) {
@@ -385,12 +375,24 @@ impl SteamHostCore {
     }
 
     fn stats(&self, peer: u64) -> Option<LinkStats> {
-        self.renet.network_info(peer).ok().map(|info| LinkStats {
-            rtt: info.rtt,
-            packet_loss: info.packet_loss,
-            bytes_sent_per_second: info.bytes_sent_per_second,
-            bytes_received_per_second: info.bytes_received_per_second,
-        })
+        self.renet.network_info(peer).ok().map(LinkStats::from)
+    }
+
+    fn allow(&mut self, id: u64) {
+        if let Some(allowed) = &mut self.allowed {
+            allowed.insert(id);
+        }
+    }
+
+    /// Stop admitting `id`, and drop it if connected.
+    fn revoke(&mut self, id: u64) {
+        if let Some(allowed) = &mut self.allowed {
+            allowed.remove(&id);
+        }
+        if self.peers.contains_key(&id) {
+            self.kick(id, "removed from the room");
+            self.drain_renet_events();
+        }
     }
 }
 
@@ -411,10 +413,7 @@ pub struct SteamClientCore {
     last_heard: Duration,
     since_sent: Duration,
     outgoing: Outgoing,
-    events: VecDeque<Event>,
-    inbox_bytes: usize,
-    counters: Counters,
-    fatal: bool,
+    mail: Mail,
 }
 
 impl SteamClientCore {
@@ -428,50 +427,7 @@ impl SteamClientCore {
             last_heard: Duration::ZERO,
             since_sent: Duration::ZERO,
             outgoing: Vec::new(),
-            events: VecDeque::new(),
-            inbox_bytes: 0,
-            counters: Counters::default(),
-            fatal: false,
-        }
-    }
-
-    fn on_datagram(&mut self, source: u64, datagram: &[u8]) {
-        if source != self.server {
-            self.counters.wrong_source += 1;
-            return;
-        }
-        let Some((&tag, body)) = datagram.split_first() else {
-            self.counters.implausible += 1;
-            return;
-        };
-        if datagram.len() > MAX_DATAGRAM_BYTES || self.state == ClientState::Gone {
-            self.counters.implausible += 1;
-            return;
-        }
-        match tag {
-            WELCOME | PAYLOAD | KEEPALIVE => {
-                self.last_heard = self.now;
-                if matches!(self.state, ClientState::Joining { .. }) {
-                    self.state = ClientState::Connected;
-                    self.renet.set_connected();
-                    self.events.push_back(Event::Connected { peer: 0, user_data: Vec::new() });
-                }
-                if tag == PAYLOAD {
-                    let outcome = catch_unwind(AssertUnwindSafe(|| self.renet.process_packet(body)));
-                    if outcome.is_err() {
-                        self.counters.panics += 1;
-                        self.fail("the connection failed internally", true);
-                    }
-                }
-            }
-            BYE | REFUSED => {
-                // Hand out what arrived before the goodbye: a refusal sent on
-                // CONTROL has to be readable.
-                self.pump_messages();
-                let reason = if tag == BYE { "DisconnectedByServer".to_string() } else { read_reason(body) };
-                self.fail(&reason, false);
-            }
-            _ => self.counters.implausible += 1,
+            mail: Mail::shared_by(1),
         }
     }
 
@@ -487,7 +443,64 @@ impl SteamClientCore {
         }
         self.state = ClientState::Gone;
         self.renet.disconnect_due_to_transport();
-        self.events.push_back(Event::Disconnected { peer: 0, reason: reason.to_string() });
+        self.mail.push(Event::Disconnected { peer: 0, reason: reason.to_string() });
+    }
+
+    fn pump_messages(&mut self) {
+        self.mail.pump(0, |channel| self.renet.receive_message(channel));
+    }
+}
+
+impl Side<u64> for SteamClientCore {
+    fn mail(&mut self) -> &mut Mail {
+        &mut self.mail
+    }
+
+    fn outgoing(&mut self) -> &mut Outgoing {
+        &mut self.outgoing
+    }
+
+    fn on_datagram(&mut self, source: u64, datagram: &mut [u8]) {
+        if source != self.server {
+            self.mail.counters.wrong_source += 1;
+            return;
+        }
+        let Some((&tag, body)) = datagram.split_first() else {
+            self.mail.counters.implausible += 1;
+            return;
+        };
+        if datagram.len() > MAX_DATAGRAM_BYTES || self.state == ClientState::Gone {
+            self.mail.counters.implausible += 1;
+            return;
+        }
+        match tag {
+            // Until it is welcomed, what else arrives was for this player's last
+            // game, which the host may not know has gone.
+            PAYLOAD | KEEPALIVE if matches!(self.state, ClientState::Joining { .. }) => {}
+            WELCOME | PAYLOAD | KEEPALIVE => {
+                self.last_heard = self.now;
+                if matches!(self.state, ClientState::Joining { .. }) {
+                    self.state = ClientState::Connected;
+                    self.renet.set_connected();
+                    self.mail.push(Event::Connected { peer: 0, user_data: Vec::new() });
+                }
+                if tag == PAYLOAD {
+                    let outcome = catch_unwind(AssertUnwindSafe(|| self.renet.process_packet(body)));
+                    if outcome.is_err() {
+                        self.mail.counters.panics += 1;
+                        self.fail("the connection failed internally", true);
+                    }
+                }
+            }
+            BYE | REFUSED => {
+                // Hand out what arrived before the goodbye: a refusal sent on
+                // CONTROL has to be readable.
+                self.pump_messages();
+                let reason = if tag == BYE { "DisconnectedByServer".to_string() } else { read_reason(body) };
+                self.fail(&reason, false);
+            }
+            _ => self.mail.counters.implausible += 1,
+        }
     }
 
     fn tick(&mut self, dt: Duration) {
@@ -529,156 +542,80 @@ impl SteamClientCore {
         }
     }
 
-    fn pump_messages(&mut self) {
-        for spec in &CHANNELS {
-            while self.inbox_bytes < INBOX_LIMIT_BYTES {
-                let Some(message) = self.renet.receive_message(spec.id) else {
-                    break;
-                };
-                self.inbox_bytes += message.len();
-                self.events.push_back(Event::Message { peer: 0, channel: spec.id, data: message.to_vec() });
-            }
-        }
+    fn send(&mut self, _peer: u64, channel: u8, data: &[u8]) -> bool {
+        self.state == ClientState::Connected && send_from(&mut self.renet, channel, data)
     }
 
-    fn send(&mut self, channel: u8, data: &[u8]) -> bool {
-        let needed = bytes_to_check(channel, data.len(), |spec| spec.client_to_host_bytes);
-        if self.state != ClientState::Connected || !self.renet.can_send_message(channel, needed) {
-            return false;
-        }
-        self.renet.send_message(channel, data.to_vec());
-        true
+    fn disconnect(&mut self, _peer: u64, _flush: bool) {
+        self.shutdown();
     }
 
     fn shutdown(&mut self) {
         self.fail("left", true);
     }
+
+    fn stats(&self, _peer: u64) -> Option<LinkStats> {
+        (self.state == ClientState::Connected).then(|| self.renet.network_info().into())
+    }
 }
 
-/// Either side, so the Python class is written once.
-pub enum SteamCore {
-    Host(Box<SteamHostCore>),
-    Client(Box<SteamClientCore>),
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-impl SteamCore {
-    fn parts(&mut self) -> (&mut VecDeque<Event>, &mut bool, &mut Counters, &mut usize) {
-        match self {
-            SteamCore::Host(core) => {
-                (&mut core.events, &mut core.fatal, &mut core.counters, &mut core.inbox_bytes)
-            }
-            SteamCore::Client(core) => {
-                (&mut core.events, &mut core.fatal, &mut core.counters, &mut core.inbox_bytes)
-            }
+    const HOST: u64 = 7;
+    const STEP: Duration = Duration::from_millis(50);
+
+    fn carry(from: u64, side: &mut dyn Side<u64>, to: &mut dyn Side<u64>) {
+        for (_, mut wire) in std::mem::take(side.outgoing()) {
+            to.on_datagram(from, &mut wire);
         }
     }
 
-    pub fn is_fatal(&self) -> bool {
-        match self {
-            SteamCore::Host(core) => core.fatal,
-            SteamCore::Client(core) => core.fatal,
+    fn joined(id: u64) -> (SteamHostCore, SteamClientCore) {
+        let mut host = SteamHostCore::new(2, 60_000, false);
+        host.allow(id);
+        let mut client = SteamClientCore::new(HOST, b"hello", 60_000);
+        for _ in 0..4 {
+            client.tick(STEP);
+            carry(id, &mut client, &mut host);
+            host.tick(STEP);
+            carry(HOST, &mut host, &mut client);
         }
+        (host, client)
     }
 
-    pub fn on_datagram(&mut self, source: u64, datagram: &[u8]) {
-        if self.is_fatal() {
-            return;
-        }
-        match self {
-            SteamCore::Host(core) => core.on_datagram(source, datagram),
-            SteamCore::Client(core) => core.on_datagram(source, datagram),
-        }
+    #[test]
+    fn a_guest_who_was_invited_joins_and_leaves() {
+        let (mut host, mut client) = joined(1);
+        assert!(client.state == ClientState::Connected && host.peers.contains_key(&1));
+        client.shutdown();
+        carry(1, &mut client, &mut host);
+        assert!(host.peers.is_empty());
     }
 
-    /// A panic here cannot be pinned on one peer, so the core stops, says so,
-    /// and never raises into the frame loop.
-    pub fn tick(&mut self, dt: Duration) {
-        if self.is_fatal() {
-            return;
-        }
-        let outcome = catch_unwind(AssertUnwindSafe(|| match self {
-            SteamCore::Host(core) => core.tick(dt),
-            SteamCore::Client(core) => core.tick(dt),
-        }));
-        if outcome.is_err() {
-            let (events, fatal, counters, _) = self.parts();
-            *fatal = true;
-            counters.panics += 1;
-            events.push_back(Event::Fatal { reason: "the network core failed internally".into() });
-        }
+    #[test]
+    fn a_stranger_is_told_so_and_gets_no_seat() {
+        let mut host = SteamHostCore::new(2, 60_000, false);
+        host.on_datagram(5, &mut [HELLO]);
+        assert!(host.peers.is_empty());
+        assert_eq!(host.outgoing[0].1[0], REFUSED);
+        assert_eq!(host.mail.counters.wrong_source, 1);
     }
 
-    pub fn allow(&mut self, id: u64) {
-        if let SteamCore::Host(core) = self {
-            core.allow(id);
-        }
+    #[test]
+    fn a_guest_no_longer_welcome_is_dropped() {
+        let (mut host, mut client) = joined(1);
+        host.revoke(1);
+        assert!(host.peers.is_empty());
+        carry(HOST, &mut host, &mut client);
+        assert!(client.state == ClientState::Gone);
     }
 
-    pub fn revoke(&mut self, id: u64) {
-        if let SteamCore::Host(core) = self {
-            core.revoke(id);
-        }
-    }
-
-    pub fn send(&mut self, peer: u64, channel: u8, data: &[u8]) -> bool {
-        if self.is_fatal() {
-            return false;
-        }
-        match self {
-            SteamCore::Host(core) => core.send(peer, channel, data),
-            SteamCore::Client(core) => core.send(channel, data),
-        }
-    }
-
-    pub fn disconnect(&mut self, peer: u64, flush: bool) {
-        match self {
-            SteamCore::Host(core) => core.disconnect(peer, flush),
-            SteamCore::Client(core) => core.shutdown(),
-        }
-    }
-
-    pub fn shutdown(&mut self) {
-        match self {
-            SteamCore::Host(core) => core.shutdown(),
-            SteamCore::Client(core) => core.shutdown(),
-        }
-    }
-
-    pub fn take_outgoing(&mut self) -> Outgoing {
-        match self {
-            SteamCore::Host(core) => std::mem::take(&mut core.outgoing),
-            SteamCore::Client(core) => std::mem::take(&mut core.outgoing),
-        }
-    }
-
-    pub fn take_events(&mut self) -> Vec<Event> {
-        let (events, _, _, inbox) = self.parts();
-        *inbox = 0;
-        events.drain(..).collect()
-    }
-
-    pub fn counters(&self) -> Counters {
-        match self {
-            SteamCore::Host(core) => core.counters,
-            SteamCore::Client(core) => core.counters,
-        }
-    }
-
-    pub fn stats(&self, peer: u64) -> Option<LinkStats> {
-        match self {
-            SteamCore::Host(core) => core.stats(peer),
-            SteamCore::Client(core) => {
-                if core.state != ClientState::Connected {
-                    return None;
-                }
-                let info = core.renet.network_info();
-                Some(LinkStats {
-                    rtt: info.rtt,
-                    packet_loss: info.packet_loss,
-                    bytes_sent_per_second: info.bytes_sent_per_second,
-                    bytes_received_per_second: info.bytes_received_per_second,
-                })
-            }
-        }
+    #[test]
+    fn a_long_reason_is_cut_between_letters() {
+        let wire = reason_bytes(&"é".repeat(MAX_REASON_BYTES));
+        assert_eq!(wire[0], BYE);
+        assert_eq!(read_reason(&wire[1..]), "é".repeat(MAX_REASON_BYTES / 2));
     }
 }

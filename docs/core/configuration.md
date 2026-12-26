@@ -140,9 +140,15 @@ are sensible. Call `validate()` for that.
 Values are coerced back to their declared types on load, which plain
 construction would not do:
 
-- `Color` is rebuilt from its `{"r": …, "g": …}` form.
+- `Color` is rebuilt from its `{"r": …, "g": …}` form, `[r, g, b]` or
+  `"#rrggbb"`.
 - Enums resolve from either a member name (`"DEBUG"`, `"wgpu"`) or a raw
   value (`10`, `"pygame"`).
+- The items of a list, a tuple or a dictionary, and the fields of a nested
+  dataclass, are read as what they are declared to be.
+
+The rules are those of a prefab or a scene file: `pyguara.common.codec` reads
+all of them.
 
 An unrecognised enum value falls back to the engine default and logs a warning
 rather than raising, so one bad line does not stop the game from starting.
@@ -333,14 +339,14 @@ The explicit form wins where both name the same field — it says which field it
 means, so it is the more deliberate of the two.
 
 Booleans accept `1/true/yes/on` and `0/false/no/off`. Enums accept a member
-name or a value. A `Color` or a nested dataclass is **refused** rather than
+name or a value. A setting that may be `None`, such as `debug.rng_seed`,
+accepts `none`. A `Color` or a nested dataclass is **refused** rather than
 parsed from an invented syntax — the file is the place for those.
 
 An unparseable value is reported and skipped:
 
 ```
-Ignoring PYGUARA_BACKEND='vulkan': not a valid RenderingBackend.
-Expected one of PYGAME, WGPU.
+Ignoring PYGUARA_BACKEND: 'vulkan' is not a RenderingBackend (PYGAME, WGPU).
 ```
 
 A variable whose section matches but whose field does not is reported too — a
@@ -352,10 +358,10 @@ Ignoring PYGUARA_DISPLAY_FPS_TARGEET: 'display' has no setting 'fps_targeet'.
 
 One naming no section at all is left alone; it belongs to something else.
 
-A **missing** config file is written with the engine's defaults *before*
-overrides are applied: the file is the game's to edit, while an override
-belongs to one launch. (It also means the first launch now applies them at all,
-which it previously skipped.)
+An override belongs to one launch, so it is never written to the file.
+A missing config file is written before overrides are applied, and `save()`
+writes the value underneath one, unless `update_setting()` has since set that
+setting: then it is the player's choice, and is saved.
 
 ## Events
 

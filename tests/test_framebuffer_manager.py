@@ -13,8 +13,11 @@ context and belongs with the pixel tests; which one you get back does not.
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
+from pyguara.graphics.pipeline.device import WgpuDevice
 from pyguara.graphics.pipeline.framebuffer import FramebufferManager
 
 
@@ -213,3 +216,38 @@ class TestDeclaringAFormat:
 
         with pytest.raises(ValueError, match="dtype"):
             manager.declare("world", dtype="f2")
+
+
+class TestScale:
+    def test_it_is_that_much_of_the_viewport_and_follows_it(
+        self, wgpu_frame: Any
+    ) -> None:
+        manager = FramebufferManager(WgpuDevice(wgpu_frame(8, 8)), 801, 600)
+        manager.declare("half", dtype="f2", scale=0.5)
+        manager.declare("speck", dtype="f1", scale=0.001)
+
+        half, speck = manager.get_or_create("half"), manager.get_or_create("speck")
+
+        assert (half.width, half.height, half.dtype) == (401, 300, "f2")
+        assert (speck.width, speck.height) == (1, 1)
+        manager.resize_all(400, 200)
+        assert (half.width, half.height) == (200, 100)
+        manager.release_all()
+
+    def test_a_size_in_pixels_wins(self) -> None:
+        manager = make_manager()
+        manager.declare("half", dtype="f1", scale=0.5)
+
+        fbo = manager.get_or_create("half", width=64)
+
+        assert (fbo.width, fbo.height) == (64, 300)
+
+    def test_it_is_declared_once_and_above_zero(self) -> None:
+        manager = make_manager()
+        manager.declare("half", dtype="f1", scale=0.5)
+        manager.declare("half", dtype="f1", scale=0.5)
+
+        with pytest.raises(ValueError, match=r"already declared at scale 0\.5"):
+            manager.declare("half", dtype="f1")
+        with pytest.raises(ValueError, match="above zero"):
+            manager.declare("none", dtype="f1", scale=0)

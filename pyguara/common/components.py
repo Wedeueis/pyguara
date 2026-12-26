@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import Any
 
 from pyguara.common.types import Vector2
-from pyguara.ecs.component import BaseComponent, StrictComponent
+from pyguara.ecs.component import BaseComponent
 
 
 @dataclass(slots=True)
@@ -23,16 +24,6 @@ class Tag(BaseComponent):
 
     name: str = "Entity"
 
-    def __post_init__(self) -> None:
-        """Initialise the BaseComponent state the dataclass __init__ skips.
-
-        Calls the base explicitly rather than via `super()`: with
-        `slots=True` the decorator returns a *new* class, and a zero-argument
-        `super()` still resolves against the discarded original, raising
-        TypeError on every instantiation.
-        """
-        BaseComponent.__init__(self)
-
 
 @dataclass(slots=True)
 class ResourceLink(BaseComponent):
@@ -44,18 +35,8 @@ class ResourceLink(BaseComponent):
 
     resource_path: str
 
-    def __post_init__(self) -> None:
-        """Initialise the BaseComponent state the dataclass __init__ skips.
 
-        Calls the base explicitly rather than via `super()`: with
-        `slots=True` the decorator returns a *new* class, and a zero-argument
-        `super()` still resolves against the discarded original, raising
-        TypeError on every instantiation.
-        """
-        BaseComponent.__init__(self)
-
-
-class Transform(StrictComponent):
+class Transform(BaseComponent):
     """Position, rotation and scale in 2D space, with optional parenting.
 
     A transform may be parented to another, in which case its stored values
@@ -80,6 +61,22 @@ class Transform(StrictComponent):
             `SceneManager.fixed_update()` while `interpolate` is set.
         previous_rotation: Rotation at the previous fixed tick, likewise.
     """
+
+    __slots__ = (
+        "__weakref__",
+        "_children",
+        "_is_dirty",
+        "_local_position",
+        "_local_rotation",
+        "_local_scale",
+        "_parent",
+        "_world_position",
+        "_world_rotation",
+        "_world_scale",
+        "interpolate",
+        "previous_position",
+        "previous_rotation",
+    )
 
     def __init__(
         self,
@@ -121,6 +118,24 @@ class Transform(StrictComponent):
         self.interpolate = interpolate
         self.previous_position: Vector2 = self._local_position
         self.previous_rotation: float = self._local_rotation
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> Transform:
+        """Copy it as a root where it stands, without its parent and children.
+
+        Copying those would copy the hierarchy around it, up to entities that
+        cannot be copied.
+        """
+        copied = Transform(
+            self.world_position,
+            self.world_rotation,
+            self.world_scale,
+            self.interpolate,
+        )
+        if self._parent is None:
+            copied.previous_position = self.previous_position
+            copied.previous_rotation = self.previous_rotation
+        memo[id(self)] = copied
+        return copied
 
     # --- Properties ---
 
@@ -318,7 +333,7 @@ class Transform(StrictComponent):
 # `position`/`rotation`/`scale`, the cached `world_*` trio and its dirty
 # propagation, and the direction vectors. Those are reads of the
 # component's own state, they are what the other 100-odd call sites in
-# this repository use, and `StrictComponent` permits properties -- so
+# this repository use, and `BaseComponent` permits properties -- so
 # moving them would have been a migration with no rule behind it.
 #
 # These functions touch `Transform`'s private fields (`_parent`,
@@ -363,6 +378,18 @@ def render_pose(transform: Transform, alpha: float) -> tuple[Vector2, float, Vec
     Returns:
         `(position, rotation, scale)` in world space.
     """
+    if transform._parent is not None and not _between_ticks(transform):
+        transform._update_world_transform()
+        return (
+            transform._world_position,
+            transform._world_rotation,
+            transform._world_scale,
+        )
+    return _pose_between(transform, alpha)
+
+
+def _pose_between(transform: Transform, alpha: float) -> tuple[Vector2, float, Vector2]:
+    """Work a pose out from the root down, `alpha` of the way through a tick."""
     position, rotation = transform._local_position, transform._local_rotation
     if transform.interpolate:
         position = transform.previous_position.lerp(position, alpha)
@@ -373,7 +400,7 @@ def render_pose(transform: Transform, alpha: float) -> tuple[Vector2, float, Vec
     parent = transform._parent
     if parent is None:
         return position, rotation, transform._local_scale
-    origin, turned, size = render_pose(parent, alpha)
+    origin, turned, size = _pose_between(parent, alpha)
     offset = Vector2(position.x * size.x, position.y * size.y)
     scale = transform._local_scale
     return (
@@ -381,6 +408,22 @@ def render_pose(transform: Transform, alpha: float) -> tuple[Vector2, float, Vec
         turned + rotation,
         Vector2(size.x * scale.x, size.y * scale.y),
     )
+
+
+def _between_ticks(transform: Transform) -> bool:
+    """Whether this transform, or one above it, is drawn on its way somewhere."""
+    node: Transform | None = transform
+    while node is not None:
+        if node.interpolate and (
+            node.previous_rotation != node._local_rotation
+            or (
+                node.previous_position is not node._local_position
+                and node.previous_position != node._local_position
+            )
+        ):
+            return True
+        node = node._parent
+    return False
 
 
 def render_position(transform: Transform, alpha: float) -> Vector2:

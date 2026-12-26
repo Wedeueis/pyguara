@@ -14,7 +14,7 @@ from pyguara.ai.flocking_system import FlockingAgent, FlockingSystem
 from pyguara.common.components import Transform
 from pyguara.common.spatial import SpatialHash
 from pyguara.common.types import Color, Rect, Vector2
-from pyguara.ecs.component import StrictComponent
+from pyguara.ecs.component import BaseComponent
 from pyguara.ecs.entity import Entity
 from pyguara.ecs.manager import EntityManager
 from pyguara.events.dispatcher import EventDispatcher
@@ -34,7 +34,7 @@ from pyguara.physics.backends.rapier_impl import RapierEngine
 from pyguara.physics.character_mover import CharacterMover
 from pyguara.physics.components import Collider, RigidBody
 from pyguara.physics.physics_system import PhysicsSystem
-from pyguara.physics.types import BodyType, ShapeType
+from pyguara.physics.types import BodyType
 
 ARENA = Vector2(480, 480)
 HORDE_SIZE = 200
@@ -73,7 +73,7 @@ ARENA_COLOR = Color(38, 42, 52)
 
 
 @dataclass(slots=True)
-class Tint(StrictComponent):
+class Tint(BaseComponent):
     """Which colour to draw. Data every client needs, and interpolating it means nothing.
 
     Attributes:
@@ -82,22 +82,14 @@ class Tint(StrictComponent):
 
     index: int = 0
 
-    def __post_init__(self) -> None:
-        """Initialise the StrictComponent state the dataclass __init__ skips."""
-        StrictComponent.__init__(self)
-
 
 @dataclass(slots=True)
-class Drop(StrictComponent):
+class Drop(BaseComponent):
     """Marks a drop, which only its owner ever hears about."""
 
-    def __post_init__(self) -> None:
-        """Initialise the StrictComponent state the dataclass __init__ skips."""
-        StrictComponent.__init__(self)
-
 
 @dataclass(slots=True)
-class Avatar(StrictComponent):
+class Avatar(BaseComponent):
     """Marks a player's character.
 
     Attributes:
@@ -105,10 +97,6 @@ class Avatar(StrictComponent):
     """
 
     slot: int = 0
-
-    def __post_init__(self) -> None:
-        """Initialise the StrictComponent state the dataclass __init__ skips."""
-        StrictComponent.__init__(self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,9 +143,7 @@ def make_solids() -> tuple[RapierEngine, CharacterMover]:
         wall = solids.create_entity()
         wall.add_component(Transform(position=Vector2(x, y)))
         wall.add_component(RigidBody(body_type=BodyType.STATIC))
-        wall.add_component(
-            Collider(shape_type=ShapeType.BOX, dimensions=[width, height])
-        )
+        wall.add_component(Collider.box(width, height))
     physics.update(TICK)
     return engine, CharacterMover(engine)
 
@@ -167,9 +153,7 @@ def _add_character(world: EntityManager) -> Entity:
     entity.add_component(Transform(position=PLAYER_START))
     entity.add_component(Avatar())
     entity.add_component(TopDownBody())
-    entity.add_component(
-        Collider(shape_type=ShapeType.BOX, dimensions=[PLAYER_SIZE, PLAYER_SIZE])
-    )
+    entity.add_component(Collider.box(PLAYER_SIZE, PLAYER_SIZE))
     return entity
 
 

@@ -193,12 +193,12 @@ machine, home directory included, so it is theirs to send.
 | `--company` | — | Company name in the Windows file details. |
 | `--copyright` | — | Copyright line in the Windows file details. |
 | `-a, --assets` | auto-detect | Repeatable. Asset directories to bundle. |
-| `--add-data` | — | Repeatable. Raw `src<sep>dst` PyInstaller spec. |
+| `--add-data` | — | Repeatable. Raw `src<sep>dst` PyInstaller spec; a relative `src` is read from the current folder. |
 | `--hidden-import` | — | Repeatable. Extra modules to force-include. |
 | `--clean` | off | Wipe the PyInstaller cache first. |
 | `--debug` | off | `--debug=all`. |
 | `--pack` | off | Bake the asset folders into one `<name>.pak` instead of bundling them loose. |
-| `--dry-run` | off | Print the PyInstaller command and stop. |
+| `--dry-run` | off | Print the PyInstaller command and stop. Writes nothing. |
 
 ### Windows file details
 
@@ -213,8 +213,11 @@ has. With neither, the build says so and the `.exe` has no details;
 dropped. Windows stores four 16-bit numbers, taken from the release part
 (`1.4.0rc2` is 1.4.0.0); the text fields keep the whole string.
 
-After a successful build, the generated `build/` work directory and the
-`<name>.spec` file are removed from `--output`. The reported `Output:` path
+Everything a build writes besides the bundle goes in
+`<output>/.pyguara-build`: PyInstaller's work files and `.spec`, the pack,
+the converted icon and the version resource. It is deleted after a
+successful build, and kept after a failed one, for PyInstaller's logs,
+until the next. Nothing else in `--output` is deleted. The reported `Output:` path
 points at the executable — for `--onedir` that is
 `<output>/<name>/<name>[.exe]`, one level inside the bundle directory.
 
@@ -284,6 +287,10 @@ who launches the executable directly plays with no Steam client attached —
 no overlay, no achievements, no cloud saves, and no error. Copy it next to
 the executable while testing locally only.
 
+A value that holds a double quote or a line break is refused: the
+scripts' format has no way to write either inside a string. Backslashes
+are written as they are, as Steam reads them.
+
 One known uncertainty, stated in the generated README too: the depot
 script's root key is `DepotBuildConfig`, which is what the SDK's bundled
 samples and working upload pipelines use, while Valve's documentation page
@@ -292,7 +299,9 @@ it against `sdk/tools/ContentBuilder/scripts` and trust those.
 
 ### `pyguara dist itch`
 
-Writes `push.sh` wrapping `butler push <dir> user/game:channel`.
+Writes `push.sh` wrapping `butler push <dir> user/game:channel`. Every
+value is quoted for the shell, so a space or a `$` in a folder or a version
+is only a character; a line break is refused.
 
 The channel name is not cosmetic: itch.io reads it to decide which
 platform an upload is for, and one naming no platform is tagged for none
@@ -332,7 +341,8 @@ whose names start with a dot are skipped.
 | `-o, --output` | *(required)* | Atlas PNG path. |
 | `-m, --metadata` | — | JSON metadata path. Omit to skip. |
 | `-s, --size` | `2048` | Largest page: `2048` is square, `2048x1024` is not. |
-| `-p, --padding` | `2` | Transparent gutter around each sprite. |
+| `-p, --padding` | `2` | Gutter around each sprite. |
+| `--extrude` | `1` | How much of the gutter repeats the sprite's edge pixels, against the seams a scaled or turned sprite shows when it blends with empty space. Never more than `--padding`; `0` leaves the gutter transparent. |
 | `--trim` | off | Cut each sprite's fully transparent border off before packing. |
 | `--recursive/--flat` | recursive | Include subfolders, naming sprites by path. |
 | `--packer` | `skyline` | `skyline` packs mixed sizes densest; `shelf` lays rows as tall as their first sprite, as older versions did. Measured in `docs/guides/performance.md`. |

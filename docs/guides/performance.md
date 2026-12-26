@@ -209,6 +209,11 @@ that justifies the port is `TopDownSystem` at crowd scale — a dropped
 frame becoming half a frame — and the row that does not is projectiles,
 which stay declined.
 
+Separation has since come to stop at solids and to find an actor of any
+radius, which costs one overlap query per actor that was pushed: 1000
+clumped went from 3.2 to 4.3 ms, 1000 uniform from 1.1 to 1.5 and 200
+actors from 0.21 to 0.29, over a world with no solids in it.
+
 The flocking row is a measurement rather than a configuration: the Python
 steering path now pins its own index to `accelerate=False`, because a
 "Python path" that indexes natively is not one, and because a parity
@@ -341,50 +346,35 @@ three strategies are within noise of each other, and that cell moved around by
 
 ## Components
 
-### The `entity` slot, and why it is initialised per class
+### The `entity` property, and what creating a component costs
 
-`BaseComponent.__slots__` declares `entity`, but almost every component is a
-`@dataclass` whose generated `__init__` never chains to the base -- so the slot
-stays unset and reading `entity` before `on_attach` raises `AttributeError`.
-Around 35 modules work around this with a `__post_init__` that calls the base
-`__init__` by name. Four components had simply forgotten to.
+A component is a dataclass, whose generated `__init__` does not call the
+base's, so nothing sets the owner of a component that is attached to nothing.
+Each component once had a `__post_init__` for that alone. Now the slot
+`_entity` stays unset until the component is attached, and the property
+`entity` answers `None` until then.
 
-Fixing it once on the base class looks obviously right and is not. Both central
-options were implemented and measured, against the same tree, min of 7 rounds:
+`timeit`, best of nine rounds of 200,000, nanoseconds, 2026-12-24:
 
-**Construction, nanoseconds**
+| | A `__post_init__` each | A property |
+| --- | ---: | ---: |
+| `Bare()` (no fields) | 110 | 102 |
+| `Transform()` | 622 | 542 |
+| `Transform(position=...)` | 585 | 507 |
+| `Health(1, 2)` (dataclass) | 234 | 145 |
+| read `tag.name` | 13.5 | 11.9 |
+| read `transform.position` | 37.0 | 34.5 |
+| read `transform.world_position` | 69.2 | 63.4 |
+| read `transform.entity` | 14.6 | 31.3 |
 
-| | baseline | `__new__` on base | `__getattr__` on base |
-| --- | --- | --- | --- |
-| `Bare()` (no fields) | 196 | 383 | 195 |
-| `Transform()` | 1,116 | 1,357 | 1,190 |
-| `Transform(position=…)` | 1,254 | 1,619 | 1,304 |
-| `Health()` (dataclass) | 322 | 408 | 212 |
+Only reading `entity` itself got slower, which a system does rarely: a query
+hands it the entity. The other differences between reads are noise.
 
-**Attribute reads, nanoseconds** — what a system does thousands of times a frame
-
-| | baseline | `__getattr__` on base |
-| --- | --- | --- |
-| `tag.name` | 32.2 | 41.0 (+27%) |
-| `transform.entity` | 32.3 | 41.2 (+28%) |
-| `transform.position` (property) | 52.7 | 100.2 (**+90%**) |
-| `transform.world_position` (cached) | 84.9 | 131.1 (+54%) |
-
-`__new__` costs ~190 ns on every component ever constructed, and deleting the 35
-redundant `__post_init__` calls only buys ~95 ns of that back.
-
-`__getattr__` is free to construct -- and that is the trap. Defining it anywhere
-in a class's MRO takes CPython off the `PyObject_GenericGetAttr` fast path for
-every instance of that class, so *successful* attribute access gets slower
-whether or not the hook ever fires. A property read nearly doubles. Components
-are the most-read objects in the engine, so this trades a one-time cost at
-construction for a permanent tax on every frame: much the worse deal, and
-invisible unless you measure reads rather than construction.
-
-So the slot is still initialised per class, and the guard against forgetting is
-`tests/test_component_entity_slot.py`, which finds every `BaseComponent`
-subclass by reflection and fails naming the class and the line to add. A test
-costs nothing at runtime.
+Two other ways to do it once, on the base class, were measured earlier and
+are worse. `__new__` costs about 190 ns on every component created.
+`__getattr__` takes CPython off its fast path for every attribute of the
+class, whether or not it is ever called: `transform.position` went from 53 ns
+to 100 ns.
 
 ---
 
@@ -894,6 +884,25 @@ Ten shapes are pinned by digest in `tests/test_kits_procgen_wfc.py`,
 including the RNG's end state, because a reordering could land the same
 grid while leaving the stream elsewhere.
 
+#### Propagating from undecided cells
+
+Constraints used to spread only from cells already decided. They now
+spread from any cell that has been narrowed, each way across a rule, and
+ties are broken in an order drawn from the stream rather than in reading
+order. The grid a seed produces is therefore a different one from the
+table above, and each costs more:
+
+| Grid | from decided cells, ms | from every narrowed cell, ms |
+| --- | ---: | ---: |
+| 16x16 | 1.47 | 2.29 |
+| 32x32 | 6.33 | 9.52 |
+| 64x64 | 29.67 | 42.55 |
+
+What it buys is not having to start again. On a 12x12 grid with water and
+rock pinned three cells apart, which leaves one way through, 130 of 300
+seeds ran into a contradiction on the first attempt before, and none do
+now.
+
 #### What this did to the native case
 
 Procgen was listed beside pathfinding as RFC-0003's best-value claim, and
@@ -915,6 +924,26 @@ Before the fix the same row read 3.5 seconds, where a port would have
 looked unavoidable. This is the third row where ADR 0004's Decision 6 --
 the algorithmic question before the boundary -- changed the verdict and
 not merely the reasoning.
+
+
+### Procedural generation -- connecting points
+
+`build_graph` and `delaunay_edges` over points scattered uniformly, ms:
+
+| Points | `build_graph` before | after | `delaunay_edges` before | after |
+| ---: | ---: | ---: | ---: | ---: |
+| 50 | 5.72 | 1.15 | 26.42 | 4.47 |
+| 100 | 21.41 | 5.14 | 120.06 | 13.71 |
+| 200 | 151.98 | 21.60 | 528.52 | 48.18 |
+| 400 | 1416.60 | 135.23 | 1906.34 | 179.39 |
+
+Prim's algorithm rescanned every pair for each edge it added; it now keeps
+each outside point's shortest edge into the tree. The triangulation rebuilt
+its edge map for every flip; it now keeps the map and looks again only at
+the edges around a flip. The edges are the ones there were, but where four
+points lie on a circle, as on a square grid, either diagonal is right and
+the other one may come out. Flips were also capped at 1000, so a cloud of
+400 points came back only partly Delaunay; it now comes back whole.
 
 
 ### A* -- what one query costs
@@ -1037,11 +1066,9 @@ Measured with a `Transform` of a 16-bit `QuantisedVector` position and an
 | 200 | 0.144 | 0.531 | 0.675 | 0.115 | 0.148 | 0.263 | 2.6x |
 | 500 | 0.547 | 1.504 | 2.051 | 0.303 | 0.400 | 0.703 | 2.9x |
 
-**What moved.** A component whose every field interpolates is decoded,
+**What moved.** A component whose every field interpolates was decoded,
 kept and blended by `NativeInterpolator` (`rust/src/replica.rs`), which then
-calls one generated writer per component. Components with a discrete field
-stay on the Python path, and the two are held bit for bit equal by
-`tests/test_net_native_interpolation.py`.
+calls one generated writer per component. The rest followed: see below.
 
 **Why not more.** Writing 200 `Transform`s through their property setters
 costs 0.081 ms however the values were computed, and the snapshot loop that
@@ -1049,6 +1076,31 @@ keeps a Python record per entity, for digests and discrete fields, is most
 of the rest. A tighter Python path, tried first, bought 1.2x. The port
 misses ADR 0004's 5x bar; what would clear it is component data that does
 not have to be written back to Python at all, which is roadmap item 6g.
+
+### Snapshots of what changed, read natively
+
+2026-12-24. Milliseconds per 60 Hz frame, 20 snapshots a second, three clients,
+each entity with a `Transform` and a `Health` of two integers, on 12 cores. The
+bandwidth is of the messages to one client.
+
+| Entities | Moving | Host | Client: snapshots | Client: update | Mbit/s |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 200 | all | 0.23 -> 0.25 | 0.138 -> 0.016 | 0.440 -> 0.154 | 0.42 -> 0.42 |
+| 1,000 | none | 1.26 -> 0.95 | 0.804 -> 0.003 | 1.338 -> 0.039 | 2.09 -> 0.001 |
+| 1,000 | a tenth | 1.26 -> 1.01 | 0.820 -> 0.011 | 1.567 -> 0.120 | 2.09 -> 0.21 |
+| 1,000 | all | 1.19 -> 1.33 | 0.886 -> 0.085 | 2.774 -> 0.82 | 2.09 -> 2.10 |
+
+- **A host leaves out what a client has acknowledged.** It still reads every
+  entity to find what changed, which is nearly all it costs, and keeping track
+  for each client costs it about a tenth when everything moves.
+- **A client hands a message to `NativeInterpolator` whole,** which keeps each
+  record as its bytes and decodes what it is about to write. A field with a
+  codec of Python's is decoded once for each different value. What has not
+  changed is not written.
+- **The network thread sleeps until its next tick.** It woke every 2 ms to
+  look at the clock, which Linux made 8 ms on this machine; it now asks `poll`
+  for the time that is left, and ticks at 119 Hz where a socket timeout of the
+  same length gave 62.
 
 ## A horde, end to end
 
@@ -1211,6 +1263,17 @@ Before, `ComponentRegistry` called `typing.get_type_hints` for every
 component it built, and that was 65% of a spawn. It now keeps each
 dataclass's hints and field names after the first time. A class's hints do
 not change once it is defined.
+
+Working out what a prefab extends once, instead of at every spawn, took it
+from 48 us to 39 us per spawn (194 ms to 157 ms for the 4,000), 2026-12-24.
+The result is shared, so a component now copies any container it is given,
+and only that.
+
+One codec for prefabs, scene files, the configuration and Studio, and a
+component registry for each application, took it from 39 us to 33 us
+(156 ms to 133 ms), 2026-12-24. Asking the application's registry and then
+the shared one through a `ChainMap` had made it 45 us; two plain dictionary
+lookups cost nothing measurable.
 
 ### The cost of validating prefab data
 
@@ -1516,6 +1579,9 @@ remaining cost is dominated by turning Python lists of tuples into arrays.
 
 ### `draw_text` — milliseconds per frame, 20 strings
 
+*(On the ModernGL backend, since retired. The wgpu backend's text is in [What a
+frame keeps](#what-a-frame-keeps-milliseconds-a-frame).)*
+
 `draw_text` rasterises a string with `pygame.font` and uploads it as a GL
 texture. It used to release that texture at the end of the call, reasoning that
 "a fresh piece of text has nothing to reuse anyway" -- true of a string seen
@@ -1691,7 +1757,62 @@ light. Without a `LightOccluder` in the scene none of it runs. Median of 30,
 Following the occluders costs 0.02 ms a frame for 50 and 1.2 ms for 2,000. A
 map's solid tiles are merged into a few rectangles first, so a room is tens of
 occluders. The GPU reads the result 13 times for each pixel a shadowed light
-covers; that part was not measured.
+covers, and twice where the light has no width; that part was not measured.
+
+Working the rows out no longer holds the GIL, keeps the directions it looks in
+from one call to the next, and is shared among threads from 10,000 lights times
+occluders. Lights off the screen, and occluders none of them reaches, are left
+out first. Milliseconds, 12 cores, median of 30, 2026-12-24:
+
+| | Before | After |
+| --- | ---: | ---: |
+| 100 occluders, 10 lights | 0.19 | 0.24 |
+| 1,000 occluders, 50 lights | 3.9 | 1.5 |
+| 5,000 occluders, 100 lights | 34.4 | 6.5 |
+| Following 2,000 occluders | 2.7 | 1.5 |
+
+### What a frame keeps -- milliseconds a frame
+
+The wgpu frame made a buffer and a bind group for each material, pass, mesh and
+instanced draw, a texture for each new string, and freed them all after the
+frame. It now gathers a frame's uniforms and geometry in memory and writes each
+kind once into a buffer it keeps, and keeps the bind groups by what they bind.
+Glyphs are packed into shared textures. 1920x1080, offscreen, building the frame
+and submitting it, median of 55, on an RTX 3050 through WSLg's OpenGL driver,
+which is slow to make things. 2026-12-24.
+
+| | Before | After | Draws before | After |
+| --- | ---: | ---: | ---: | ---: |
+| 200 labels, the same every frame | 4.2 | 4.0 | 200 | 1 |
+| 200 labels, new every frame | 426 | 2.8 | 200 | 1 |
+| 200 panels with a label on each | 5.4 | 4.5 | 400 | 1 |
+| 500 sprites, a material's uniforms for each | 790 | 7.8 | 500 | 500 |
+| 500 sprites, a material set alike for each | 784 | 3.9 | 500 | 1 |
+| 50 shadowed lights | 14.7 | 4.2 | 1 | 1 |
+| Bloom, with reading the screen back | 27.4 | 8.8 | 6 | 6 |
+| Reading the screen back alone | 10.4 | 8.6 | | |
+
+A shape samples no texture, so it goes in the same draw as the text or sprite
+beside it. A fixed label costs a little more to build than when it was one
+quad, 0.6 ms for 200 instead of 0.3. Measuring 200 labels went from 3.6 to
+0.3 ms: kerning is kept for each pair of characters.
+
+Bloom's threshold and blur run at half the width and height, on a quarter of
+the pixels. The table does not say how much of its gain that is: most of the
+time before went to making buffers.
+
+### Grouping textures at equal depth -- milliseconds a frame
+
+`RenderQueue.sort` also groups by texture where the depth is equal. Sorting,
+batching, drawing and submitting, median of 15, same machine, 2026-12-24:
+
+| Sprites | Depths | Textures | Before | After | Batches before | After |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 20,000 | 200 | 8, mixed | 147.7 | 50.9 | 17,517 | 1,600 |
+| 20,000 | 200 | 1 | 28.8 | 29.1 | 1 | 1 |
+| 2,000 | 1 | 8, mixed | 13.7 | 5.3 | 1,769 | 8 |
+
+The sort alone went from 8.3 to 11.4 ms for the first row.
 
 ## Trigger volumes
 
@@ -1876,6 +1997,47 @@ sort. Compare these numbers process by process.
 
 ---
 
+## Work repeated every tick
+
+Medians of 30 to 200 runs on 12 cores, 2026-12-24. Milliseconds, for the whole
+row's work each time.
+
+| | Before | After | What changed |
+| --- | ---: | ---: | --- |
+| 100 `SpatialHash` queries by the origin, after 19,000 of 20,000 keys were removed | 2.09 | 0.04 | A freed slot is in no bucket. They were all in the origin's |
+| `SpatialIndexSystem`, 2,000 entities standing still, and one query | 0.89 | 0.71 | Only what changed is inserted, so the grid is not built again |
+| `Table` of 50,000: remove 1,000 and add 1,000 | 0.85 | 0.31 | Rows are gathered into a second set of arrays, and the room is kept |
+| `near`, 5 questions of 100 centres about 50,000 points | 5.9 | 1.5 | `Points` are read and indexed once |
+| Drawing 5,000 sparks | 4.2 | 0.18 | The rows go to the GPU without a Python value for each |
+| Drawing 5,000 particles | 2.4 | 0.35 | Likewise, as a table's rows do |
+| `RapierEngine.raycast` through 50 bodies, 100 times | 4.9 | 0.18 | The nearest hit is looked for, not all of them |
+| `render_pose` of 1,000 transforms at rest, two parents up | 1.37 | 0.19 | It is the cached world transform |
+| `render_pose` of the same, their root moving | 1.53 | 1.61 | |
+| `get_components` of a registered pair, 5,000 entities | 2.47 | 0.97 | It reads the cached query, and builds its tuples from lists |
+| `ease()`, 10,000 times | 49 | 4.8 | The table of curves is made once |
+| 100 one-shot handlers fired among 5,000 others | 10.9 | 0.04 | A handler knows what it was subscribed to |
+| Measuring and drawing 200 `Label`s | 2.36 | 1.78 | The renderer remembers a string's size |
+
+Updating 5,000 sparks went from 0.013 to 0.025 ms, and 5,000 particles from
+0.031 to 0.034: a step may be of any length now, and costs a little more.
+`Transform` takes 312 bytes instead of 336, and `Entity` 533 instead of 558.
+
+## Music, streamed
+
+Four stereo stems of four minutes at 48 kHz, 44 MB each as WAV and already in
+the file cache, started with `play_music_layers`. 2026-12-24.
+
+| | Before | After |
+| --- | ---: | ---: |
+| The call, on the frame | 1,593 ms | 0.2 ms |
+| Until it is heard | 2,010 ms | 2 ms |
+| Memory held while it plays | 353 MB | 3 MB |
+| CPU while it plays | 0.24% | 0.90% |
+
+Every stem was read on the frame and decoded whole into floats. Now a thread for
+the track opens the files itself and keeps a second of it in a ring. The CPU is
+what decoding costs, spread over the piece instead of paid before it.
+
 ## Smaller measurements
 
 Figures that used to live in docstrings and comments, kept here because each
@@ -1884,6 +2046,7 @@ explains a choice in the code.
 | What | Measured | The choice it explains |
 | --- | --- | --- |
 | `Vector2.__add__` against adding two floats | 452 ns against 69 ns (6.5x) on the pymunk-based class; 84 ns against 69 ns on the Rust one | `flock_force` and `Batcher` do their inner-loop arithmetic on floats and build a `Vector2` only at the boundary |
+| `Vector2.int_tuple` and `to_int_tuple()`, 2026-12-24 | 588 ns and 482 ns through `builtins`; 59 ns and 57 ns now | A whole number a float holds exactly is made an `int` directly; `int()` is called only for the rest |
 | Uploading a 96x96 grid's walls and weights to the native flow field | 0.18 ms, against a 1.36 ms recompute | `FlowFieldService` uploads the whole graph when its contents change, with no incremental path |
 | A circular wipe's cover at 1280x720, as a fan of 68 quads | 1.04 ms, with every seam blended twice under a translucent cover | `circular_cover_points` returns one self-touching polygon: 0.3 ms, and no seams |
 | The same cover as two scanline rectangles per row | 1,440 draw calls; 2.62 ms opaque, 5.89 ms translucent | As above |
@@ -1897,6 +2060,10 @@ explains a choice in the code.
 | The frame profiler, recording one frame (seven timestamps), 2026-11-16 | 2.2 us, against nothing when it is off | It can stay on in a shipped build: 0.013% of a 60 Hz frame |
 | The frame profiler's overlay, summarising 120 frames and laying out its rows every frame, before the summary was cached | 157 us a frame | The overlay shows one summary for 15 frames: 33 us a frame, before the renderer's own cost for the text |
 | The native mixer rendering 735 frames (one 60 Hz frame) of 32 looping voices and a music track, before and after layers and ducking, 2026-11-25 | 127 us before; 150 us with a scratch buffer and a level ramp on every frame of every voice; 135-137 us as shipped | With nothing ducking, music mixes straight into the output, and a steady layer level is folded into the voice's gains once per render. A ramp runs per frame only while it is moving |
+| The same 32 voices with no music, the mixer behind one lock before and split into two halves after, 2026-12-24 | 138.9 us before, 106.7 us after | The seam of a loop is worked out once a wrap, not once a frame |
+| Moving 32 playing sounds (`set_sound_mix` each) while the mixer runs on its own clock, 2026-12-24 | median 49 us before and 51 us after; 1 in 1000 above 186 us before, 118 us after | The game no longer waits for a block to finish mixing, nor the mixer for the game |
+| `CoroutineManager.update` with 100, 1,000 and 5,000 sequences waiting, 2026-12-24 | 0.14, 9.7 and 236 ms before; 0.05, 0.46 and 2.4 ms after | Sequences are held in a dict and flagged when stopped, so none is searched for in a list |
+| `FlowFieldService.recompute` at 96x96 and 256x256, before and after the field counted the step to a neighbour and not only its cost, 2026-12-24 | 1.49 and 11.1 ms before, 1.65 and 12.0 ms after | The path a crowd follows is the one the cost map priced |
 
 ## What the test suite guarantees
 

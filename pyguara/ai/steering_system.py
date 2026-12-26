@@ -3,6 +3,7 @@
 from pyguara.ai.components import Navigator, SteeringAgent, SteeringBehaviorType
 from pyguara.ai.steering import SteeringBehavior
 from pyguara.common.components import Transform
+from pyguara.common.random import RandomStream
 from pyguara.common.types import Vector2
 from pyguara.ecs.entity import Entity
 from pyguara.ecs.manager import EntityManager
@@ -23,15 +24,19 @@ class SteeringSystem:
         >>> system_manager.register(SteeringSystem(entity_manager), priority=150)
     """
 
-    def __init__(self, entity_manager: EntityManager) -> None:
+    def __init__(
+        self, entity_manager: EntityManager, rng: RandomStream | None = None
+    ) -> None:
         """Initialize the steering system.
 
         Args:
             entity_manager: The entity manager to query for steering agents.
+            rng: What agents wander by. A scene passes the `"steering"` stream
+                of its `RandomService`, so a replay wanders the same way.
+                Defaults to an unseeded stream of the system's own.
         """
         self._entity_manager = entity_manager
-        # Store wander targets for persistence across frames
-        self._wander_targets: dict[str, Vector2] = {}
+        self._rng = rng or RandomStream()
 
     def update(self, dt: float) -> None:
         """Update all steering agents.
@@ -52,9 +57,7 @@ class SteeringSystem:
                 continue
 
             # Calculate steering force based on behavior
-            steering_force = self._calculate_steering(
-                entity.id, agent, transform, target
-            )
+            steering_force = self._calculate_steering(agent, transform, target)
 
             # Apply steering force (truncate to max force)
             if steering_force.length > agent.max_force:
@@ -86,8 +89,13 @@ class SteeringSystem:
             # Update position
             transform.position = transform.position + agent.velocity * dt
 
-            # Update Navigator waypoint progress if present
-            if entity.has_component(Navigator) and target is not None:
+            # A direct target is not a waypoint: reaching it is no progress
+            # along the path it takes precedence over.
+            if (
+                agent.target is None
+                and target is not None
+                and entity.has_component(Navigator)
+            ):
                 self._update_navigator(entity, transform, target)
 
     def _get_target(self, entity: Entity, agent: SteeringAgent) -> Vector2 | None:
@@ -113,7 +121,6 @@ class SteeringSystem:
 
     def _calculate_steering(
         self,
-        entity_id: str,
         agent: SteeringAgent,
         transform: Transform,
         target: Vector2 | None,
@@ -121,7 +128,6 @@ class SteeringSystem:
         """Calculate steering force based on behavior type.
 
         Args:
-            entity_id: Entity ID for wander target persistence.
             agent: The steering agent component.
             transform: Entity transform.
             target: Target position (may be None for wander).
@@ -132,14 +138,13 @@ class SteeringSystem:
         behavior = agent.behavior
 
         if behavior == SteeringBehaviorType.WANDER:
-            wander_target = self._wander_targets.get(entity_id)
-            force, new_wander_target = SteeringBehavior.wander(
+            force, agent.wander_target = SteeringBehavior.wander(
                 transform,
                 agent.max_speed,
                 agent.velocity,
-                wander_target=wander_target,
+                wander_target=agent.wander_target,
+                rng=self._rng,
             )
-            self._wander_targets[entity_id] = new_wander_target
             return force
 
         if target is None:
@@ -157,7 +162,7 @@ class SteeringSystem:
 
         if behavior == SteeringBehaviorType.FLEE:
             return SteeringBehavior.flee(
-                transform, target, agent.max_speed, agent.velocity
+                transform, target, agent.max_speed, agent.velocity, rng=self._rng
             )
 
         if behavior == SteeringBehaviorType.PURSUIT:
@@ -178,6 +183,7 @@ class SteeringSystem:
             agent.target_velocity,
             agent.max_speed,
             agent.velocity,
+            rng=self._rng,
         )
 
     def _update_navigator(
@@ -196,11 +202,3 @@ class SteeringSystem:
         if distance < navigator.reach_threshold:
             # Move to next waypoint
             navigator.current_index += 1
-
-    def cleanup(self) -> None:
-        """Clear all stored wander-target state.
-
-        Called by SystemManager.cleanup() on scene exit -- the system dies
-        with the scene, so per-entity tracking becomes moot.
-        """
-        self._wander_targets.clear()

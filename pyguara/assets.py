@@ -21,6 +21,7 @@ from __future__ import annotations
 import builtins
 import io
 import os
+import struct
 import sys
 import threading
 import zipfile
@@ -38,11 +39,15 @@ __all__ = [
     "open",
     "read_bytes",
     "read_text",
+    "region",
     "stamp",
     "unmount_all",
 ]
 
 PathLike = str | os.PathLike[str]
+
+# The header each entry of a ZIP starts with, up to its name.
+_ZIP_ENTRY = struct.Struct("<4s5H3L2H")
 
 
 class _Pack:
@@ -56,6 +61,7 @@ class _Pack:
         except (OSError, zipfile.BadZipFile) as error:
             raise ValueError(f"{path} is not an asset pack: {error}") from error
         self._lock = threading.Lock()
+        self._closed = False
         self._files = {
             info.filename.rstrip("/"): info
             for info in self._zip.infolist()
@@ -76,8 +82,10 @@ class _Pack:
             relative = os.path.relpath(path, self.root)
         except ValueError:  # another drive, on Windows
             return None
-        if relative == "." or relative.startswith(".."):
-            return "" if relative == "." else None
+        if relative == ".":
+            return ""
+        if relative == ".." or relative.startswith(".." + os.sep):
+            return None
         return relative.replace(os.sep, "/")
 
     def has_file(self, key: str) -> bool:
@@ -86,9 +94,36 @@ class _Pack:
     def has_dir(self, key: str) -> bool:
         return key == "" or key in self._directories
 
-    def read(self, key: str) -> bytes:
+    def read(self, key: str) -> bytes | None:
+        """Return an entry's contents, or None once the pack is closed.
+
+        Only finding the entry holds the lock, so the threads of a decode
+        pool decompress side by side. An entry open when the pack closes can
+        still be read to its end.
+        """
         with self._lock:
-            return self._zip.read(self._files[key])
+            if self._closed:
+                return None
+            entry = self._zip.open(self._files[key])
+        try:
+            return entry.read()
+        finally:
+            with self._lock:
+                entry.close()
+
+    def region(self, key: str) -> tuple[str, int, int] | None:
+        """Return where an entry's bytes are in the pack, or None if compressed."""
+        entry = self._files[key]
+        if entry.compress_type != zipfile.ZIP_STORED:
+            return None
+        with builtins.open(self.path, "rb") as pack:
+            # Its data follows its own header, whose last two fields are the
+            # sizes of the two that come between.
+            pack.seek(entry.header_offset)
+            header = pack.read(_ZIP_ENTRY.size)
+            name, extra = _ZIP_ENTRY.unpack(header)[-2:]
+        start = entry.header_offset + _ZIP_ENTRY.size + name + extra
+        return str(self.path), start, entry.file_size
 
     def stamp(self) -> tuple[str, str, int]:
         return self._stamp
@@ -106,10 +141,13 @@ class _Pack:
 
     def close(self) -> None:
         with self._lock:
+            self._closed = True
             self._zip.close()
 
 
-_packs: list[_Pack] = []
+# Replaced whole under the lock and never changed in place, so a reader on
+# another thread goes through the packs as they stood when it started.
+_packs: tuple[_Pack, ...] = ()
 _packs_lock = threading.Lock()
 
 
@@ -132,18 +170,23 @@ def _mount_bundled() -> None:
     where the game's own code lives. Done on the first read rather than at
     startup, so a game that reads its data before building the application
     still finds it.
+
+    Raises:
+        ValueError: If a `.pak` in the bundle is not a pack.
     """
+    global _packs
     if _bundled_checked.is_set():
         return
     with _packs_lock:
         if _bundled_checked.is_set():
             return
+        if getattr(sys, "frozen", False):
+            bundle = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
+            found = [_Pack(path, bundle) for path in sorted(bundle.glob("*.pak"))]
+            # Under any the game mounted itself, which it means to win.
+            _packs = (*found, *_packs)
+        # Last: another thread skips the lock once this is set.
         _bundled_checked.set()
-        if not getattr(sys, "frozen", False):
-            return
-        bundle = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
-        for pack_path in sorted(bundle.glob("*.pak")):
-            _packs.append(_Pack(pack_path, bundle))
 
 
 def _reset_bundled_for_tests() -> None:
@@ -176,9 +219,10 @@ def mount_pack(path: PathLike, *, root: PathLike) -> None:
     pack_path = Path(path)
     if not pack_path.is_file():
         raise FileNotFoundError(f"asset pack {pack_path} does not exist")
+    global _packs
     pack = _Pack(pack_path, Path(root))
     with _packs_lock:
-        _packs.append(pack)
+        _packs = (*_packs, pack)
 
 
 def mounted_packs() -> tuple[Path, ...]:
@@ -189,10 +233,11 @@ def mounted_packs() -> tuple[Path, ...]:
 
 def unmount_all() -> None:
     """Close and forget every pack. Reads go to disk again."""
+    global _packs
     with _packs_lock:
-        for pack in _packs:
-            pack.close()
-        _packs.clear()
+        closing, _packs = _packs, ()
+    for pack in closing:
+        pack.close()
 
 
 def read_bytes(path: PathLike) -> bytes:
@@ -202,10 +247,12 @@ def read_bytes(path: PathLike) -> bytes:
         FileNotFoundError: If neither has it.
         IsADirectoryError: If the path is a directory.
     """
-    found = _find(path)
-    if found is not None:
+    while (found := _find(path)) is not None:
         pack, key = found
-        return pack.read(key)
+        data = pack.read(key)
+        if data is not None:
+            return data
+        # Unmounted between the two: look again.
     try:
         with builtins.open(os.fspath(path), "rb") as handle:
             return handle.read()
@@ -213,6 +260,26 @@ def read_bytes(path: PathLike) -> bytes:
         raise
     except FileNotFoundError:
         raise FileNotFoundError(f"no such asset: {os.fspath(path)}") from None
+
+
+def region(path: PathLike) -> tuple[str, int, int] | None:
+    """Return where a file's bytes are on disk, for a reader that streams them.
+
+    Returns:
+        The file to open, the offset they start at, and how many there are; or
+        None if a pack holds them compressed, so that they must be read whole.
+
+    Raises:
+        FileNotFoundError: If neither a pack nor the disk has it.
+    """
+    found = _find(path)
+    if found is not None:
+        pack, key = found
+        return pack.region(key)
+    name = os.fspath(path)
+    if not os.path.isfile(name):
+        raise FileNotFoundError(f"no such asset: {name}")
+    return name, 0, os.path.getsize(name)
 
 
 def read_text(path: PathLike, encoding: str = "utf-8") -> str:

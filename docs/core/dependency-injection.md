@@ -35,11 +35,19 @@ container.register_singleton(IRenderer, PygameBackend)
 container.register_scoped(ILevelCache, LevelCache)
 container.register_transient(IPathfinder, AStarPathfinder)
 container.register_instance(IConfig, loaded_config)   # pre-built object
+container.register_factory(ISaves, open_saves)        # built by a function
 ```
+
+`register_factory()` takes a function for what a constructor cannot say by
+itself: a choice between two implementations, or an argument that is no
+service. Its annotated parameters are injected like a constructor's. It is
+called once, when the service is first asked for, unless given another
+lifetime.
 
 `register_instance()` validates the object against the interface when that
 interface is a `@runtime_checkable` Protocol — the only registration that can
-check anything up front, since the others have a class and no instance yet.
+check anything up front, since the others have a class and no instance yet. A
+Protocol without the decorator cannot be checked at runtime, and is taken as is.
 
 Re-registering a type replaces it, **including any singleton already handed
 out**. A later `get()` returns the new implementation.
@@ -127,6 +135,11 @@ another's partial chain.
 Registration and resolution are guarded by a reentrant lock, so a singleton is
 constructed at most once even under contention, and resolving through a
 `DIScope` takes the same lock as resolving through the container.
+
+A scope disposes its services **without** the lock, so a `dispose()` may wait
+for a thread that is still using the container. A service that another thread was
+building when its scope closed is never handed out half alive: the resolution is
+either finished before the scope closes, or refused.
 
 The lock is held for the whole resolution, constructors included, so a slow
 constructor blocks other threads for its duration. Build the container during

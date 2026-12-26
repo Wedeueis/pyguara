@@ -434,7 +434,7 @@ class IRenderer(Protocol):
         tracking an entity) is the caller's responsibility, exactly as it
         already is for `draw_rect`/`draw_circle`/`draw_line`: convert the
         world position through the camera to a screen position first (see
-        `physics/debug_draw.py` for the established pattern), then call this
+        `graphics/collider_debug.py` for the established pattern), then call this
         with that screen position. This method itself has no camera
         knowledge.
 
@@ -553,6 +553,15 @@ class IDisplayControl(Protocol):
     @property
     def monitor_size(self) -> tuple[int, int] | None:
         """The size in pixels of the window's monitor, or None if unknown."""
+        ...
+
+    @property
+    def scale_factor(self) -> float | None:
+        """Physical pixels to each the desktop lays out by, or None if unknown.
+
+        1.5 on a display set to 150%. A window's size is in physical pixels,
+        so an interface as large as the desktop's multiplies by this.
+        """
         ...
 
     def set_fullscreen(self, fullscreen: bool) -> None:
@@ -913,7 +922,7 @@ class IRenderPass(Protocol):
 
     Render passes represent discrete stages of rendering (world, lighting,
     post-processing, UI). Each pass reads from input framebuffers and
-    writes to output framebuffers.
+    writes to output framebuffers. `BaseRenderPass` has all but `execute()`.
     """
 
     @property
@@ -926,6 +935,14 @@ class IRenderPass(Protocol):
         """Whether this pass should execute."""
         ...
 
+    @enabled.setter
+    def enabled(self, value: bool) -> None: ...
+
+    @property
+    def after_ui(self) -> bool:
+        """Whether this pass runs after the game's UI is composited."""
+        ...
+
     def execute(self, graph: Any) -> None:
         """Execute this render pass.
 
@@ -933,4 +950,12 @@ class IRenderPass(Protocol):
             graph: The RenderGraph orchestrating this pass: its buffers, and
                 the device it runs shaders on.
         """
+        ...
+
+    def on_resize(self, width: int, height: int) -> None:
+        """Take the window's new size."""
+        ...
+
+    def release(self) -> None:
+        """Give back what this pass holds on the GPU."""
         ...

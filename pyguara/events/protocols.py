@@ -30,10 +30,7 @@ class Event(Protocol):
 
 @runtime_checkable
 class IEventDispatcher(Protocol):
-    """Interface for event system management.
-
-    Responsible for routing events to registered handlers based on type.
-    """
+    """What `EventDispatcher` offers: events, routed to handlers by type."""
 
     def dispatch(self, event: Event) -> bool:
         """Deliver an event to its subscribers immediately, on this thread.
@@ -80,6 +77,8 @@ class IEventDispatcher(Protocol):
         handler: EventHandler[E],
         priority: int = 0,
         filter_func: Callable[[E], bool] | None = None,
+        owner: object | None = None,
+        once: bool = False,
     ) -> None:
         """Subscribe to an event type and its subclasses.
 
@@ -89,7 +88,20 @@ class IEventDispatcher(Protocol):
             priority: Higher runs first. Ties keep subscription order.
             filter_func: Optional predicate; the handler runs only if it
                 returns True.
+            owner: What `clear_subscribers(owner=...)` drops the handler by.
+            once: Whether the handler goes after it has run.
         """
+        ...
+
+    def subscribe_once(
+        self,
+        event_type: type[E],
+        handler: EventHandler[E],
+        priority: int = 0,
+        filter_func: Callable[[E], bool] | None = None,
+        owner: object | None = None,
+    ) -> None:
+        """Subscribe for one event; `subscribe(once=True)` under another name."""
         ...
 
     def unsubscribe(self, event_type: type[E], handler: EventHandler[E]) -> None:
@@ -101,11 +113,37 @@ class IEventDispatcher(Protocol):
         """
         ...
 
-    def clear_subscribers(self, event_type: type[Event] | None = None) -> None:
-        """Clear subscribers for an event type or all events.
+    def clear_subscribers(
+        self, event_type: type[Event] | None = None, owner: object | None = None
+    ) -> None:
+        """Drop the subscriptions that match, or all of them.
 
         Args:
-            event_type: If provided, clears only that event's handlers.
-                        If None, clears the entire dispatcher.
+            event_type: Only those to this type, if given.
+            owner: Only those subscribed with this owner, if given.
         """
+        ...
+
+    def has_subscribers(self, event_type: type[Event]) -> bool:
+        """Whether anything would hear an event of this type."""
+        ...
+
+    def is_delivering(self, *event_types: type[Event]) -> bool:
+        """Whether this thread is in a handler of a queued event of these types."""
+        ...
+
+    def dispatch_after(self, delay: float, event: Event) -> None:
+        """Deliver an event once `advance()` has been given `delay` seconds."""
+        ...
+
+    def cancel_delayed(self) -> int:
+        """Drop what `dispatch_after()` is holding, and return how many."""
+        ...
+
+    def advance(self, dt: float) -> None:
+        """Move the clock of `dispatch_after()` on by `dt` seconds."""
+        ...
+
+    def get_history(self, event_type: type[Event] | None = None) -> list[Event]:
+        """The events delivered, oldest first, if a history is kept."""
         ...

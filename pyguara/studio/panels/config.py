@@ -4,10 +4,8 @@ Every accepted edit becomes the `config` operation, so it lands on the
 session's history and journal and obeys the approval mode, and a value
 the configuration refuses is reported with the manager's own reason.
 
-A widget is chosen from the setting's current value: a checkbox, a
-number field, a text field, a colour picker, or a list of an enum's
-members. A setting holding None, or pinned by an active profile, is
-shown and not editable here.
+A widget is chosen from the setting's current value. A setting holding
+None, or pinned by an active profile, is shown and not editable here.
 """
 
 from __future__ import annotations
@@ -18,13 +16,10 @@ from typing import Any
 
 from imgui_bundle import imgui
 
-from pyguara.common.types import Color
 from pyguara.studio.agent.journal import Actor
 from pyguara.studio.model.values import encode
 from pyguara.studio.panels.base import EditorPanel, PanelContext
-
-FLOAT_DRAG_SPEED = 0.01
-"""How far a float moves per pixel dragged. Ctrl+click types a value."""
+from pyguara.studio.panels.widgets import ValueEditor
 
 _PINNED_COLOUR = (0.85, 0.75, 0.55, 1.0)
 
@@ -44,6 +39,7 @@ class ConfigPanel(EditorPanel):
         super().__init__("Config", visible=visible)
         self._attachment = attachment
         self._filter = ""
+        self._editor = ValueEditor()
 
     def draw(self, context: PanelContext) -> None:
         """Draw every section as a collapsible list of settings.
@@ -112,85 +108,11 @@ class ConfigPanel(EditorPanel):
                         f"{field.name}: {value!r}   (set by profile '{pinned_by}')",
                     )
                     continue
-                changed, new_value, gesture = self._draw_setting(field.name, value)
-                if changed:
-                    self.write(name, field.name, new_value, coalesce=gesture)
+                edited = self._editor.draw(f"{name}.{field.name}", field.name, value)
+                if edited is not None:
+                    self.write(name, field.name, edited.value, coalesce=edited.coalesce)
         finally:
             imgui.pop_id()
-
-    def _draw_setting(self, label: str, value: Any) -> tuple[bool, Any, bool]:
-        """Draw one setting's widget.
-
-        Dispatch is on `type(value)` exactly for `bool` and `int`, because
-        `bool` is a subclass of `int`.
-
-        Args:
-            label: The setting's name.
-            value: Its current value.
-
-        Returns:
-            Whether it changed, the new value, and whether the change is
-            one step of a continuous gesture that should fold into the
-            previous history entry.
-        """
-        if type(value) is bool:
-            bool_changed, bool_value = imgui.checkbox(label, value)
-            return bool_changed, bool_value, False
-
-        if type(value) is int:
-            int_changed, int_value = imgui.input_int(label, value)
-            return int_changed, int_value, False
-
-        if type(value) is float:
-            float_changed, float_value = imgui.drag_float(
-                label, value, FLOAT_DRAG_SPEED, 0.0, 0.0, "%.4f"
-            )
-            return float_changed, float_value, True
-
-        if type(value) is str:
-            # Committed on Enter: a half-typed path is not a setting.
-            str_changed, str_value = imgui.input_text(
-                label, value, imgui.InputTextFlags_.enter_returns_true.value
-            )
-            return str_changed, str_value, False
-
-        if isinstance(value, enum.Enum):
-            return self._draw_enum(label, value)
-
-        if isinstance(value, Color):
-            col_changed, col_value = imgui.color_edit4(
-                label,
-                [value.r / 255.0, value.g / 255.0, value.b / 255.0, value.a / 255.0],
-            )
-            if not col_changed:
-                return False, value, False
-            return (
-                True,
-                Color(*(int(round(channel * 255)) for channel in col_value)),
-                True,
-            )
-
-        imgui.text_disabled(f"{label}: {value!r}")
-        return False, value, False
-
-    @staticmethod
-    def _draw_enum(label: str, value: enum.Enum) -> tuple[bool, Any, bool]:
-        """Draw an enum setting as a list of its members.
-
-        Args:
-            label: The setting's name.
-            value: The current member.
-
-        Returns:
-            Whether another member was picked, the member, and False.
-        """
-        members = list(type(value))
-        changed, index = imgui.combo(
-            label, members.index(value), [member.name for member in members]
-        )
-        if not changed:
-            return False, value, False
-        return True, members[index], False
 
     def write(
         self, section: str, setting: str, value: Any, *, coalesce: bool = False

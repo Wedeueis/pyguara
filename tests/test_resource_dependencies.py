@@ -14,7 +14,7 @@ import pytest
 
 from pyguara import assets
 from pyguara.dev.asset_reload import AssetReloadWatcher
-from pyguara.graphics.atlas import Atlas
+from pyguara.resources.atlas import Atlas
 from pyguara.resources.exceptions import ResourceLoadError
 from pyguara.resources.manager import ResourceManager
 from pyguara.resources.types import Resource, Texture
@@ -167,6 +167,7 @@ def test_the_budget_does_not_evict_a_dependency_in_use(tmp_path: Path) -> None:
     pack = _write(tmp_path, "p.pack", "a.leaf")
     manager = _manager()
     manager.load(pack, _Pack)
+    manager.acquire(pack)
 
     manager.set_cache_budget(0)
 

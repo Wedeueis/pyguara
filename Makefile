@@ -1,6 +1,6 @@
 # Makefile for Pyguara
 
-.PHONY: help install native test test-unit test-integration test-performance perf-guard benchmark coverage coverage-check lint lint-rust format format-check type-check clean clean-all docs-build docs-serve run version ci pre-commit-install build
+.PHONY: help install native test test-unit test-integration test-performance perf-guard benchmark coverage coverage-check lint lint-rust test-rust format format-check type-check clean clean-all docs-build docs-serve run version ci pre-commit-install build
 
 # --- Default ---
 help:  ## Show this help message
@@ -74,8 +74,17 @@ lint:  ## Check code style and docstring content
 	uv run python tools/check_docstrings.py
 	uv run python tools/native_stubs.py --check
 
-lint-rust:  ## Check that every unsafe block in the Rust crate says why it is sound
-	cargo clippy --release --all-features -- -A clippy::all -D clippy::undocumented_unsafe_blocks
+# The unit tests of the crate itself, for what Python cannot reach: the audio
+# thread's half of the mixer, and that it neither locks nor allocates. The test
+# program links the environment's Python, which is not on the loader's path.
+test-rust: PYLIB = $(shell uv run --no-sync python -c "import sysconfig; print(sysconfig.get_config_var('LIBDIR') or '')")
+test-rust:  ## Run the Rust crate's unit tests
+	PYO3_PYTHON="$$(uv run --no-sync python -c 'import sys; print(sys.executable)')" \
+	LD_LIBRARY_PATH="$(PYLIB):$$LD_LIBRARY_PATH" \
+	cargo test --lib --no-default-features --features audio-output,gamepads
+
+lint-rust:  ## Run Clippy on the Rust crate, its tests included
+	cargo clippy --release --all-features --all-targets -- -D warnings
 
 format:  ## Format code
 	uv run ruff format .

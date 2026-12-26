@@ -77,7 +77,8 @@ Read-only: `current_value`, `progress` (0&ndash;1), `is_playing`, `is_complete`.
   the start, so the value ping-pongs.
 * `on_update(value)` fires every frame the tween moves; `on_complete()` fires
   once, only at final completion (never on an intermediate loop, never on an
-  infinite loop).
+  infinite loop). For a tween bound to a property, both run after the value is
+  written: they find it there, and what they set instead stays.
 
 A single `update(dt)` whose `dt` spans several whole loops resolves **one**
 loop boundary and carries the remaining time forward, catching up over the
@@ -149,9 +150,16 @@ tween_property(entity, "sprite.color", to=Color(255, 0, 0), duration=0.1)
 tween_property(entity, "transform.rotation", to=3.14, duration=1.0)
 ```
 
-The write **replaces** the final attribute rather than mutating it, which is
-the only approach that works for a value type: `Vector2` is immutable, and
-`Color`'s channels are clamped on construction.
+One channel of a colour or one axis of a vector is a path too, and leaves the
+others to whatever else writes them:
+
+```python
+tween_property(entity, "sprite.color.a", to=0, duration=0.5)     # fade out
+tween_property(entity, "transform.position.x", to=300.0, duration=1.0)
+```
+
+The write **replaces** the value on the component rather than mutating it:
+`Vector2` and `Color` are immutable.
 
 A path that does not resolve raises `PropertyPathError` **at the call**, not
 later. A tween that quietly does nothing is worse to debug than one that

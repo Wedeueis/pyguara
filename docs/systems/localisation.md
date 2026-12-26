@@ -26,8 +26,7 @@ class Hud(Scene):
   "hud.salvage": {
     "one": "{count} обломок",
     "few": "{count} обломка",
-    "many": "{count} обломков",
-    "other": "{count} обломка"
+    "many": "{count} обломков"
   }
 }
 ```
@@ -35,15 +34,19 @@ class Hud(Scene):
 - **The source locale (`en` by default) is the reference.** Every key the
   game uses must be there.
 - **A placeholder is `{name}`**, optionally with a format spec:
-  `{ratio:.0%}`. A translator may move it anywhere in the sentence. Nothing
-  else is allowed (`{0}`, `{player.name}`, `{x!r}`), because a translation
-  file is data from outside the code and `str.format` could otherwise walk
-  the attributes of what is passed in. A file that tries is refused when it
-  loads.
+  `{ratio:.0%}`, or `{day:%d/%m}` for a date. A translator may move it
+  anywhere in the sentence. Nothing else is allowed (`{0}`,
+  `{player.name}`, `{x!r}`, or a width over 99), because a translation file
+  is data from outside the code and `str.format` could otherwise walk the
+  attributes of what is passed in, or fill the memory with spaces. A file
+  that tries is refused when it loads.
 - **A plural entry is an object of CLDR forms**: `zero`, `one`, `two`,
-  `few`, `many`, `other`. `other` is required. Pass `count=`, an int, and
-  the form is picked by the language's rule. A language without plurals
-  (Chinese, Japanese, Korean) may give a plain string.
+  `few`, `many`, `other`. Pass `count=`, an int, and the form is picked by
+  the language's rule. A form that is left out is served by `other`, so an
+  entry needs either `other` or every form its language uses. A language
+  without plurals (Chinese, Japanese, Korean) may give a plain string.
+- **A form for a single number may leave `{count}` out**: "a scrap" for
+  English `one`, which is always 1. Russian `one` is 21 as well and may not.
 - **`_meta.reviewed: false`** marks a translation no native speaker has
   signed off yet. A file without it counts as reviewed.
 
@@ -51,14 +54,24 @@ class Hud(Scene):
 
 | Languages | Forms a translation must give | Notes |
 | --- | --- | --- |
-| `en`, `de`, `tr` | `one`, `other` | `one` is exactly 1 |
-| `es`, `it` | `one`, `other` | `many` is optional, for exact millions |
-| `fr`, `pt` | `one`, `other` | 0 is singular too; `many` optional, as above |
-| `ru` | `one`, `few`, `many`, `other` | 1, 21: `one`. 2-4, 22: `few`. 5-20, 25: `many` |
-| `zh`, `ja`, `ko` | `other` | No plural forms |
+| `en`, `de`, `nl`, `da`, `sv`, `no` (`nb`, `nn`), `fi`, `el`, `bg`, `hu`, `tr` | `one`, `other` | `one` is exactly 1 |
+| `es`, `it`, `pt-PT` | `one`, `other` | `many` is optional, for exact millions |
+| `fr`, `pt` (Brazil's) | `one`, `other` | 0 is singular too; `many` optional, as above |
+| `ru`, `uk` | `one`, `few`, `many` | 1, 21: `one`. 2-4, 22: `few`. 5-20, 25: `many` |
+| `pl` | `one`, `few`, `many` | As Russian, but 21 is `many` |
+| `cs` | `one`, `few`, `other` | 2-4: `few` |
+| `ro` | `one`, `few`, `other` | 0, 2-19, 101-119: `few` |
+| `ar` | all six | 0, 1 and 2 have a form each |
+| `zh`, `ja`, `ko`, `th`, `vi`, `id` | `other` | No plural forms |
 
-Another language is refused until its rules are added to
-`pyguara/i18n/plurals.py`, rather than given English's.
+These are the languages a Steam client can be set to. Another is refused
+rather than given English's rules. Add it before the files are loaded:
+
+```python
+from pyguara.i18n import register_plural_rule
+
+register_plural_rule("ca", lambda n: "one" if n == 1 else "other", ("one", "other"))
+```
 
 ## What a lookup does
 
@@ -87,7 +100,8 @@ files are, as it does for any other asset.
 
 The locale asked for is narrowed to the closest one there is a file for:
 an exact match, then (for Chinese) the same script, then the same language
-in another region (`pt-PT` gets `pt-BR`), and otherwise the source.
+in another region (`pt-PT` gets `pt-BR`), and otherwise the source. Names
+as Windows' C runtime writes them, `Portuguese_Brazil`, are understood too.
 
 A game on Steam should use the language the player chose there for it,
 which Steam knows once it is open. Startup has already chosen from
@@ -105,7 +119,9 @@ locale. `Translator.choose` narrows a locale as startup does and switches
 to it, so a settings menu can use it too.
 
 Setting `translator.locale` while the game runs dispatches `LocaleChanged`;
-a screen built from keys rebuilds its text when it hears it. Case changes
+a screen built from keys rebuilds its text when it hears it. What listens
+through `translator.on_change()` instead must call `off_change()` when it
+goes: the translator outlives every scene. Case changes
 in `pyguara.ui.text_case` follow the locale from startup and on every
 change, so `upper("i")` is `"İ"` in Turkish.
 
@@ -140,6 +156,7 @@ pyguara i18n check locales/ --require-reviewed     # for a release build
 
 It compares every locale with the source and reports keys that are missing
 or stray, placeholders that differ, plural forms the language needs and the
-entry lacks, and files that will not load. A translation not yet reviewed
+entry lacks, and files that will not load. The source is held to its own
+language's forms too. A translation not yet reviewed
 is a warning, or a failure with `--require-reviewed`. The exit status is 1
 on any error.

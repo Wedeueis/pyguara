@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-from pyguara.log.logger import EngineLogger
+from pyguara.log.logger import EngineLogger, build_handlers
 from pyguara.log.types import LogLevel
 
 if TYPE_CHECKING:
@@ -43,7 +44,8 @@ class LogManager:
     """Creates and configures `EngineLogger` instances from shared settings.
 
     Settings apply to every logger the manager has handed out, including ones
-    created before `configure()` was called.
+    created before `configure()` was called. The loggers share one handler of
+    each kind, so the log file is open once.
 
     Note:
         Loggers wrap `logging.getLogger(name)`, which is process-global, so two
@@ -65,6 +67,9 @@ class LogManager:
         self._log_file: Path | None = None
         self._console = True
         self._propagate = True
+        # Made when first needed. An empty list after `shutdown()`: silent
+        # until configured again.
+        self._handlers: list[logging.Handler] | None = None
         self._lock = threading.RLock()
 
     def configure(
@@ -97,7 +102,9 @@ class LogManager:
             if dispatcher is not _UNCHANGED:
                 self._event_dispatcher = dispatcher
 
-            # Rebuild handlers on every already-constructed logger, not merely
+            before = self._handlers or []
+            self._handlers = self._build_handlers()
+            # Hand the new handlers to every already-constructed logger, not merely
             # setLevel(): most leaf modules build theirs eagerly at import time
             # via get_logger(), long before this runs, so file and event output
             # configured afterwards would otherwise never reach them.
@@ -108,7 +115,10 @@ class LogManager:
                     log_file=self._log_file,
                     console_output=self._console,
                     propagate=self._propagate,
+                    handlers=self._handlers,
                 )
+            for handler in before:
+                handler.close()
         if problem:
             self.get_logger(__name__).warning(problem)
 
@@ -124,6 +134,8 @@ class LogManager:
         with self._lock:
             logger = self._loggers.get(name)
             if logger is None:
+                if self._handlers is None:
+                    self._handlers = self._build_handlers()
                 logger = EngineLogger(
                     name=name,
                     level=self._level,
@@ -131,12 +143,19 @@ class LogManager:
                     log_file=self._log_file,
                     console_output=self._console,
                     propagate=self._propagate,
+                    handlers=self._handlers,
                 )
                 self._loggers[name] = logger
             return logger
 
+    def _build_handlers(self) -> list[logging.Handler]:
+        return build_handlers(self._event_dispatcher, self._log_file, self._console)
+
     def shutdown(self) -> None:
-        """Close and detach the handlers of every logger this manager created.
+        """Close the handlers, and detach them from every logger.
+
+        The loggers stay known, so those that modules hold work again after
+        another `configure()`.
 
         Detaching matters as much as closing: a closed `FileHandler` that is
         still attached silently reopens its file on the next record, so closing
@@ -145,7 +164,9 @@ class LogManager:
         with self._lock:
             for logger in self._loggers.values():
                 logger.detach_handlers()
-            self._loggers.clear()
+            for handler in self._handlers or []:
+                handler.close()
+            self._handlers = []
 
 
 # Shared default instance backing the module-level `get_logger()` accessor, so

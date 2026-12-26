@@ -10,8 +10,10 @@ from pyguara.audio.types import (
     AudioEffect,
     AudioPriority,
     SoundHandle,
+    SpatialAudioConfig,
 )
 from pyguara.common.types import Vector2
+from pyguara.config.types import AudioConfig
 from pyguara.resources.meta import AudioMeta
 from pyguara.resources.types import AudioClip
 
@@ -94,6 +96,7 @@ class IAudioSystem(Protocol):
         pitch: float = 1.0,
         loop_start: float | None = None,
         loop_end: float | None = None,
+        spatial: SpatialAudioConfig | None = None,
     ) -> SoundHandle | None:
         """Play a sound effect with spatial positioning.
 
@@ -112,6 +115,8 @@ class IAudioSystem(Protocol):
             loop_start: Seconds into the clip that a loop returns to; see
                 `play_sfx`.
             loop_end: Seconds into the clip that a loop restarts from.
+            spatial: How this sound fades and pans with distance; None is
+                the system's `get_spatial_config()`.
 
         Returns:
             A handle for the playing sound, or None if the source was out
@@ -160,12 +165,39 @@ class IAudioSystem(Protocol):
         """
         ...
 
+    def pause_bus(self, bus: AudioBusType) -> None:
+        """Hold everything on a bus where it is, until `resume_bus`.
+
+        What starts on it meanwhile waits too. The master bus holds all of
+        them, and resuming it leaves held a bus that was paused by itself.
+
+        Args:
+            bus: The bus to pause.
+        """
+        ...
+
+    def resume_bus(self, bus: AudioBusType) -> None:
+        """Let what `pause_bus` held go on.
+
+        Args:
+            bus: The bus to resume.
+        """
+        ...
+
+    def is_bus_paused(self, bus: AudioBusType) -> bool:
+        """Whether a bus is held, by itself or by the master bus.
+
+        Args:
+            bus: The bus to check.
+        """
+        ...
+
     def pause_sfx(self) -> None:
-        """Pause all sound effects."""
+        """Pause the SFX bus. Voices and music have buses of their own."""
         ...
 
     def resume_sfx(self) -> None:
-        """Resume all paused sound effects."""
+        """Resume the SFX bus."""
         ...
 
     def play_music(
@@ -404,6 +436,18 @@ class IAudioSystem(Protocol):
         """
         ...
 
+    def set_spatial_config(self, config: SpatialAudioConfig) -> None:
+        """Set how sounds fade and pan with distance.
+
+        Args:
+            config: What `play_sfx_at_position` uses when it is given none.
+        """
+        ...
+
+    def get_spatial_config(self) -> SpatialAudioConfig:
+        """Return how sounds fade and pan with distance."""
+        ...
+
     def shutdown(self) -> None:
         """Stop all audio and release the underlying device.
 
@@ -474,3 +518,28 @@ def resolve_loop_points(
             f"loop_end ({loop_end}) must be greater than loop_start ({start})"
         )
     return start, loop_end, explicit
+
+
+def apply_audio_settings(
+    system: IAudioSystem, settings: AudioConfig, setting: str | None = None
+) -> None:
+    """Give an audio system the volumes a configuration asks for.
+
+    Args:
+        system: The system to set.
+        settings: The `audio` section.
+        setting: The one setting that changed, to leave alone the volumes a
+            game has set since; None applies them all. The backend is chosen
+            at startup and is not one of them.
+
+    Raises:
+        ValueError: If a volume is not a finite number.
+    """
+    if setting in (None, "master_volume"):
+        system.set_master_volume(settings.master_volume)
+    if setting in (None, "sfx_volume"):
+        system.set_sfx_volume(settings.sfx_volume)
+    if setting in (None, "music_volume"):
+        system.set_music_volume(settings.music_volume)
+    if setting in (None, "muted"):
+        system.set_bus_muted(AudioBusType.MASTER, settings.muted)

@@ -128,7 +128,6 @@ def test_a_turned_and_zoomed_camera_moves_the_shadow_too(lit: _Lit) -> None:
     _lamp(scene, 80, 60)
     _box(scene, 100, 60, size=10)
     scene.use_lighting(NIGHT)
-    assert scene.camera is not None
     scene.camera.rotation = math.pi / 2
     scene.camera.zoom = 1.5
     centre = lit.shoot(scene).shape
@@ -156,6 +155,18 @@ def test_a_wide_light_has_a_soft_edge(lit: _Lit) -> None:
         return int(((column > 10) & (column < 130)).sum())
 
     assert edge(20.0) > edge(0.0) + 4
+
+
+def test_a_very_wide_light_looks_all_the_way_round_from_close_by(
+    lit: _Lit,
+) -> None:
+    """The light is all around, and the small box hides next to none of it."""
+    scene = lit.enter("cave")
+    _lamp(scene, 60, 60, shadow_softness=400.0)
+    _box(scene, 66, 60, size=2)
+    scene.use_lighting(NIGHT)
+
+    assert lit.shoot(scene)[60, 48:64].min() > 200
 
 
 def test_a_light_told_to_ignore_shadows_does(lit: _Lit) -> None:
@@ -220,3 +231,133 @@ def test_input_that_makes_no_sense_is_refused(
 ) -> None:
     with pytest.raises(ValueError):
         require_extension("Shadows").light_reach(points, outlines, lights, 64)
+
+
+def test_no_light_comes_out_behind_a_wall_at_any_angle() -> None:
+    """Rays that graze a face go far along it, but never past its end."""
+    columns, reach = 2048, 8.0
+    walls = {
+        "long and thin": [(200, 300), (500, 300), (500, 316), (200, 316)],
+        "hollowed out": [(200, 300), (300, 340), (400, 300), (400, 380), (200, 380)],
+    }
+    angles = (np.arange(columns) + 0.5) * math.tau / columns
+    for name, corners in walls.items():
+        a = np.array(corners, "<f4")
+        edge = np.roll(a, -1, axis=0) - a
+        for light in [(100, 299), (205, 299.5), (350, 290), (510, 299), (90, 200)]:
+            pixels, _ = require_extension("test").light_reach(
+                a.tobytes(),
+                np.array([[0, len(a), 1, reach]], "<f4").tobytes(),
+                np.array([[*light, 600]], "<f4").tobytes(),
+                columns,
+            )
+            row = np.frombuffer(pixels, np.uint8).reshape(columns, 4).astype(float)
+            seen = (row[:, 0] * 256 + row[:, 1]) / 65535 * 600
+            # Where each ray crosses each edge.
+            dx, dy = np.cos(angles)[:, None], np.sin(angles)[:, None]
+            to = a - np.array(light)
+            across = dx * edge[:, 1] - dy * edge[:, 0]
+            far = (to[:, 0] * edge[:, 1] - to[:, 1] * edge[:, 0]) / across
+            along = (to[:, 0] * dy - to[:, 1] * dx) / across
+            far[(far <= 0) | (along < 0) | (along > 1)] = np.inf
+            far.sort(axis=1)
+            out = np.isfinite(far[:, 1])
+            assert out.any()
+            assert (seen[out] <= far[out, 1] + 0.05).all(), (name, light)
+
+
+def _scattered(outlines: int, lights: int) -> tuple[bytes, bytes, np.ndarray]:
+    random = np.random.default_rng(3)
+    corners = np.array([(0, 0), (30, 0), (30, 30), (0, 30)], "<f4")
+    points = np.concatenate([corners + at for at in random.random((outlines, 2)) * 900])
+    rows = [(4 * index, 4, 1, 5) for index in range(outlines)]
+    places = np.column_stack((random.random((lights, 2)) * 900, np.full(lights, 150)))
+    return (
+        points.astype("<f4").tobytes(),
+        np.array(rows, "<f4").tobytes(),
+        places.astype("<f4"),
+    )
+
+
+def test_many_lights_at_once_reach_as_far_as_each_alone() -> None:
+    light_reach = require_extension("tests").light_reach
+    points, outlines, lights = _scattered(100, 40)
+
+    pixels, rows = light_reach(points, outlines, lights.tobytes(), 256)
+
+    alone = [light_reach(points, outlines, light.tobytes(), 256) for light in lights]
+    assert b"".join(found for found, _ in alone) == pixels
+    blocked = [row for _, (row,) in alone]
+    assert [min(row, 0) for row in rows] == blocked
+    assert [row for row in rows if row >= 0] == list(range(blocked.count(0)))
+
+
+@pytest.mark.parametrize("turned", [0.0, 0.7])
+def test_leaving_out_what_no_light_reaches_changes_no_shadow(turned: float) -> None:
+    from pyguara.ecs.manager import EntityManager
+    from pyguara.graphics.components.camera import Camera2D
+    from pyguara.graphics.lighting.light_system import LightingSystem
+    from pyguara.graphics.pipeline.viewport import Viewport
+
+    entities = EntityManager()
+    lighting = LightingSystem(entities)
+    random = np.random.default_rng(5)
+    for index, (x, y) in enumerate(random.random((200, 2)) * 2000):
+        entity = entities.create_entity()
+        entity.add_component(
+            Transform(
+                position=Vector2(x, y),
+                rotation=index * 0.3,
+                scale=Vector2(1 + index % 3, 1),
+            )
+        )
+        square = [Vector2(-9, -9), Vector2(9, -9), Vector2(9, 9), Vector2(-9, 9)]
+        entity.add_component(LightOccluder(points=square, reach=2))
+    lighting.update(0.0)
+    camera, viewport = Camera2D(640, 480), Viewport(0, 0, 640, 480)
+    camera.position, camera.zoom = Vector2(1000, 1000), 1.5
+    camera.rotation = turned
+    light = np.array([300, 200, 180], "<f4")
+
+    every = lighting.occluders_on_screen(camera, viewport)
+    near = lighting.occluders_on_screen(camera, viewport, 1.0, (120, 20, 480, 380))
+    nothing = lighting.occluders_on_screen(
+        camera, viewport, 1.0, (9000, 9000, 9001, 9001)
+    )
+
+    assert every is not None and near is not None and nothing is None
+    assert 0 < len(near.outlines) < len(every.outlines) / 4
+    light_reach = require_extension("tests").light_reach
+    reaches = [
+        light_reach(
+            found.points.tobytes(), found.outlines.tobytes(), light.tobytes(), 512
+        )
+        for found in (every, near)
+    ]
+    assert reaches[0][1] == [0]
+    assert reaches[0] == reaches[1]
+
+
+def test_a_light_off_the_screen_is_not_drawn() -> None:
+    from pyguara.graphics.lighting.components import LightType
+    from pyguara.graphics.lighting.light_system import LightData
+    from pyguara.graphics.pipeline.passes.light_pass import _shows
+    from pyguara.graphics.pipeline.viewport import Viewport
+
+    screen = Viewport(0, 0, 100, 100)
+
+    def light(x: float, y: float, kind: LightType = LightType.POINT) -> LightData:
+        return LightData(
+            position=Vector2(x, y),
+            radius=20,
+            color=(1, 1, 1),
+            intensity=1,
+            falloff=1,
+            light_type=float(kind.value),
+        )
+
+    assert _shows(light(50, 50), screen)
+    assert _shows(light(-19, 50), screen)
+    assert not _shows(light(-20, 50), screen)
+    assert not _shows(light(115, 115), screen), "only its box is on the screen"
+    assert _shows(light(-900, 0, LightType.DIRECTIONAL), screen)

@@ -140,9 +140,16 @@ class Translator:
     def on_change(self, listener: Callable[[str], None]) -> None:
         """Call `listener(locale)` whenever the locale changes.
 
-        A screen built from keys rebuilds its text here.
+        A screen built from keys rebuilds its text here. The translator
+        outlives the screen, so pair it with `off_change()`; a scene can
+        subscribe to `LocaleChanged` instead, which ends with the scene.
         """
         self._listeners.append(listener)
+
+    def off_change(self, listener: Callable[[str], None]) -> None:
+        """Stop calling a listener. One that was never added is ignored."""
+        if listener in self._listeners:
+            self._listeners.remove(listener)
 
     def has(self, key: str) -> bool:
         """Whether the source locale has `key`."""
@@ -184,5 +191,6 @@ class Translator:
             if "count" not in values:
                 raise TypeError(f"{key!r} has plural forms, so it needs count=")
             form = plural_category(locale, values["count"])
-            entry = entry.get(form, entry["other"])
+            # Loading made sure that a form with no text has `other` behind it.
+            entry = entry[form] if form in entry else entry["other"]
         return entry.format_map(values)

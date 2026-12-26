@@ -68,6 +68,12 @@ class EntityManager:
             dict
         )
 
+        # id() of each collection a query is reading -> how many queries are.
+        # An index among them is replaced by a copy before it changes; see
+        # `_index_to_change()`.
+        self._readers: dict[int, int] = {}
+        # Counts the components taken off entities, so that a query notices.
+        self._detached = 0
         self._query_cache: QueryCache = QueryCache(self)
 
         # Entities that exist and keep every component, but are excluded
@@ -76,9 +82,8 @@ class EntityManager:
 
         # Entities removed this frame: their id is already gone from
         # _entities (soft-dead), but their component-index entries linger
-        # until flush_pending_removals() runs at the frame boundary. This is
-        # what makes single-type queries safe to alias the live index directly
-        # -- it is never mutated mid-frame.
+        # until flush_pending_removals() runs at the frame boundary, so that
+        # destroying many costs one copy of an index at most.
         # Keyed by id, so an id reused before the flush can be settled alone.
         self._pending_index_cleanup: dict[str, tuple[type[Component], ...]] = {}
 
@@ -178,7 +183,9 @@ class EntityManager:
                 that is reachable by id but invisible to every query.
             ValueError: If a live entity already has this id, the same object
                 included. Replacing it would leave the old one in every
-                component index, returned by queries but not by id.
+                component index, returned by queries but not by id. Or if its
+                `ChildOf` names itself.
+            KeyError: If its `ChildOf` names no entity of this world.
         """
         if entity._is_removed:
             raise RuntimeError(
@@ -191,9 +198,10 @@ class EntityManager:
                 f"an entity with id {entity.id!r} already exists in this world; "
                 f"remove it first, or use another id"
             )
+        if entity.has_component(ChildOf):
+            self._check_parent(entity.id, entity.get_component(ChildOf).parent_id)
         if entity.id in self._pending_index_cleanup:
             self._forget_removed(entity.id)
-
         self._entities[entity.id] = entity
 
         # Observer hookup: the entity notifies us of component changes without
@@ -272,7 +280,7 @@ class EntityManager:
             self._forget_removed(entity_id)
             replacement = self._entities[entity_id]
             for component_type in replacement._components:
-                self._component_index[component_type][entity_id] = None
+                self._index_to_change(component_type)[entity_id] = None
                 self._query_cache.on_component_added(entity_id, component_type)
         else:
             self._pending_index_cleanup[entity_id] = tuple(entity._components)
@@ -283,15 +291,12 @@ class EntityManager:
     def flush_pending_removals(self) -> None:
         """Clean up index entries for entities soft-removed since the last flush.
 
-        Call once per frame at the frame boundary, never mid-frame: holding the
-        index stable for the duration of a frame is what keeps that frame's
-        queries safe to iterate.
+        Call once per frame at the frame boundary, so that a frame that
+        destroys many entities settles their indexes once.
         """
         for entity_id, component_types in self._pending_index_cleanup.items():
             for component_type in component_types:
-                index = self._component_index.get(component_type)
-                if index is not None:
-                    index.pop(entity_id, None)
+                self._index_to_change(component_type).pop(entity_id, None)
                 self._query_cache.on_component_removed(entity_id, component_type)
 
         self._pending_index_cleanup.clear()
@@ -300,18 +305,13 @@ class EntityManager:
         """Drop a removed entity's index entries now, because its id is reused.
 
         Waiting for the flush would leave the new entity in the old one's
-        indexes, and then take it out of its own. Each index is replaced
-        rather than edited, so a query already iterating it is undisturbed.
+        indexes, and then take it out of its own.
 
         Args:
             entity_id: The id about to belong to another entity.
         """
         for component_type in self._pending_index_cleanup.pop(entity_id):
-            index = self._component_index.get(component_type)
-            if index is not None and entity_id in index:
-                self._component_index[component_type] = {
-                    other: None for other in index if other != entity_id
-                }
+            self._index_to_change(component_type).pop(entity_id, None)
             self._query_cache.on_component_removed(entity_id, component_type)
 
     def clear(self) -> None:
@@ -612,11 +612,26 @@ class EntityManager:
                 child.remove_component(ChildOf)
             return
 
-        if parent_id not in self._entities:
-            raise KeyError(f"Unknown parent entity '{parent_id}'")
+        self._check_parent(child_id, parent_id)
+
+        # Replace rather than mutate: the component add/remove hooks are
+        # what keep the reverse index true, and assigning `parent_id` in
+        # place runs neither.
+        if child.has_component(ChildOf):
+            child.remove_component(ChildOf)
+        child.add_component(ChildOf(parent_id=parent_id))
+
+    def _check_parent(self, child_id: str, parent_id: str) -> None:
+        """Refuse a link to an unknown owner, or one that closes a circle.
+
+        Raises:
+            KeyError: If there is no such owner.
+            ValueError: If the child is the owner, or owns it.
+        """
         if parent_id == child_id:
             raise ValueError(f"Entity '{child_id}' cannot be its own parent")
-
+        if parent_id not in self._entities:
+            raise KeyError(f"Unknown parent entity '{parent_id}'")
         ancestor: str | None = parent_id
         while ancestor is not None:
             if ancestor == child_id:
@@ -625,13 +640,6 @@ class EntityManager:
                     "own ancestor; the destroy cascade would not terminate."
                 )
             ancestor = self._parent_of.get(ancestor)
-
-        # Replace rather than mutate: the component add/remove hooks are
-        # what keep the reverse index true, and assigning `parent_id` in
-        # place runs neither.
-        if child.has_component(ChildOf):
-            child.remove_component(ChildOf)
-        child.add_component(ChildOf(parent_id=parent_id))
 
     def parent_of(self, child_id: str) -> str | None:
         """Return the id of the entity owning `child_id`, if any.
@@ -702,10 +710,15 @@ class EntityManager:
     def get_all_entities(self) -> Iterator[Entity]:
         """Iterate every live entity in the world.
 
+        Entities may be created and destroyed meanwhile. One created is not
+        iterated, and neither is one destroyed before its turn.
+
         Yields:
             Each registered entity.
         """
-        return iter(self._entities.values())
+        for entity in tuple(self._entities.values()):
+            if not entity._is_removed:
+                yield entity
 
     def get_entities_with(
         self,
@@ -721,6 +734,10 @@ class EntityManager:
 
         `without` on its own has no positive term to start from, so it scans
         every entity.
+
+        The world may change while the query is iterated. An entity that starts
+        to match is left for the next query, and one that is destroyed, or
+        loses one of `component_types`, before its turn is skipped.
 
         Args:
             *component_types: Classes the entity must all carry.
@@ -751,16 +768,22 @@ class EntityManager:
         # semantics of consulting `_disabled` as iteration proceeds rather
         # than snapshotting it up front. Measured in
         # `docs/guides/performance.md`; the eager difference was slower.
-        entity_ids: Iterable[str] = self._matching_entity_ids(
-            component_types, without, any_of
-        )
+        matching = self._matching_entity_ids(component_types, without, any_of)
+        entity_ids: Iterable[str] = matching
         if self._disabled:
             entity_ids = filterfalse(self._disabled.__contains__, entity_ids)
 
-        for entity_id in entity_ids:
-            entity = self._entities.get(entity_id)
-            if entity is not None:
-                yield entity
+        detached = self._detached
+        self._start_reading(matching)
+        try:
+            for entity_id in entity_ids:
+                entity = self._entities.get(entity_id)
+                if entity is not None and (
+                    detached == self._detached or _carries(entity, component_types)
+                ):
+                    yield entity
+        finally:
+            self._stop_reading(matching)
 
     # -------------------------------------------------------------------------
     # Cached queries
@@ -812,9 +835,12 @@ class EntityManager:
         if self._disabled:
             cached_ids = filterfalse(self._disabled.__contains__, cached_ids)
 
+        detached = self._detached
         for entity_id in cached_ids:
             entity = self._entities.get(entity_id)
-            if entity is not None:
+            if entity is not None and (
+                detached == self._detached or _carries(entity, component_types)
+            ):
                 yield entity
 
     # -------------------------------------------------------------------------
@@ -848,6 +874,9 @@ class EntityManager:
     ) -> Iterator[tuple[Component, ...]]:
         """Iterate component tuples for entities carrying all the given types.
 
+        A combination given to `register_cached_query()` is read from the
+        cache.
+
         Args:
             *component_types: Component classes the entity must all carry.
                 Overloads give precise tuple types for two to four arguments.
@@ -874,15 +903,28 @@ class EntityManager:
         # semantics of consulting `_disabled` as iteration proceeds rather
         # than snapshotting it up front. Measured in
         # `docs/guides/performance.md`; the eager difference was slower.
-        entity_ids: Iterable[str] = self._matching_entity_ids(component_types)
+        cached = self._query_cache.get_cached(*component_types)
+        matching = (
+            self._matching_entity_ids(component_types) if cached is None else cached
+        )
+        entity_ids: Iterable[str] = matching
         if self._disabled:
             entity_ids = filterfalse(self._disabled.__contains__, entity_ids)
 
-        for entity_id in entity_ids:
-            entity = self._entities.get(entity_id)
-            if entity is None:
-                continue
-            yield tuple(entity._components[c_type] for c_type in component_types)
+        detached = self._detached
+        self._start_reading(matching)
+        try:
+            for entity_id in entity_ids:
+                entity = self._entities.get(entity_id)
+                if entity is None or (
+                    detached != self._detached and not _carries(entity, component_types)
+                ):
+                    continue
+                held = entity._components
+                # A list first: a generator is started and stopped for each.
+                yield tuple([held[c_type] for c_type in component_types])
+        finally:
+            self._stop_reading(matching)
 
     def get_components_with_entity(
         self, *component_types: type[Component]
@@ -890,7 +932,8 @@ class EntityManager:
         """Iterate `(entity, components)` pairs for entities carrying all types.
 
         Use instead of `get_components()` when the loop body also needs the
-        entity — its id, its tags, or to attach and detach components.
+        entity — its id, its tags, or to attach and detach components. It reads
+        the same cache.
 
         Args:
             *component_types: Component classes the entity must all carry.
@@ -911,16 +954,27 @@ class EntityManager:
         # semantics of consulting `_disabled` as iteration proceeds rather
         # than snapshotting it up front. Measured in
         # `docs/guides/performance.md`; the eager difference was slower.
-        entity_ids: Iterable[str] = self._matching_entity_ids(component_types)
+        cached = self._query_cache.get_cached(*component_types)
+        matching = (
+            self._matching_entity_ids(component_types) if cached is None else cached
+        )
+        entity_ids: Iterable[str] = matching
         if self._disabled:
             entity_ids = filterfalse(self._disabled.__contains__, entity_ids)
 
-        for entity_id in entity_ids:
-            entity = self._entities.get(entity_id)
-            if entity is None:
-                continue
-            components = tuple(entity._components[c_type] for c_type in component_types)
-            yield entity, components
+        detached = self._detached
+        self._start_reading(matching)
+        try:
+            for entity_id in entity_ids:
+                entity = self._entities.get(entity_id)
+                if entity is None or (
+                    detached != self._detached and not _carries(entity, component_types)
+                ):
+                    continue
+                held = entity._components
+                yield entity, tuple([held[c_type] for c_type in component_types])
+        finally:
+            self._stop_reading(matching)
 
     # -------------------------------------------------------------------------
     # Index maintenance
@@ -950,9 +1004,14 @@ class EntityManager:
         if not component_types and not without and not any_of:
             return
         entities = self._entities
-        for entity_id in self._matching_entity_ids(component_types, without, any_of):
-            if entity_id in entities:
-                yield entity_id
+        matching = self._matching_entity_ids(component_types, without, any_of)
+        self._start_reading(matching)
+        try:
+            for entity_id in matching:
+                if entity_id in entities:
+                    yield entity_id
+        finally:
+            self._stop_reading(matching)
 
     def _matching_entity_ids(
         self,
@@ -966,10 +1025,11 @@ class EntityManager:
         order, so the same sequence of operations gives the same order in any
         process.
 
-        For a single component type and no other terms the result is the live
-        index itself, not a copy, so a caller must never mutate what this
-        returns, and must skip ids whose entity is already soft-removed. Any
-        additional term produces a new collection.
+        For a single component type and no other terms the result is the index
+        itself, so a caller must never mutate what this returns, must hold it
+        with `_start_reading()` while the world can change, and must skip ids
+        whose entity is already soft-removed. Any additional term produces a
+        new collection.
 
         Args:
             component_types: Classes an entity must all carry. May be empty
@@ -1002,7 +1062,7 @@ class EntityManager:
             # No positive term at all: the candidate set is the whole world,
             # which is the only honest answer to "everything that is not X".
             # It costs a full scan, unlike every other shape here.
-            result = self._entities.keys()
+            result = tuple(self._entities)
         else:
             return _EMPTY_IDS
 
@@ -1015,6 +1075,36 @@ class EntityManager:
                 result = list(filterfalse(excluded.__contains__, result))
 
         return result
+
+    def _index_to_change(self, component_type: type[Component]) -> dict[str, None]:
+        """Return a type's index, safe to edit.
+
+        A query reads the index itself. One that is part of the way through
+        keeps it as it was, and a copy takes its place, so a burst of changes
+        inside a query copies once, and a change outside one copies nothing.
+
+        Args:
+            component_type: The class whose index is about to change.
+        """
+        index = self._component_index[component_type]
+        if id(index) in self._readers:
+            index = dict(index)
+            self._component_index[component_type] = index
+        return index
+
+    def _start_reading(self, entity_ids: Collection[str]) -> None:
+        """Keep a collection of ids as it is until `_stop_reading()`."""
+        key = id(entity_ids)
+        self._readers[key] = self._readers.get(key, 0) + 1
+
+    def _stop_reading(self, entity_ids: Collection[str]) -> None:
+        """Give back what `_start_reading()` held."""
+        key = id(entity_ids)
+        left = self._readers[key] - 1
+        if left:
+            self._readers[key] = left
+        else:
+            del self._readers[key]
 
     def _union_of(
         self, component_types: tuple[type[Component], ...]
@@ -1042,16 +1132,25 @@ class EntityManager:
         Args:
             entity_id: The id of the entity that gained the component.
             component_type: The component class that was attached.
-        """
-        self._component_index[component_type][entity_id] = None
-        self._query_cache.on_component_added(entity_id, component_type)
 
+        Raises:
+            KeyError: If it is a `ChildOf` that names no entity of this world.
+            ValueError: If it is a `ChildOf` that closes a circle. Either way
+                the entity does not keep it.
+        """
         entity = self._entities.get(entity_id)
+        if component_type is ChildOf and entity is not None:
+            relation = entity.get_component(ChildOf)
+            try:
+                self._check_parent(entity_id, relation.parent_id)
+            except (KeyError, ValueError):
+                entity._drop_component(ChildOf)
+                raise
+            self._link(entity_id, relation.parent_id)
+        self._index_to_change(component_type)[entity_id] = None
+        self._query_cache.on_component_added(entity_id, component_type)
         if entity is None:
             return
-
-        if component_type is ChildOf:
-            self._link(entity_id, entity.get_component(ChildOf).parent_id)
 
         # After the indexes, so a subscriber can already query for what it
         # was just told about.
@@ -1070,11 +1169,9 @@ class EntityManager:
             component: The detached instance, which the entity no longer
                 holds and an observer therefore cannot fetch back.
         """
-        index = self._component_index.get(component_type)
-        if index is not None:
-            index.pop(entity_id, None)
+        self._detached += 1
+        self._index_to_change(component_type).pop(entity_id, None)
         self._query_cache.on_component_removed(entity_id, component_type)
-
         if component_type is ChildOf:
             self._unlink(entity_id)
 
@@ -1083,3 +1180,8 @@ class EntityManager:
             entity = self._entities.get(entity_id)
             if entity is not None:
                 self._notify(callbacks, entity, component)
+
+
+def _carries(entity: Entity, component_types: tuple[type[Component], ...]) -> bool:
+    """Whether an entity still has every component a query asked for."""
+    return all(map(entity._components.__contains__, component_types))

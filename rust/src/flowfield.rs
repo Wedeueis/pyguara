@@ -22,7 +22,8 @@
 //!
 //! 1. `GridGraph.get_neighbors`' order is replicated exactly, including
 //!    its refusal to cut a solid corner. The descent pass takes the
-//!    *first* strictly-cheaper neighbour, so the order is the tie-break.
+//!    *first* of the neighbours a cell is cheapest through, so the order is
+//!    the tie-break.
 //! 2. The frontier carries the same `(cost, insertion)` total order as
 //!    `heapq` with `dijkstra_map`'s counter, so the pop sequence is
 //!    identical rather than merely equivalent.
@@ -42,9 +43,9 @@ use pyo3::prelude::*;
 
 /// Neighbour offsets, in `pyguara.common.grid._NEIGHBORS_8` order.
 ///
-/// The order is load-bearing: `flow_field` keeps the first neighbour that
-/// is strictly cheaper than the running best, so two equal-cost neighbours
-/// are decided by which comes first here. The orthogonal four lead, which
+/// The order is load-bearing: `flow_field` keeps the first of the neighbours
+/// a cell is cheapest through, so two equal routes are decided by which comes
+/// first here. The orthogonal four lead, which
 /// is also what `_NEIGHBORS_4` is a prefix of.
 const NEIGHBORS: [(i32, i32); 8] = [
     (1, 0),
@@ -63,6 +64,11 @@ const NEIGHBORS: [(i32, i32); 8] = [
 /// uses the rounded constant, and "more accurate" here would mean
 /// "different field".
 const DIAGONAL: f64 = 1.414;
+
+/// How far apart two routes of the same cost may come out, as in
+/// `pathfinding/flow_field.py`: the order they are added up in shows in the
+/// last bits.
+const SAME_COST: f64 = 1e-9;
 
 /// The largest grid this will configure, in cells.
 ///
@@ -165,13 +171,15 @@ impl NativeFlowField {
             &NEIGHBORS[..4]
         };
         for &(dx, dy) in candidates {
-            let (nx, ny) = (x + dx, y + dy);
+            // Saturating, because a goal may be anywhere: at the edge of `i32`
+            // it stays there, which is off every grid.
+            let (nx, ny) = (x.saturating_add(dx), y.saturating_add(dy));
             if !self.walkable(nx, ny) {
                 continue;
             }
             if dx.abs() == 1
                 && dy.abs() == 1
-                && (!self.walkable(x + dx, y) || !self.walkable(x, y + dy))
+                && (!self.walkable(nx, y) || !self.walkable(x, ny))
             {
                 continue;
             }
@@ -237,10 +245,10 @@ impl NativeFlowField {
             self.neighbors(visit.node.0, visit.node.1, &mut out);
             for &neighbor in &out {
                 let new_cost = visit.cost + self.step_cost(visit.node, neighbor);
-                if let Some(limit) = max_cost {
-                    if new_cost > limit {
-                        continue;
-                    }
+                if let Some(limit) = max_cost
+                    && new_cost > limit
+                {
+                    continue;
                 }
                 let i = self.index(neighbor.0, neighbor.1);
                 if self.reached[i] && new_cost >= self.cost[i] {
@@ -257,21 +265,31 @@ impl NativeFlowField {
             }
         }
 
-        // `flow_field`: the steepest-descent neighbour of every reached
-        // cell, first-cheapest-wins so the neighbour order decides a tie.
+        // `flow_field`: the cheaper neighbour every reached cell's own cost
+        // came through, the step between them included. Of several equal
+        // routes the steepest step wins, then the first in order.
         for y in 0..self.height {
             for x in 0..self.width {
                 let i = self.index(x, y);
                 if !self.reached[i] {
                     continue;
                 }
-                let mut best = self.cost[i];
+                let mut best = f64::INFINITY;
+                let mut best_through = f64::INFINITY;
                 let mut chosen: i32 = -1;
                 self.neighbors(x, y, &mut out);
                 for &neighbor in &out {
                     let j = self.index(neighbor.0, neighbor.1);
-                    if self.reached[j] && self.cost[j] < best {
+                    if !self.reached[j] || self.cost[j] >= self.cost[i] {
+                        continue;
+                    }
+                    let through = self.cost[j] + self.step_cost(neighbor, (x, y));
+                    if chosen < 0
+                        || through < best_through - SAME_COST
+                        || (through <= best_through + SAME_COST && self.cost[j] < best)
+                    {
                         best = self.cost[j];
+                        best_through = through;
                         chosen = j as i32;
                     }
                 }
@@ -315,11 +333,13 @@ impl NativeFlowField {
     ///     allow_diagonal: Whether the eight-neighbourhood is used.
     ///     blocked: One flag per cell, row-major, true for a wall.
     ///     weights: One terrain multiplier per cell, row-major, 1.0 for
-    ///         ordinary ground.
+    ///         ordinary ground. Infinity is ground that can be crossed at no
+    ///         finite cost.
     ///
     /// Raises:
     ///     ValueError: If the dimensions are negative or implausibly large,
-    ///         or either array is not exactly `width * height` long.
+    ///         either array is not exactly `width * height` long, or a
+    ///         weight is negative or NaN.
     fn set_grid(
         &mut self,
         width: i32,
@@ -348,6 +368,16 @@ impl NativeFlowField {
                 weights.len()
             )));
         }
+        // A route through a negative weight is cheaper every time round, and
+        // nothing compares below NaN: the sweep would not end on either.
+        if let Some(cell) = weights.iter().position(|weight| *weight < 0.0 || weight.is_nan()) {
+            return Err(PyValueError::new_err(format!(
+                "the weight of cell ({}, {}) is {}; a weight is zero or more",
+                cell % width as usize,
+                cell / width as usize,
+                weights[cell]
+            )));
+        }
 
         self.width = width;
         self.height = height;
@@ -371,6 +401,9 @@ impl NativeFlowField {
     ///         grid, which `dijkstra_map` also permits.
     ///     max_cost: Stop expanding past this cost, if given.
     ///
+    /// Raises:
+    ///     ValueError: If `max_cost` is NaN, which would limit nothing.
+    ///
     /// Returns:
     ///     How many nodes the cost map holds, off-grid goals included --
     ///     the length of `dijkstra_map`'s dict, which is what
@@ -381,11 +414,14 @@ impl NativeFlowField {
         py: Python<'_>,
         goals: Vec<(i32, i32)>,
         max_cost: Option<f64>,
-    ) -> usize {
-        py.detach(|| {
+    ) -> PyResult<usize> {
+        if max_cost.is_some_and(f64::is_nan) {
+            return Err(PyValueError::new_err("max_cost is not a number"));
+        }
+        Ok(py.detach(|| {
             self.sweep(&goals, max_cost);
             self.reached.iter().filter(|r| **r).count() + self.outside.len()
-        })
+        }))
     }
 
     /// Return the normalised step direction out of cell `(x, y)`.
@@ -413,6 +449,10 @@ impl NativeFlowField {
     /// Returns:
     ///     A unit vector toward the next cell, or `(0.0, 0.0)` where the
     ///     cell is off the grid, unreached, or a goal.
+    ///
+    /// Raises:
+    ///     ValueError: If `cell_size` is not finite and positive, or the
+    ///         offset is not finite.
     fn direction_at(
         &self,
         x: i32,
@@ -420,13 +460,23 @@ impl NativeFlowField {
         cell_size: f64,
         offset_x: f64,
         offset_y: f64,
-    ) -> (f64, f64) {
+    ) -> PyResult<(f64, f64)> {
+        if !(cell_size.is_finite() && cell_size > 0.0) {
+            return Err(PyValueError::new_err(format!(
+                "cell_size must be finite and positive, got {cell_size}"
+            )));
+        }
+        if !(offset_x.is_finite() && offset_y.is_finite()) {
+            return Err(PyValueError::new_err(format!(
+                "the grid's offset must be finite, got ({offset_x}, {offset_y})"
+            )));
+        }
         if !self.in_bounds(x, y) {
-            return (0.0, 0.0);
+            return Ok((0.0, 0.0));
         }
         let chosen = self.next[self.index(x, y)];
         if chosen < 0 {
-            return (0.0, 0.0);
+            return Ok((0.0, 0.0));
         }
         let next_x = chosen % self.width;
         let next_y = chosen / self.width;
@@ -437,9 +487,9 @@ impl NativeFlowField {
             - (f64::from(y) * cell_size + half + offset_y);
         let length = (dx * dx + dy * dy).sqrt();
         if length < 0.001 {
-            return (0.0, 0.0);
+            return Ok((0.0, 0.0));
         }
-        (dx / length, dy / length)
+        Ok((dx / length, dy / length))
     }
 
     /// Return `(x, y)`'s descent neighbour, or None.
@@ -463,10 +513,7 @@ impl NativeFlowField {
     /// Infinity for a cell the sweep did not reach, matching
     /// `dict.get(cell, math.inf)`.
     fn cost_at(&self, x: i32, y: i32) -> f64 {
-        match self.known_cost((x, y)) {
-            Some(cost) => cost,
-            None => f64::INFINITY,
-        }
+        self.known_cost((x, y)).unwrap_or(f64::INFINITY)
     }
 
     /// Whether the last `recompute` reached `(x, y)` at all.
@@ -476,5 +523,67 @@ impl NativeFlowField {
     /// map at infinity.
     fn is_reached(&self, x: i32, y: i32) -> bool {
         self.known_cost((x, y)).is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn field(width: i32, height: i32, walls: &[(i32, i32)]) -> NativeFlowField {
+        let mut field = NativeFlowField::new();
+        let cells = (width * height) as usize;
+        (field.width, field.height) = (width, height);
+        field.blocked = vec![false; cells];
+        for &(x, y) in walls {
+            let index = field.index(x, y);
+            field.blocked[index] = true;
+        }
+        field.weights = vec![1.0; cells];
+        field.cost = vec![f64::INFINITY; cells];
+        field.reached = vec![false; cells];
+        field.next = vec![-1; cells];
+        field
+    }
+
+    #[test]
+    fn every_step_leads_downhill_to_the_goal() {
+        let mut field = field(9, 7, &[(4, 1), (4, 2), (4, 3), (4, 4), (4, 5), (4, 6)]);
+        field.sweep(&[(8, 6)], None);
+        let (mut at, mut steps) = ((0, 6), 0);
+        while let Some(next) = field.next_cell(at.0, at.1) {
+            assert!(field.cost_at(next.0, next.1) < field.cost_at(at.0, at.1));
+            assert!(field.walkable(next.0, next.1));
+            at = next;
+            steps += 1;
+        }
+        // Up, through the one gap at the top, and down again.
+        assert_eq!((at, steps), ((8, 6), 14));
+    }
+
+    #[test]
+    fn no_step_cuts_a_corner() {
+        let mut field = field(2, 2, &[(1, 0)]);
+        field.sweep(&[(1, 1)], None);
+        assert_eq!(field.next_cell(0, 0), Some((0, 1)));
+        assert_eq!(field.cost_at(0, 0), 2.0);
+    }
+
+    #[test]
+    fn what_is_walled_off_or_too_far_is_not_reached() {
+        let mut field = field(5, 1, &[(3, 0)]);
+        field.sweep(&[(0, 0)], Some(1.0));
+        let reached: Vec<bool> = (0..5).map(|x| field.is_reached(x, 0)).collect();
+        assert_eq!(reached, [true, true, false, false, false]);
+        assert_eq!(field.cost_at(4, 0), f64::INFINITY);
+    }
+
+    #[test]
+    fn a_goal_off_the_grid_is_led_to_its_edge() {
+        let mut field = field(3, 1, &[]);
+        field.sweep(&[(-1, 0), (i32::MAX, i32::MIN)], None);
+        assert_eq!([0, 1, 2].map(|x| field.cost_at(x, 0)), [1.0, 2.0, 3.0]);
+        assert_eq!(field.next_cell(2, 0), Some((1, 0)));
+        assert!(field.is_reached(-1, 0));
     }
 }
