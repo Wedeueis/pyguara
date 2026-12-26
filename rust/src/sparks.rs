@@ -30,8 +30,7 @@ pub(crate) fn check_share(what: &str, share: f32) -> PyResult<()> {
 /// One packed primitive: centre, half-extents, rotation, colour, stroke.
 ///
 /// The canonical layout `pyguara.graphics.types.SHAPE_INSTANCE_FLOATS`
-/// documents, which is also what the ModernGL shape shader reads per
-/// instance. Mirrored here rather than invented: the whole point of
+/// documents. Mirrored here rather than invented: the whole point of
 /// packing natively is that the rows need no further work in Python.
 pub type ShapeRow = [f32; 11];
 
@@ -129,10 +128,10 @@ impl NativeSparkPool {
 
     /// The row a streak spark draws: a capsule back along its velocity.
     ///
-    /// Reproduces what `Sparks.render` asks for and what the ModernGL
-    /// `draw_line` then derives -- a tail at `position - velocity * 0.03`,
-    /// a thickness of `max(1, int(radius))`, and the capsule's centre,
-    /// half-length and angle computed from the two endpoints.
+    /// The same capsule `draw_line` would draw -- a tail at
+    /// `position - velocity * 0.03`, a thickness of `max(1, int(radius))`, and
+    /// the capsule's centre, half-length and angle computed from the two
+    /// endpoints.
     fn line_row(&self, i: usize, offset_x: f32, offset_y: f32) -> ShapeRow {
         let remaining = self.remaining(i);
         let (r, g, b, a) = self.faded(i, remaining);

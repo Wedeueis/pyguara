@@ -140,10 +140,7 @@ class PygameUIRenderer:
     ) -> None:
         """Draw an image texture, or the `source_rect` region of it.
 
-        Shares `blit_texture` with the ModernGL UI renderer, which draws
-        onto an offscreen surface of its own: the two bodies were
-        identical, and a source region that worked on one backend and not
-        the other would be worse than none at all.
+        The region is in the texture's own pixels, as it is on wgpu.
         """
         surface = as_surface(texture)
         if surface is None:

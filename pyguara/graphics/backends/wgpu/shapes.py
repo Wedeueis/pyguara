@@ -22,7 +22,7 @@ SHAPES = InstancedShader(
         Attribute("rotation"),
         Attribute("color", "vec4"),
         Attribute("width"),
-        # `shape_type` in the GLSL; `type` is reserved in WGSL.
+        # Not `type`, which is reserved in WGSL.
         Attribute("kind"),
     ),
     uniforms=(Uniform("u_projection", "mat4"), Uniform("u_smooth", "f32")),
@@ -42,7 +42,7 @@ fn vertex(@builtin(vertex_index) index: u32, shape: Instance) -> Varying {
     let local = quad_corner(index) * 2.0 * (shape.size + vec2<f32>(params.u_smooth));
     let c = cos(shape.rotation);
     let s = sin(shape.rotation);
-    // shape.vert's mat2(c, s, -s, c) * local: from +x towards +y.
+    // Turned from +x towards +y.
     let rotated = vec2<f32>(c * local.x - s * local.y, s * local.x + c * local.y);
     var out: Varying;
     out.position = params.u_projection * vec4<f32>(rotated + shape.pos, 0.0, 1.0);
@@ -93,4 +93,4 @@ fn fragment(in: Varying) -> @location(0) vec4<f32> {
 }
 """,
 )
-"""A batch of rectangles, circles or capsules, as `shape.frag` draws them."""
+"""A batch of rectangles, circles or capsules, drawn in one call."""

@@ -26,7 +26,7 @@ class SpriteSheet:
 
     This class loads a sprite sheet image and can slice it into a grid of
     equal-sized frames. It uses Pillow for image manipulation, making it
-    independent of the rendering backend (Pygame or ModernGL).
+    independent of the rendering backend (pygame or wgpu).
 
     Example:
         factory = container.get(TextureFactory)

@@ -693,20 +693,17 @@ class Application:
             checksum: What `start_recording()` was given. The first frame
                 that sums up differently is logged, and is
                 `replay_controls.diverged_at`.
-            allow_store_mismatch: Play a replay recorded under the other
-                native store anyway. The default refuses, because such a
-                replay does not reproduce -- see the raise below. Pass
-                True to watch it regardless, which is reasonable for a
-                recording whose value is the inputs rather than the
-                outcome, and for a machine that cannot build the
-                extension.
+            allow_store_mismatch: Play a replay whose header names a store other
+                than the native one. The default refuses, because such a
+                replay does not reproduce. Pass True to watch it anyway,
+                for its inputs rather than its outcome.
 
         Returns:
             True if the replay was loaded and playback started.
 
         Raises:
             RuntimeError: If currently recording, or if the replay was
-                recorded under a different native store and
+                recorded on another store and
                 `allow_store_mismatch` is False.
         """
         return self._replay.load(path, allow_store_mismatch, restart, checksum)
