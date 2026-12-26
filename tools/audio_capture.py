@@ -38,6 +38,7 @@ import argparse
 import math
 import os
 import sys
+import time
 import wave
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -197,8 +198,31 @@ class Capture:
 FRAME_BYTES = 4
 """One stereo frame of 16-bit samples."""
 
+START_BUFFERS = 4
+"""Buffers the device writes before a tone that must be unbroken begins. What it
+does while it starts says nothing about how sounds are joined."""
+
 IDLE_POLLS = 4
 """Consecutive not-busy readings, 5 ms apart, that mean a channel is done."""
+
+
+def wait_until_running(output: Path, buffer: int, timeout: float = 10.0) -> None:
+    """Wait until the disk driver has written its first few buffers.
+
+    Args:
+        output: The file it writes to.
+        buffer: The mixer's buffer size, in samples.
+        timeout: Seconds to wait.
+
+    Raises:
+        RuntimeError: If it has not by then, so nothing is being captured.
+    """
+    wanted = START_BUFFERS * buffer * FRAME_BYTES
+    deadline = time.monotonic() + timeout
+    while not output.is_file() or output.stat().st_size < wanted:
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"the disk driver wrote nothing to {output}")
+        time.sleep(0.005)
 
 
 def _left_channel(path: Path) -> np.ndarray:
@@ -410,6 +434,7 @@ def capture_tone_loop(
     pygame.mixer.init(frequency=RATE, size=-16, channels=2, buffer=buffer)
     segment = _tone()
     sound = pygame.mixer.Sound(buffer=segment.tobytes())
+    wait_until_running(output, buffer)
 
     channel = pygame.mixer.Channel(0)
     channel.play(sound)
