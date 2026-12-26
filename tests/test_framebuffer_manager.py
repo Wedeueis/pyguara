@@ -251,3 +251,24 @@ class TestScale:
             manager.declare("half", dtype="f1")
         with pytest.raises(ValueError, match="above zero"):
             manager.declare("none", dtype="f1", scale=0)
+
+
+class TestDeclaringAScale:
+    @pytest.mark.parametrize("scale", [0.0, -1.0, float("inf"), float("nan")])
+    def test_one_that_is_no_size_is_refused(self, scale: float) -> None:
+        with pytest.raises(ValueError, match="scale"):
+            make_manager().declare("bloom", dtype="f2", scale=scale)
+
+    def test_one_that_came_too_late_is_refused(self) -> None:
+        manager = make_manager()
+        manager.get_or_create("bloom")
+        with pytest.raises(ValueError, match="already exists"):
+            manager.declare("bloom", dtype="f1", scale=0.5)
+        manager.declare("bloom", dtype="f1")
+
+    def test_one_made_in_pixels_takes_no_notice_of_it(self) -> None:
+        manager = make_manager()
+        made = manager.get_or_create("bloom", width=64, height=32)
+        manager.declare("bloom", dtype="f1", scale=0.5)
+        manager.resize_all(400, 300)
+        assert (made.width, made.height) == (64, 32)

@@ -421,8 +421,10 @@ class Timeline:
                 return True
 
             remaining = leftover
-            if not self._advance_index():
-                return False
+            if not self._advance_index() or self._run != run:
+                # Finished. If `on_complete` started it again, the time that
+                # is left belongs to the run that ended.
+                return self._running
 
         return True
 

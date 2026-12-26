@@ -100,6 +100,10 @@ class TestList:
         assert len(result["indexed"]) == 1
         assert result["indexed_total"] == 2
 
+    def test_a_limit_of_none_lists_none(self, ops, session) -> None:
+        result = call(ops, session, operation="list", limit=0).result
+        assert result["indexed"] == [] and result["indexed_total"] == 2
+
     def test_the_result_is_json(self, ops, session) -> None:
         json.dumps(call(ops, session, operation="list").result)
 

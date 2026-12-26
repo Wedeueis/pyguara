@@ -135,11 +135,13 @@ class FramebufferManager:
 
         Raises:
             ValueError: If `name` was already declared as a different format or
-                scale, or already exists in another format, or `scale` is not
-                above zero.
+                scale, or already exists in another, or `scale` is not a
+                finite number above zero.
         """
-        if not scale > 0:
-            raise ValueError(f"a framebuffer's scale is above zero, not {scale}")
+        if not (scale > 0 and math.isfinite(scale)):
+            raise ValueError(
+                f"a framebuffer's scale is a finite number above zero, not {scale}"
+            )
         existing = self._framebuffers.get(name)
         if existing is not None:
             self._reject_conflict(existing, None, None, None, dtype)
@@ -156,6 +158,17 @@ class FramebufferManager:
             raise ValueError(
                 f"Framebuffer '{name}' is already declared at scale "
                 f"{self._scales.get(name, 1.0)}, not {scale}."
+            )
+
+        if (
+            existing is not None
+            and None in self._asked[name]
+            and self._scales.get(name, 1.0) != scale
+        ):
+            raise ValueError(
+                f"Framebuffer '{name}' already exists at the viewport's size, so "
+                f"scale {scale} comes too late. Declare it before anything asks "
+                "for it."
             )
 
         self._declared[name] = dtype

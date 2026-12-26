@@ -192,8 +192,10 @@ class PrefabLoader:
             )
         extends = raw.get("extends") or None
         tags = _given(raw, "tags", [])
-        if not isinstance(tags, list):
-            raise ValueError(f"Prefab '{source_path}': \"tags\" must be a list")
+        if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
+            raise ValueError(
+                f"Prefab '{source_path}': \"tags\" must be a list of strings"
+            )
 
         # Parse children
         children = self._parse_children(_given(raw, "children", []), source_path)

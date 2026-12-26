@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import gc
 import json
 import pickle
+import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Set, Tuple  # noqa: UP035 - bare ones are tested
@@ -147,6 +149,26 @@ class TestWhatIsInherited:
             library.resolver(prefabs.get)("v")
 
 
+class TestTags:
+    def test_an_entity_has_the_tags_of_everything_it_is_made_from(
+        self, world: EntityManager, registry: ComponentRegistry
+    ) -> None:
+        prefabs = {
+            "a.json": PrefabData("a", tags=["beast"]),
+            "b.json": PrefabData(
+                "b", extends="a.json", tags=["boss"], children=[PrefabChild("c.json")]
+            ),
+            "c.json": PrefabData("c", tags=["crown"]),
+        }
+        factory = PrefabFactory(world, registry, prefabs.get)
+        boss = factory.create(prefabs["b.json"])
+        (crown,) = (e for e in world.get_all_entities() if e is not boss)
+        assert (boss.tags, crown.tags) == ({"beast", "boss"}, {"crown"})
+
+        boss.tags.add("dead")
+        assert factory.create(prefabs["b.json"]).tags == {"beast", "boss"}
+
+
 class TestSpawning:
     def test_a_batch_is_whole_or_not_there(
         self, world: EntityManager, registry: ComponentRegistry
@@ -197,6 +219,22 @@ class TestTheCache:
         cache.invalidate(base)
         assert spawned() == "two"
         assert made == ["top", "top"]
+
+    def test_data_read_again_is_not_kept_as_it_was(
+        self, world: EntityManager, registry: ComponentRegistry, tmp_path: Path
+    ) -> None:
+        base = _write(tmp_path, "base")
+        top = _write(tmp_path, "top", extends=base)
+        cache = PrefabCache()
+        factory = PrefabFactory(world, registry, cache.load)
+        old = []
+        for _ in range(5):
+            assert factory.create_from_path(top) is not None
+            old += [weakref.ref(cache.load(path)) for path in (base, top)]
+            cache.invalidate(base)
+            cache.invalidate(top)
+        gc.collect()
+        assert [ref() for ref in old] == [None] * 10
 
     def test_a_variant_is_worked_out_once_until_what_it_uses_changes(
         self, tmp_path: Path

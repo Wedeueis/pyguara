@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from pyguara.di.container import DIContainer
+from pyguara.di.exceptions import ServiceNotFoundException
 from pyguara.ecs.manager import EntityManager
 from pyguara.log import get_logger
 from pyguara.studio.agent.journal import Journal
@@ -207,8 +208,8 @@ class StudioAttachment:
 
             scene = self._container.get(SceneManager).current_scene
             scene_name = scene.name if scene is not None else None
-        except Exception:  # pragma: no cover - a container with no manager
-            pass
+        except ServiceNotFoundException:  # pragma: no cover
+            logger.debug("The container has no scene manager, so no scene's name")
 
         # What the person set in the editor outlives the scene it was set in.
         previous = self._session

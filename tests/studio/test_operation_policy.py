@@ -18,7 +18,7 @@ from pyguara.studio.commands.base import EditError
 from pyguara.studio.commands.entity import DuplicateEntity, SetEnabled, SetField
 from pyguara.studio.model.values import decode
 from pyguara.studio.ops.builtin import default_registry
-from pyguara.studio.ops.registry import OperationRegistry, RiskClass
+from pyguara.studio.ops.registry import Operation, OperationRegistry, RiskClass
 from pyguara.studio.ops.run import MAX_FRAMES
 from pyguara.studio.session import ApprovalMode, EditorMode, StudioSession
 
@@ -387,6 +387,24 @@ class TestResourcePaths:
         assert result.ok, result.error
         assert result.result["data"] == {"hp": 3}
 
+    def test_a_path_starts_from_the_project_not_from_the_shell(
+        self,
+        ops: OperationRegistry,
+        session: StudioSession,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        elsewhere = tmp_path / "elsewhere" / "assets"
+        elsewhere.mkdir(parents=True)
+        (elsewhere / "hero.json").write_text("{}", encoding="utf-8")
+        monkeypatch.chdir(elsewhere.parent)
+        for _ in range(2):
+            result = _invoke(
+                ops, session, "resources", operation="preview", name="assets/hero.json"
+            )
+            assert result.ok, result.error
+            assert result.result["data"] == {"hp": 3}
+
     def test_an_indexed_file_is_read_wherever_it_is(
         self, ops: OperationRegistry, session: StudioSession, tmp_path: Path
     ) -> None:
@@ -446,6 +464,26 @@ class TestPlaying:
             session.approve(queued)
         session.set_mode(EditorMode.EDIT)
         assert session.approve(queued).applied
+
+
+def test_a_refusal_names_the_verb_a_call_left_out(session: StudioSession) -> None:
+    ops = OperationRegistry()
+    ops.register(
+        Operation(
+            name="files",
+            summary="",
+            risk=RiskClass.WRITE_DISK,
+            parameters={
+                "type": "object",
+                "properties": {"operation": {"type": "string", "default": "save"}},
+            },
+            handler=lambda *_: None,
+            verb_risks={"save": RiskClass.WRITE_DISK},
+        )
+    )
+    session.set_approval_mode(ApprovalMode.ASK)
+    result = _invoke(ops, session, "files")
+    assert not result.ok and "'files save'" in result.error
 
 
 def test_a_duplicate_can_be_undone_and_redone(session: StudioSession) -> None:

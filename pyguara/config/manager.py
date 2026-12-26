@@ -977,5 +977,7 @@ def _type_mismatch(section: Any, setting: str, value: Any) -> str | None:
         return type_names(declared)
     # What a file spells another way, a caller must give as it is. An int is
     # a number to both.
-    fits = type(typed) is type(value) or (declared is float and type(value) is int)
+    fits = type(typed) is type(value) or (
+        type(value) is int and float in (declared, *get_args(declared))
+    )
     return None if fits else type_names(declared)

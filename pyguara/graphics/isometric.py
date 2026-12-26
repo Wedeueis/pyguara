@@ -43,14 +43,17 @@ class IsometricGrid:
         """Reject sizes that cannot be projected.
 
         Raises:
-            ValueError: If the diamond has no size, or a step goes down.
+            ValueError: If the diamond has no size, a step goes down, or one of
+                them is not a finite number.
         """
-        if self.tile_width <= 0 or self.tile_height <= 0:
+        if not (0 < self.tile_width < math.inf and 0 < self.tile_height < math.inf):
             raise ValueError(
                 f"a tile must have a size, not {self.tile_width}x{self.tile_height}"
             )
-        if self.step_height < 0:
-            raise ValueError(f"step_height must not be negative: {self.step_height}")
+        if not 0 <= self.step_height < math.inf:
+            raise ValueError(
+                f"step_height must be zero or more, and finite: {self.step_height}"
+            )
 
     def to_world(self, x: float, y: float, height: float = 0.0) -> Vector2:
         """Return the world position of a point on the grid.
@@ -108,8 +111,10 @@ class IsometricGrid:
         # height only ever makes it reach further up.
         furthest = math.ceil(level - 1)
         nearest = math.floor(level + 1 + max_height * self.step_height / half_height)
+        # Two columns side by side, or three where a middle one's centre is.
+        diagonals = range(math.ceil(across - 1), math.floor(across + 1) + 1)
         for depth in range(nearest, furthest - 1, -1):
-            for diagonal in {math.floor(across), math.ceil(across)}:
+            for diagonal in diagonals:
                 if (depth + diagonal) % 2:
                     continue
                 cell = ((depth + diagonal) // 2, (depth - diagonal) // 2)

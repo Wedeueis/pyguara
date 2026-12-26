@@ -85,6 +85,8 @@ class QuickSaver:
         self._failed_in_a_row: dict[str, int] = {}
         self._writing: _Pending | None = None
         self._closed = False
+        # Whether the worker has ended, and will attempt nothing more.
+        self._stopped = False
         # Each flush starts a round, and is owed one attempt at every value
         # that was waiting. A round number, unlike a flag, is not cleared by
         # another thread's flush ending first.
@@ -132,8 +134,11 @@ class QuickSaver:
 
         Returns:
             True if everything was written, False on a timeout or a failed write.
+            Once closed, it says so at once, of what was asked for before.
         """
         with self._condition:
+            if self._stopped:
+                return not self._pending
             self._round += 1
             this_round = self._round
             self._condition.notify_all()
@@ -196,6 +201,7 @@ class QuickSaver:
                 while True:
                     key, wait = self._next_due(time.monotonic())
                     if self._closed and self._settled(self._round):
+                        self._stopped = True
                         return
                     if key is not None:
                         break

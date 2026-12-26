@@ -89,6 +89,23 @@ def _fields_of(row_type: type) -> dict[str, _Field]:
     return fields
 
 
+def _saved_array(name: str, value: Any, dtype: np.dtype[Any]) -> NDArray[Any]:
+    """Return a copy of what a save has for a column, as the column's type.
+
+    Raises:
+        ValueError: If that would change a value: 1.5 to a whole number, 256
+            to a byte, or text to a number.
+    """
+    given = np.array(value)
+    kinds = "biuf"[: "biuf".index(dtype.kind) + 1]
+    fits = not given.size or given.dtype.kind in kinds
+    made = given.astype(dtype) if fits else given
+    # A float is rounded to what the column holds, and that is no mistake.
+    if not fits or (dtype.kind != "f" and not np.array_equal(made, given)):
+        raise ValueError(f"{name} holds {dtype} in a table; that is not {given.dtype}")
+    return made
+
+
 class Table[T]:
     """Rows of one dataclass, each field a NumPy array.
 
@@ -392,7 +409,7 @@ class Table[T]:
             TypeError: If a field that has no default is missing.
         """
         try:
-            ids = np.array(data["ids"], dtype=np.int64).reshape(-1)
+            ids = _saved_array("ids", data["ids"], np.dtype(np.int64)).reshape(-1)
             next_id = int(data["next_id"])
             columns = {
                 name: value
@@ -410,7 +427,7 @@ class Table[T]:
             )
         try:
             arrays = {
-                name: np.asarray(value, dtype=self._fields[name].dtype).reshape(
+                name: _saved_array(name, value, self._fields[name].dtype).reshape(
                     self._fields[name].shape(ids.size)
                 )
                 for name, value in columns.items()

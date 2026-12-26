@@ -9,7 +9,8 @@ loaded from `.prefab` / `.prefab.json` / `.prefab.yaml` files.
 
 1. **`PrefabData`** (`pyguara.prefabs.types`) — the template: a `name`, a
    `components` dict (`{ComponentName: {field: value}}`), an optional
-   `extends` path, an optional `children` list, `tags`, and a `version`.
+   `extends` path, an optional `children` list, `tags`, which the entity gets
+   as its `Entity.tags`, and a `version`.
 2. **`ComponentRegistry`** (`pyguara.prefabs.registry`) — maps a component
    *name* to its class so `{"Transform": {...}}` can be turned into a
    `Transform` instance. Each application has its own, exposed through DI as

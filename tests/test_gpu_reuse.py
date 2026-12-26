@@ -114,6 +114,13 @@ def test_more_glyphs_than_pages_are_kept_for_still_draw(frame: GpuFrame) -> None
 # -- textures --------------------------------------------------------------
 
 
+def test_a_page_of_glyphs_is_no_texture_to_write_to(frame: GpuFrame) -> None:
+    page = frame.gpu.create_texture(4, 4) + 1
+    frame.text("a", 0, 0, WHITE, 20)
+    with pytest.raises(KeyError):
+        frame.gpu.update_texture(page, 1, 1, bytes(4))
+
+
 def test_shapes_outlive_a_texture_freed_from_their_run(frame: GpuFrame) -> None:
     texture = frame.gpu.create_texture(8, 8, b"\xff\x00\x00\xff" * 64)
     frame.gpu.rect(0, 0, 8, 8, 0, 255, 0, 255)

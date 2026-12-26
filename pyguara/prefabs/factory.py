@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import difflib
+import weakref
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -28,10 +29,13 @@ logger = get_logger(__name__)
 
 
 class _Flattened(NamedTuple):
-    """A prefab with `extends` applied, and what it was worked out from."""
+    """A prefab with `extends` applied, and what it was worked out from.
 
-    source: PrefabData
-    chain: list[tuple[str, PrefabData | None]]
+    It keeps none of that alive, so a file read again leaves nothing behind.
+    """
+
+    source: weakref.ref[PrefabData]
+    chain: list[tuple[str, weakref.ref[PrefabData]]]
     result: PrefabData
 
 
@@ -74,7 +78,7 @@ class PrefabFactory:
         self._entity_manager = entity_manager
         self._registry = component_registry
         self._prefab_resolver = prefab_resolver
-        # By the id of the prefab each was made from, which it keeps alive.
+        # By the id of the prefab each was made from, and gone when that is.
         self._flattened: dict[int, _Flattened] = {}
 
     def set_prefab_resolver(self, resolver: Callable[[str], PrefabData | None]) -> None:
@@ -144,6 +148,7 @@ class PrefabFactory:
         # Create entity
         entity = self._entity_manager.create_entity(entity_id)
         built.append(entity)
+        entity.tags.update(whole.tags)
 
         # Add prefab metadata component
         entity.add_component(
@@ -436,20 +441,27 @@ class PrefabFactory:
         resolver = self._prefab_resolver
         if (
             known is not None
+            and known.source() is prefab
             and resolver is not None
-            and all(resolver(path) is data for path, data in known.chain)
+            and all(resolver(path) is data() for path, data in known.chain)
         ):
             return known.result
-        chain: list[tuple[str, PrefabData | None]] = []
+        chain: list[tuple[str, weakref.ref[PrefabData]]] = []
+        lasting = is_frozen(prefab)
 
         def follow(path: str) -> PrefabData | None:
+            nonlocal lasting
             data = resolver(path) if resolver is not None else None
-            chain.append((path, data))
+            if data is not None:
+                lasting = lasting and is_frozen(data)
+                chain.append((path, weakref.ref(data)))
             return data
 
         result = flatten(prefab, follow if resolver is not None else None)
-        if is_frozen(prefab) and all(d is not None and is_frozen(d) for _, d in chain):
-            self._flattened[id(prefab)] = _Flattened(prefab, chain, result)
+        if lasting:
+            key, flattened = id(prefab), self._flattened
+            source = weakref.ref(prefab, lambda _: flattened.pop(key, None))
+            flattened[key] = _Flattened(source, chain, result)
         return result
 
     def _create_children(

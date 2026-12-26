@@ -759,7 +759,8 @@ class Application:
                 continue
 
             if isinstance(event, WindowFocusEvent):
-                if not event.focused:
+                # What a replay holds down, the recording lets go of.
+                if not event.focused and self._replay.controls is None:
                     self._input_manager.release_all()
                 self._event_dispatcher.dispatch(event)
                 continue
