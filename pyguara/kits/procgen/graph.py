@@ -7,7 +7,6 @@ plain uniform scatter; `poisson.py` scatters with a minimum spacing.
 
 from __future__ import annotations
 
-import math
 from collections.abc import Sequence
 
 from pyguara.common.random import RandomStream
@@ -41,7 +40,7 @@ def build_graph(
     """Connect `points` into a graph: a spanning tree plus a few loop edges.
 
     First builds a minimum spanning tree by Euclidean distance (Prim's
-    algorithm), guaranteeing every point is reachable from every other --
+    algorithm, quadratic in the points), guaranteeing every point is reachable from every other --
     the shape a roguelike level graph, RTS influence graph, or TD path
     network all need. Then rolls each remaining pair independently at
     `extra_edge_chance` to add loops, optionally restricted to pairs
@@ -69,22 +68,16 @@ def build_graph(
     if n < 2:
         return []
 
-    in_tree = {0}
+    # Each point still outside the tree, with its shortest edge to a point
+    # inside. Equal lengths go to the lower tree point, then the lower outside.
+    nearest = {j: (points[0].distance_to(points[j]), 0) for j in range(1, n)}
     tree_edges: list[Edge] = []
-    while len(in_tree) < n:
-        best: Edge | None = None
-        best_distance = math.inf
-        for i in sorted(in_tree):
-            for j in range(n):
-                if j in in_tree:
-                    continue
-                distance = points[i].distance_to(points[j])
-                if distance < best_distance:
-                    best_distance = distance
-                    best = (i, j)
-        assert best is not None  # n >= 2 and in_tree != full set here
-        tree_edges.append((min(best), max(best)))
-        in_tree.add(best[1])
+    while nearest:
+        _, i, j = min((*link, j) for j, link in nearest.items())
+        del nearest[j]
+        tree_edges.append((min(i, j), max(i, j)))
+        for other, link in nearest.items():
+            nearest[other] = min(link, (points[j].distance_to(points[other]), j))
 
     tree_edge_set = set(tree_edges)
     candidates: list[tuple[float, Edge]] = []

@@ -106,7 +106,9 @@ in an otherwise minimal kit, and it takes evolution trees out of the "needs an
 item model" column entirely.
 
 `take()` updates the record **before** running the closure, so an upgrade that
-scales with its own stack count sees the take it is part of.
+scales with its own stack count sees the take it is part of. It raises
+`ValueError` for one that is not eligible, so a card clicked twice is a bug you
+see rather than a second take.
 
 ## The pickup magnet
 

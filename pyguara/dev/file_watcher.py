@@ -99,14 +99,19 @@ class PollingFileWatcher:
         self._poll_interval = poll_interval
         self._watched_files: dict[str, WatchedFile] = {}
         self._callbacks: dict[str, list[ChangeCallback]] = {}
-        self._running = False
         self._thread: threading.Thread | None = None
+        # Set to end the thread it was given to. Each start makes its own, so
+        # a thread still in a callback when it was stopped cannot be revived.
+        self._stop: threading.Event | None = None
         self._lock = threading.Lock()
+        # Held while files are compared with what was last seen, so that two
+        # checks at once do not both report one change.
+        self._compare_lock = threading.Lock()
 
     @property
     def is_running(self) -> bool:
         """Check if the watcher is running."""
-        return self._running
+        return self._stop is not None
 
     @property
     def watched_count(self) -> int:
@@ -213,54 +218,63 @@ class PollingFileWatcher:
 
     def start(self) -> None:
         """Start the file watching thread."""
-        if self._running:
+        if self._stop is not None:
             return
 
-        self._running = True
-        self._thread = threading.Thread(target=self._poll_loop, daemon=True)
+        self._stop = threading.Event()
+        self._thread = threading.Thread(
+            target=self._poll_loop,
+            args=(self._stop,),
+            name="pyguara-file-watcher",
+            daemon=True,
+        )
         self._thread.start()
 
         logger.info("File watcher started")
 
     def stop(self) -> None:
-        """Stop the file watching thread."""
-        self._running = False
-        if self._thread:
-            self._thread.join(timeout=2.0)
-            self._thread = None
+        """Stop the file watching thread, waiting for a callback it is in.
+
+        A callback may call it. Does nothing if the watcher is not running.
+        """
+        if self._stop is None:
+            return
+        self._stop.set()
+        self._stop = None
+        thread, self._thread = self._thread, None
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
 
         logger.info("File watcher stopped")
 
     def check_now(self) -> list[str]:
         """Check all watched files for changes and fire their callbacks.
 
-        Intended for the polling thread or a single-threaded manual caller.
-        The watch set is snapshotted under the lock, and callbacks fire with
-        the lock released, so a callback may call back into the watcher
-        (`watch()`, `unwatch()`, `watched_count`).
+        Safe from any thread, the polling one included: a change is reported
+        to one caller. Callbacks fire with no lock held, so a callback may
+        call back into the watcher (`watch()`, `unwatch()`, `watched_count`).
 
         Returns:
             List of changed file paths.
         """
-        with self._lock:
-            snapshot = list(self._watched_files.items())
+        with self._compare_lock:
+            with self._lock:
+                snapshot = list(self._watched_files.items())
+            changed = [path for path, watched in snapshot if watched.has_changed()]
 
-        changed: list[str] = []
-        for path, watched in snapshot:
-            if watched.has_changed():
-                changed.append(path)
-                self._notify_change(path)
+        for path in changed:
+            self._notify_change(path)
 
         return changed
 
-    def _poll_loop(self) -> None:
-        """Poll files for changes in a loop (runs in thread)."""
-        while self._running:
+    def _poll_loop(self, stop: threading.Event) -> None:
+        """Poll files for changes until told to stop (runs in thread)."""
+        while not stop.is_set():
             try:
                 self.check_now()
             except Exception as e:
                 logger.exception(e, "File watcher poll cycle failed; continuing")
-            time.sleep(self._poll_interval)
+            stop.wait(self._poll_interval)
 
     def _notify_change(self, path: str) -> None:
         """Notify callbacks of a file change.

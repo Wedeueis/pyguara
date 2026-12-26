@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from pyguara.ecs.manager import EntityManager
 from pyguara.events.dispatcher import EventDispatcher
 from pyguara.kits.effects import (
@@ -327,3 +329,60 @@ def test_expiring_one_effect_does_not_skip_ticking_the_next(
     assert expiring not in container.effects
     assert survives in container.effects
     assert survives.ticks == 1
+
+
+class _Watching(Effect):
+    """Listens for as long as it is on somebody."""
+
+    def __init__(self, log: list[str]) -> None:
+        super().__init__(duration=100.0)
+        self.log = log
+        self.ticks = 0
+
+    def on_remove(self, entity_id: str, dispatcher: EventDispatcher) -> None:
+        self.log.append(entity_id)
+
+    def update(self, dt: float) -> None:
+        super().update(dt)
+        self.ticks += 1
+
+
+@pytest.mark.parametrize("how", ["entity", "container", "system"])
+def test_an_effect_ends_with_what_it_is_on(how: str) -> None:
+    manager = EntityManager()
+    dispatcher = EventDispatcher()
+    system = EffectSystem(manager, dispatcher)
+    entity = manager.create_entity("hero")
+    container = entity.add_component(EffectContainer())
+    log: list[str] = []
+    for _ in range(2):
+        add_effect(dispatcher, entity.id, container, _Watching(log))
+
+    if how == "entity":
+        manager.remove_entity(entity.id)
+    elif how == "container":
+        entity.remove_component(EffectContainer)
+    else:
+        system.cleanup()
+
+    assert log == ["hero", "hero"]
+    assert container.effects == []
+
+
+def test_an_effect_removed_by_another_is_not_ticked() -> None:
+    manager = EntityManager()
+    dispatcher = EventDispatcher()
+    system = EffectSystem(manager, dispatcher)
+    entity = manager.create_entity("hero")
+    container = entity.add_component(EffectContainer())
+    last = _Watching([])
+
+    class Fatal(Effect):
+        def update(self, dt: float) -> None:
+            manager.remove_entity(entity.id)
+
+    add_effect(dispatcher, entity.id, container, Fatal())
+    add_effect(dispatcher, entity.id, container, last)
+    system.update(1 / 60)
+
+    assert last.ticks == 0

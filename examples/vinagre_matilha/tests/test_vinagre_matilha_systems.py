@@ -58,7 +58,7 @@ CELL_SIZE = 32.0
 def _flanker(em: EntityManager, pos: Vector2, **agent_kwargs) -> Entity:
     entity = em.create_entity()
     entity.add_component(Transform(position=pos))
-    entity.add_component(PackMember(role=PackRole.FLANKER, dog_id=entity.id))
+    entity.add_component(PackMember(role=PackRole.FLANKER, member_id=entity.id))
     entity.add_component(DogState())
     entity.add_component(FlockingAgent(**agent_kwargs))
     # As `level_builder._create_dog` does: the neighbour count comes from the
@@ -100,7 +100,7 @@ class _PackTick:
 def _vanguard(em: EntityManager, pos: Vector2) -> Entity:
     entity = em.create_entity()
     entity.add_component(Transform(position=pos))
-    entity.add_component(PackMember(role=PackRole.VANGUARD, dog_id=entity.id))
+    entity.add_component(PackMember(role=PackRole.VANGUARD, member_id=entity.id))
     entity.add_component(DogState())
     return entity
 

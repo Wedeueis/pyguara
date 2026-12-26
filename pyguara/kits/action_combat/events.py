@@ -37,6 +37,7 @@ class DamageDealt:
         damage_type: What kind of damage this was.
         is_critical: Whether the critical multiplier was applied.
         killed: Whether this hit brought `target`'s `Health.current` to 0.
+            A hit on something already dead did not.
     """
 
     target: str

@@ -108,11 +108,14 @@ class SpawnDirector:
         self._elapsed = 0.0
         self._scheduled: list[_ScheduledWave] = []
         self._schedule_sequence = 0
-        self._waves: deque[Wave] = deque()
+        # Each with the time it joined the queue, which is the earliest it
+        # can start.
+        self._waves: deque[tuple[float, Wave]] = deque()
         self._active_wave: Wave | None = None
         self._active_entries: deque[SpawnEntry] = deque()
-        self._wave_delay_remaining = 0.0
-        self._pacing_remaining = 0.0
+        # Seconds until the next entry may release: the wave's delay before
+        # its first, and its interval after each.
+        self._wait = 0.0
 
     @property
     def elapsed(self) -> float:
@@ -131,7 +134,7 @@ class SpawnDirector:
             wave: Released only once every wave ahead of it has fully
                 released its own entries.
         """
-        self._waves.append(wave)
+        self._waves.append((self._elapsed, wave))
 
     def schedule_at(self, time: float, wave: Wave) -> None:
         """Queue `wave` when the director's clock passes `time`.
@@ -152,55 +155,45 @@ class SpawnDirector:
     def update(self, dt: float) -> None:
         """Advance the clock and release as many entries as the gates allow.
 
+        A long step releases what the same time in short steps would have:
+        what one wait leaves of `dt` goes to the next. Time spent held at the
+        alive cap is not saved up.
+
         Args:
             dt: Seconds since the last call.
         """
         self._elapsed += dt
         self._queue_due_waves()
 
-        # Looping rather than handling one wave per call: a wave that
-        # finishes draining mid-tick (interval=0) must let the next queued
-        # wave start releasing the same tick too, not wait for a whole
-        # extra update() -- each gate below is its own independent
-        # countdown, so re-entering the loop for a fresh wave and reusing
-        # the same dt against its own delay_before is exactly consistent
-        # with how a single wave's gates already work.
+        left = dt
         while True:
             if self._active_wave is None:
                 if not self._waves:
                     return
-                self._active_wave = self._waves.popleft()
+                joined, self._active_wave = self._waves.popleft()
+                left = min(left, self._elapsed - joined)
                 self._active_entries = deque(self._active_wave.entries)
-                self._wave_delay_remaining = self._active_wave.delay_before
-                self._pacing_remaining = 0.0
+                self._wait = self._active_wave.delay_before
 
-            if self._wave_delay_remaining > 0:
-                self._wave_delay_remaining -= dt
-                if self._wave_delay_remaining > 0:
-                    return
+            if self._wait > left:
+                self._wait -= left
+                return
+            left -= self._wait
+            self._wait = 0.0
 
-            if self._pacing_remaining > 0:
-                self._pacing_remaining -= dt
-                if self._pacing_remaining > 0:
-                    return
-
-            while self._active_entries:
-                if self._at_capacity():
-                    return  # Wait for something already out to die.
-
-                entry = self._active_entries.popleft()
-                entry.factory()
-
-                self._pacing_remaining = self._active_wave.interval
-                if self._pacing_remaining > 0:
-                    return  # Respect pacing before attempting the next entry.
-
-            self._active_wave = None
+            if not self._active_entries:
+                self._active_wave = None
+            elif self._at_capacity():
+                return  # Wait for something already out to die.
+            else:
+                self._active_entries.popleft().factory()
+                self._wait = self._active_wave.interval
 
     def _queue_due_waves(self) -> None:
         """Move every scheduled wave whose time has come onto the queue."""
         while self._scheduled and self._scheduled[0].time <= self._elapsed:
-            self._waves.append(self._scheduled.pop(0).wave)
+            due = self._scheduled.pop(0)
+            self._waves.append((due.time, due.wave))
 
     def _at_capacity(self) -> bool:
         """Whether the alive cap is holding releases back right now."""

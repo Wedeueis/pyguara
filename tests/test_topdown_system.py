@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
+import pytest
+
 from pyguara.common.components import Transform
 from pyguara.common.spatial import SpatialHash
 from pyguara.common.types import Vector2
@@ -250,3 +252,60 @@ def test_a_crowd_separates_the_same_way_in_every_process() -> None:
         for seed in ("1", "2", "3", "4")
     }
     assert len(results) == 1
+
+
+def _separated(engine: object, *actors: tuple[str, float, float]) -> list[Transform]:
+    """Run separation once over `(id, x, radius)` actors and return them."""
+    manager = EntityManager()
+    index: SpatialHash[str] = SpatialHash()
+    system = TopDownSystem(manager, engine, index)  # type: ignore[arg-type]
+    transforms = []
+    for actor_id, x, radius in actors:
+        entity = manager.create_entity(actor_id)
+        transforms.append(entity.add_component(Transform(position=Vector2(x, 0))))
+        entity.add_component(TopDownBody(separation_radius=radius))
+        entity.add_component(SpatialTracked())
+        index.insert(actor_id, Vector2(x, 0))
+    system.update(1 / 60)
+    return transforms
+
+
+@pytest.mark.parametrize("radii", [(5.0, 60.0), (60.0, 5.0)])
+def test_a_small_actor_and_a_large_one_part_whichever_comes_first(
+    radii: tuple[float, float],
+) -> None:
+    a, b = _separated(
+        _unobstructed_engine(), ("a", 0.0, radii[0]), ("b", 30.0, radii[1])
+    )
+
+    assert a.position.x == pytest.approx(-17.5)
+    assert b.position.x == pytest.approx(47.5)
+
+
+class _WallAt:
+    """Solid from an x on, as far as a given width."""
+
+    def __init__(self, x: float, width: float = 1000.0) -> None:
+        self._x, self._width = x, width
+
+    def overlap_box(
+        self, centre: Vector2, half: Vector2, **options: object
+    ) -> str | None:
+        inside = (
+            self._x < centre.x + half.x and centre.x - half.x < self._x + self._width
+        )
+        return "wall" if inside else None
+
+
+def test_an_actor_is_not_pushed_into_a_wall() -> None:
+    # Boxes reach 12 from their centres, so the wall leaves b four pixels.
+    a, b = _separated(_WallAt(46.0), ("a", 0.0, 30.0), ("b", 30.0, 30.0))
+
+    assert b.position.x == 34.0
+    assert a.position.x == -15.0
+
+
+def test_nor_over_a_thin_one() -> None:
+    a, b = _separated(_WallAt(46.0, 2.0), ("a", 0.0, 100.0), ("b", 30.0, 100.0))
+
+    assert b.position.x == 34.0

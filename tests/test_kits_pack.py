@@ -25,9 +25,9 @@ from pyguara.kits.pack import (
 
 
 def test_pack_member_carries_role_and_id() -> None:
-    member = PackMember(role=PackRole.FLANKER, dog_id="dog-3")
+    member = PackMember(role=PackRole.FLANKER, member_id="dog-3")
     assert member.role is PackRole.FLANKER
-    assert member.dog_id == "dog-3"
+    assert member.member_id == "dog-3"
 
 
 # ========== command ==========

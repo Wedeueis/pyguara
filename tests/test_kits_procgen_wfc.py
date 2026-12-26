@@ -168,22 +168,22 @@ _GOLDENS: list[tuple[str, dict[str, object], int, str, str]] = [
         "4way_8x8",
         {"width": 8, "height": 8, "states": _TERRAIN, "rules": _terrain_rules(_DIRS4)},
         1,
-        "026c08f41bd5fcb4",
-        "5406b754d2f19ec9",
+        "c4f6f23248e0c53f",
+        "46025517c6703966",
     ),
     (
         "4way_8x8_other_seed",
         {"width": 8, "height": 8, "states": _TERRAIN, "rules": _terrain_rules(_DIRS4)},
         2,
-        "818cc77ae86fab04",
-        "a638475d09d0e569",
+        "c04d53ed0ff84c72",
+        "7bcc37edfada9275",
     ),
     (
         "4way_oblong",
         {"width": 12, "height": 9, "states": _TERRAIN, "rules": _terrain_rules(_DIRS4)},
         7,
-        "ac145d8deeac46dc",
-        "8811af935365a710",
+        "586da72a5aed2887",
+        "ed8b2ee101043b87",
     ),
     (
         "8way",
@@ -195,8 +195,8 @@ _GOLDENS: list[tuple[str, dict[str, object], int, str, str]] = [
             "neighbor_fn": neighbors8,
         },
         3,
-        "321a249656cc6f95",
-        "cbe3a227967f71da",
+        "b5a19aea3cbd15f7",
+        "1707a0189fa9fc11",
     ),
     (
         "weighted",
@@ -208,8 +208,8 @@ _GOLDENS: list[tuple[str, dict[str, object], int, str, str]] = [
             "weights": {"water": 5.0, "rock": 0.2},
         },
         5,
-        "b2caca1b1257a660",
-        "283cb41c159956b3",
+        "4fb74a37ee7e14f9",
+        "3a01bec8a009516f",
     ),
     (
         "pinned",
@@ -221,36 +221,36 @@ _GOLDENS: list[tuple[str, dict[str, object], int, str, str]] = [
             "pinned": {(0, 0): "water", (9, 9): "rock"},
         },
         11,
-        "e9c98af0ec8c5b0a",
-        "40880264d2b8910f",
+        "fcc77cc9da677aa1",
+        "19bb392b6dfb0336",
     ),
     (
         "single_state",
         {"width": 6, "height": 6, "states": ["A"], "rules": []},
         1,
         "52bf2f7f085206e5",
-        "b55f01246d4598a8",
+        "140698b2c7507fe3",
     ),
     (
         "no_rules_at_all",
         {"width": 8, "height": 8, "states": _TERRAIN, "rules": []},
         4,
-        "25910fe97bd6a8f9",
-        "23158309fbd94d87",
+        "237f3872f284d5cc",
+        "eda9ec1f9538ae93",
     ),
     (
         "tall",
         {"width": 3, "height": 20, "states": _TERRAIN, "rules": _terrain_rules(_DIRS4)},
         9,
-        "99410c20a6b05305",
-        "cec0ed4c7de5abf6",
+        "489b4eedcee041e0",
+        "f527e49f78a12613",
     ),
     (
         "wide",
         {"width": 20, "height": 3, "states": _TERRAIN, "rules": _terrain_rules(_DIRS4)},
         9,
-        "17c668f0be7be93a",
-        "4339fada6cec701c",
+        "8890f910e40f863b",
+        "a35e0e466d6cfff7",
     ),
 ]
 
@@ -268,10 +268,9 @@ def test_a_seed_produces_the_grid_it_always_produced(
 ) -> None:
     """The ten shapes that between them exercise every selection path.
 
-    `tall` and `wide` are both here because the tie-break is row-major
-    (`y * width + x`) while the cell list is built column-major, so a
-    structure that accidentally ordered by the latter agrees with the
-    former on a square grid and disagrees on either oblong one.
+    `tall` and `wide` are both here because the cell list is built
+    column-major, so a tie-break that mixed up its axes would agree with it
+    on a square grid and disagree on either oblong one.
 
     `single_state` and `no_rules_at_all` are the degenerate ends: one
     where every cell starts decided and the heap must drain without
@@ -288,3 +287,47 @@ def test_a_seed_produces_the_grid_it_always_produced(
     # land the same grid while leaving the stream somewhere else, and a
     # caller drawing from `rng` afterwards would diverge.
     assert _state_digest(rng) == rng_digest
+
+
+def test_what_two_undecided_cells_rule_out_is_known_before_a_choice() -> None:
+    """Water and rock three apart leave one way through, and it is found.
+
+    No cell between them is decided when the grid starts, so propagating from
+    decided cells alone lets the first draw paint itself into a corner.
+    """
+    for seed in range(60):
+        grid = generate_wfc(
+            12,
+            12,
+            _TERRAIN,
+            _terrain_rules(_DIRS4),
+            RandomStream(seed),
+            pinned={(4, 6): "water", (7, 6): "rock"},
+            max_attempts=1,
+        )
+        assert [grid[(x, 6)] for x in range(4, 8)] == list(_TERRAIN)
+
+
+def test_a_rule_holds_whichever_cell_is_decided_first() -> None:
+    """The rule is only given from the west cell, and the east one is pinned."""
+    rules = [AdjacencyRule("a", "a", (1, 0)), AdjacencyRule("b", "b", (1, 0))]
+
+    grid = generate_wfc(
+        5, 1, ["a", "b"], rules, RandomStream(1), pinned={(4, 0): "b"}, max_attempts=1
+    )
+
+    assert set(grid.values()) == {"b"}
+
+
+def test_ties_are_not_broken_in_reading_order() -> None:
+    """A chain grown along x settles as often from the right as from the left."""
+    rules = [
+        AdjacencyRule(a, b, (1, 0)) for a, b in (("a", "a"), ("a", "b"), ("b", "b"))
+    ]
+    changes = []
+    for seed in range(200):
+        grid = generate_wfc(9, 1, ["a", "b"], rules, RandomStream(seed))
+        changes.append(sum(grid[(x, 0)] == "a" for x in range(9)))
+
+    # Left to right, half the grids would be "b" from the first cell on.
+    assert sum(changes) / len(changes) == pytest.approx(4.5, abs=0.6)

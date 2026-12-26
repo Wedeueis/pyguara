@@ -134,3 +134,15 @@ def test_contains_false_for_an_unoccupied_cell() -> None:
     reset(trail, [(0, 0), (1, 0)])
 
     assert contains(trail, (5, 5)) is False
+
+
+def test_an_empty_trail_starts_at_its_first_cell() -> None:
+    trail = Trail()
+    grow(trail)
+
+    advance(trail, (1, 1))
+    assert list(trail.positions) == [(1, 1)]
+    advance(trail, (2, 1))
+    advance(trail, (3, 1))
+
+    assert list(trail.positions) == [(3, 1), (2, 1)]

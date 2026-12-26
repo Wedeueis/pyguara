@@ -493,3 +493,42 @@ class TestKitBoundaries:
             and not module.startswith("pyguara.kits.progression")
         }
         assert other_kits == set()
+
+
+def test_pickups_are_collected_in_an_order_that_repeats() -> None:
+    class Backwards(SpatialHash[str]):
+        def query_radius(self, *args: object, **kwargs: object) -> list[str]:  # type: ignore[override]
+            return ["c", "a", "b"]
+
+    manager = EntityManager()
+    dispatcher = EventDispatcher()
+    collected: list[str] = []
+    dispatcher.subscribe(PickupCollected, lambda event: collected.append(event.pickup))
+    hero = manager.create_entity("hero")
+    hero.add_component(Transform())
+    hero.add_component(Magnet())
+    for name in "abc":
+        orb = manager.create_entity(name)
+        orb.add_component(Transform())
+        orb.add_component(Attracted())
+
+    MagnetSystem(manager, dispatcher, Backwards()).update(1 / 60)
+
+    assert collected == ["a", "b", "c"]
+
+
+def test_an_upgrade_that_is_not_on_offer_cannot_be_taken() -> None:
+    applied: list[str] = []
+    whip = Upgrade("whip", applied.append)
+    evolved = Upgrade("evolved", applied.append, requires={"whip": 1})
+    record = UpgradeRecord()
+
+    with pytest.raises(ValueError, match="'evolved' cannot be taken"):
+        take(record, evolved, "hero")
+    take(record, whip, "hero")
+    with pytest.raises(ValueError, match="'whip' cannot be taken"):
+        take(record, whip, "hero")
+    take(record, evolved, "hero")
+
+    assert record.taken == {"whip": 1, "evolved": 1}
+    assert applied == ["hero", "hero"]

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from pyguara.common.modifiers import ModifiableValue, Modifier, ModifierType
 from pyguara.ecs.manager import EntityManager
 from pyguara.kits.stats import (
@@ -129,3 +131,13 @@ def test_stat_block_attaches_to_an_entity() -> None:
 
     assert entity.has_component(StatBlock)
     assert get_stat(entity.get_component(StatBlock), "hp") == 100.0
+
+
+@pytest.mark.parametrize("scaling", [0.0, -5.0, float("nan")])
+@pytest.mark.parametrize("defense", [0.0, 5.0])
+def test_mitigation_refuses_a_scaling_with_no_meaning(
+    scaling: float, defense: float
+) -> None:
+    """At -5 and 5 it divided by zero, and past that it healed."""
+    with pytest.raises(ValueError, match="scaling must be positive"):
+        mitigation_from_defense(defense, scaling)

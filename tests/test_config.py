@@ -205,7 +205,7 @@ def test_an_unparseable_enum_value_falls_back_and_warns(caplog):
     with caplog.at_level(logging.WARNING):
         config = GameConfig.from_dict({"display": {"backend": "vulkan"}})
 
-    assert config.display.backend is RenderingBackend.PYGAME
+    assert config.display.backend is GameConfig().display.backend
     assert "vulkan" in caplog.text
 
 
@@ -526,4 +526,4 @@ class TestTheRetiredBackend:
         manager = ConfigManager(file_path=path)
 
         assert manager.load()
-        assert manager.config.display.backend is RenderingBackend.PYGAME
+        assert manager.config.display.backend is GameConfig().display.backend

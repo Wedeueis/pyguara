@@ -213,7 +213,7 @@ def _create_dog(
 ) -> str:
     entity = entity_manager.create_entity()
     entity.add_component(Transform(position=position))
-    entity.add_component(PackMember(role=role, dog_id=entity.id))
+    entity.add_component(PackMember(role=role, member_id=entity.id))
     entity.add_component(DogState())
     entity.add_component(WebbedFeet())
     entity.add_component(RigidBody(body_type=BodyType.KINEMATIC, fixed_rotation=True))

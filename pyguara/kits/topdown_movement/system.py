@@ -284,54 +284,94 @@ class TopDownSystem:
     def _separate_actors(self) -> None:
         """Push every overlapping, separation-enabled actor pair apart.
 
-        Each pair is resolved once: a candidate is skipped once its id
-        stops sorting after the entity currently being processed, since
-        that pair was already handled (or will be) from the other side.
+        Each pair is resolved once, from the one whose id sorts first.
         """
+        actors: dict[str, tuple[TopDownBody, Transform, Collider | None]] = {}
         for entity in self._entity_manager.get_entities_with(
             TopDownBody, Transform, SpatialTracked
         ):
             body = entity.get_component(TopDownBody)
             if body.separation_radius <= 0:
                 continue
-            transform = entity.get_component(Transform)
+            collider = (
+                entity.get_component(Collider)
+                if entity.has_component(Collider)
+                else None
+            )
+            actors[entity.id] = body, entity.get_component(Transform), collider
+        # The index finds centres, so a search has to reach the widest actor
+        # that could be touching.
+        largest = max(
+            (body.separation_radius for body, _, _ in actors.values()), default=0.0
+        )
+        # Where each actor that has been pushed was before any of it.
+        start: dict[str, Vector2] = {}
 
+        for actor_id, (body, transform, _) in actors.items():
+            radius = body.separation_radius
             # Sorted: the index answers in set order, which string hashing
             # changes per process, and each push moves what the next one
             # sees. Unsorted, a seeded game wouldn't repeat.
             for other_id in sorted(
                 self._spatial_index.query_radius(
-                    transform.world_position, body.separation_radius * 2
+                    transform.world_position, radius + largest
                 )
             ):
-                if other_id <= entity.id:
+                if other_id <= actor_id or other_id not in actors:
                     continue
-                other = self._entity_manager.get_entity(other_id)
-                if other is None or not other.has_component(TopDownBody):
+                other_body, other_transform, _ = actors[other_id]
+                at, other_at = transform.world_position, other_transform.world_position
+                offset = other_at - at
+                distance = offset.magnitude
+                overlap = radius + other_body.separation_radius - distance
+                if overlap <= 0:
                     continue
-                other_body = other.get_component(TopDownBody)
-                if other_body.separation_radius <= 0:
-                    continue
-
-                self._push_apart(
-                    transform,
-                    other.get_component(Transform),
-                    body.separation_radius,
-                    other_body.separation_radius,
+                direction = (
+                    offset.normalize()
+                    if distance > 1e-6
+                    else _DEGENERATE_PUSH_DIRECTION
                 )
+                push = direction * (overlap / 2)
+                start.setdefault(actor_id, at)
+                start.setdefault(other_id, other_at)
+                transform.world_position = at - push
+                other_transform.world_position = other_at + push
 
-    @staticmethod
-    def _push_apart(
-        a: Transform, b: Transform, radius_a: float, radius_b: float
+        for actor_id, position in start.items():
+            _, transform, collider = actors[actor_id]
+            self._stop_at_solids(actor_id, transform, collider, position)
+
+    def _stop_at_solids(
+        self,
+        entity_id: str,
+        transform: Transform,
+        collider: Collider | None,
+        start: Vector2,
     ) -> None:
-        """Move `a` and `b` apart by half their overlap each, if they overlap."""
-        offset = b.world_position - a.world_position
-        distance = offset.magnitude
-        overlap = radius_a + radius_b - distance
-        if overlap <= 0:
-            return
-        direction = (
-            offset.normalize() if distance > 1e-6 else _DEGENERATE_PUSH_DIRECTION
+        """Take back what of a push the solids do not allow.
+
+        Args:
+            entity_id: The actor.
+            transform: Holds where it was pushed to, and receives the result.
+            collider: Its collider, or None to use the default box.
+            start: Where it was before.
+        """
+        centre, half_extents = character_bounds(
+            transform, collider, _DEFAULT_HALF_EXTENTS
         )
-        a.world_position -= direction * (overlap / 2)
-        b.world_position += direction * (overlap / 2)
+        push = transform.world_position - start
+        layer = collider.layer if collider else None
+        # A push shorter than the box passes over nothing it does not touch
+        # where it ends, so the end is all there is to look at.
+        if (
+            abs(push.x) <= 2 * half_extents.x
+            and abs(push.y) <= 2 * half_extents.y
+            and self._mover.fits(centre, half_extents, push, entity_id, layer)
+        ):
+            return
+        came_from = centre - push
+        result = self._mover.move(
+            came_from, half_extents, push, entity_id=entity_id, layer=layer
+        )
+        if result.hit_x or result.hit_y:
+            transform.world_position = start + (result.position - came_from)

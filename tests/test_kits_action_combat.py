@@ -299,3 +299,22 @@ def test_apply_damage_returns_the_dispatched_event(event_dispatcher: Any) -> Non
 
     assert isinstance(result, DamageDealt)
     assert result.amount == 10.0
+
+
+def test_a_corpse_is_killed_once(event_dispatcher: Any) -> None:
+    dealt: list[DamageDealt] = []
+    event_dispatcher.subscribe(DamageDealt, dealt.append)
+    health = Health(current=5.0, max_health=5.0)
+
+    for _ in range(3):
+        apply_damage(
+            event_dispatcher,
+            "enemy",
+            health,
+            10.0,
+            DamageType.TRUE,
+            invincibility_duration=0.0,
+        )
+
+    assert [event.killed for event in dealt] == [True, False, False]
+    assert [event.amount for event in dealt] == [10.0, 0.0, 0.0]

@@ -66,10 +66,8 @@ def _wire(app: Application, sink: object | None, events: list[Any]) -> list[Any]
     game_saw: list[Any] = []
     app._input_manager.process_event = game_saw.append  # type: ignore[method-assign]
 
-    # `_editor_layer` resolves from the container and caches the answer;
-    # setting the cache directly is what attaching a real editor amounts to.
-    app._editor_layer_checked = True
-    app._editor_layer_cache = sink  # type: ignore[assignment]
+    if sink is not None:
+        app._container.register_instance(EditorLayer, sink)  # type: ignore[type-var]
     return game_saw
 
 

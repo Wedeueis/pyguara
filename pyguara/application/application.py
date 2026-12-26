@@ -237,44 +237,25 @@ class Application:
         self._asset_reload_watcher: AssetReloadWatcher | None = None
         self._code_reloader: SystemCodeReloader | None = None
 
-        # The editor layer, looked up once on first use. `attach_editor()`
-        # runs after this constructor, so the lookup cannot happen here.
-        self._editor_layer_checked = False
-        self._editor_layer_cache: EditorInputSink | None = None
-
         self.logger.info("Application instance created.")
 
     @property
     def _editor_layer(self) -> EditorInputSink | None:
         """The attached editor layer, or None when none is attached.
 
-        Resolved from the container on each access rather than cached in
-        `__init__`, because `attach_editor()` runs *after* the application
-        is built -- it needs the render graph the constructor resolves --
-        so a value captured at construction time would always be None.
-
-        The container lookup is a dict hit on a hot path (once per input
-        event), which is why the result is cached for the frame by
-        `_process_input`'s local rather than re-resolved per event.
+        Asked of the container each time, because `attach_editor()` may run
+        at any point after the application is built.
 
         Returns:
             Something that can take an engine event and say whether it used
             it, or None.
         """
-        if not self._editor_layer_checked:
-            self._editor_layer_checked = True
-            try:
-                from pyguara.studio.layer import EditorLayer
-
-                self._editor_layer_cache = cast(
-                    "EditorInputSink | None", self._container.get(EditorLayer)
-                )
-            except (ImportError, ServiceNotFoundException):
-                # Studio or ImGui is not installed, or no editor is
-                # attached: the normal case for a shipped game. Anything
-                # else is a broken editor and is raised.
-                self._editor_layer_cache = None
-        return self._editor_layer_cache
+        # Attaching an editor imports its module. A game that has none does
+        # not load it to find that out.
+        studio = sys.modules.get("pyguara.studio.layer")
+        if studio is None or not self._container.is_registered(studio.EditorLayer):
+            return None
+        return cast("EditorInputSink", self._container.get(studio.EditorLayer))
 
     @property
     def container(self) -> DIContainer:
@@ -1067,19 +1048,7 @@ class Application:
                 self._event_dispatcher.dispatch(event)
                 continue
 
-            # The editor, when one is attached, gets first refusal. It
-            # returns True for an event it is using -- the cursor is over a
-            # panel, or a text field has focus -- and that event must not
-            # also reach the game, or typing an entity name into the
-            # Inspector would drive the player character at the same time.
-            #
-            # This routing is why the editor is usable at all: `attach_editor`
-            # installs a render pass, so the panels drew from the first
-            # frame, but nothing ever called `EditorLayer.process_event` and
-            # every click fell through to the game.
-            if self._editor_layer is not None and self._editor_layer.process_event(
-                event
-            ):
+            if self._takes_input(event):
                 continue
 
             # While a replay drives the game, real input is swallowed rather
@@ -1090,6 +1059,23 @@ class Application:
                     self._replay_controls.handle_key(event.key_code)
             elif self._replay_player is None:
                 self._input_manager.process_event(self._in_game_pixels(event))
+
+    def _takes_input(self, event: object) -> bool:
+        """Offer an input event to whatever sits above the game.
+
+        That is the editor, when one is attached. An event it is using, with
+        the cursor over a panel or a text field focused, must not reach the
+        game too. Override it to put something else in front, and call this
+        one for what that does not take.
+
+        Args:
+            event: An engine event, positioned in window pixels.
+
+        Returns:
+            Whether it was taken.
+        """
+        editor = self._editor_layer
+        return editor is not None and editor.process_event(event)
 
     def _in_game_pixels(self, event: object) -> object:
         """Move a mouse event from window pixels into the game's own.
@@ -1453,10 +1439,9 @@ class Application:
         Called automatically when `run()` returns, including on the exception
         path, and safe to call again afterwards.
 
-        Each step is isolated: a failure in one is logged and the rest still
-        run. Previously a raising `scene_manager.cleanup()` left the window
-        open and the log manager running, which is precisely the situation --
-        a crash -- where releasing them matters most.
+        What feeds the game stops first, then the scenes and the run end while
+        everything they use is still there, and the window goes last. Each
+        step is isolated: a failure in one is logged and the rest still run.
         """
         if self._has_shut_down:
             return
@@ -1464,25 +1449,23 @@ class Application:
 
         self.logger.info("Shutting down application")
 
-        steps: list[tuple[str, Callable[[], None]]] = [
+        steps: list[tuple[str, Callable[[], None]]] = []
+        if self._code_reloader is not None:
+            steps.append(("code hot-reload stop", self._code_reloader.stop))
+        if self._asset_reload_watcher is not None:
+            steps.append(("asset hot-reload stop", self._asset_reload_watcher.stop))
+        steps += [
+            # Its worker threads outlive the loop otherwise.
+            ("decode pool stop", self._resource_manager.shutdown_decode_pool),
             ("scene cleanup", self._scene_manager.cleanup),
+            ("run scope end", self._container.end_run_scope),
             ("UI release", self._ui_manager.dispose),
             ("gamepad release", self._input_manager.shutdown),
             ("audio shutdown", self._audio_system.shutdown),
-            ("window close", self._window.close),
         ]
-        if self._asset_reload_watcher is not None:
-            steps.insert(0, ("asset hot-reload stop", self._asset_reload_watcher.stop))
-        if self._code_reloader is not None:
-            steps.insert(0, ("code hot-reload stop", self._code_reloader.stop))
-
-        # Worker threads outlive the loop otherwise. Idempotent, and a no-op
-        # when nothing ever loaded asynchronously.
-        steps.insert(
-            0, ("decode pool stop", self._resource_manager.shutdown_decode_pool)
-        )
         if self._render_graph is not None:
-            steps.insert(1, ("render graph release", self._render_graph.release))
+            steps.append(("render graph release", self._render_graph.release))
+        steps.append(("window close", self._window.close))
 
         for name, step in steps:
             try:

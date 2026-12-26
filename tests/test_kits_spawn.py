@@ -257,3 +257,38 @@ class TestPacingAndOrdering:
 
         assert log == ["a", "b"]
         assert director.is_idle is True
+
+
+@pytest.mark.parametrize("step", [1 / 120, 1 / 60, 0.25, 0.7, 5.0])
+def test_a_schedule_keeps_its_time_at_any_step(step: float) -> None:
+    spawned: list[str] = []
+
+    def wave(name: str, count: int, **timing: float) -> Wave:
+        return Wave([SpawnEntry(lambda: spawned.append(name))] * count, **timing)
+
+    director = SpawnDirector()
+    director.queue_wave(wave("a", 4, interval=0.3, delay_before=0.5))
+    director.schedule_at(3.0, wave("b", 100, interval=0.1))
+    while director.elapsed < 5.0 - 1e-6:
+        director.update(min(step, 5.0 - director.elapsed))
+
+    assert spawned.count("a") == 4
+    # From 3.0 to 5.0 inclusive, give or take the tick it rounds to.
+    assert spawned.count("b") == pytest.approx(21, abs=1)
+
+
+def test_time_held_at_the_cap_is_not_saved_up() -> None:
+    alive = [1]
+    spawned: list[int] = []
+    director = SpawnDirector(alive_cap=1, alive_count=lambda: alive[0])
+    director.queue_wave(
+        Wave([SpawnEntry(lambda: spawned.append(1))] * 10, interval=0.5)
+    )
+    for _ in range(10):
+        director.update(1.0)
+    assert not spawned
+
+    alive[0] = 0
+    director.update(0.1)
+
+    assert len(spawned) == 1
