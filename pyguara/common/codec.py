@@ -147,7 +147,8 @@ class ValueCodec:
         made = ValueCodec(strict=self._strict)
         made._parent = self
         made._converters.clear()
-        made._strictly._parent = made
+        if made._strictly is not made:
+            made._strictly._parent = made
         return made
 
     def clear(self) -> None:
@@ -310,15 +311,11 @@ class ValueCodec:
         for member in members:
             if isinstance(member, type) and type(value) is member:
                 return copied(value)
-        strict, self._strict = self._strict, True
-        try:
-            for member in members:
-                try:
-                    return self.decode(value, member)
-                except ValueError:
-                    continue
-        finally:
-            self._strict = strict
+        for member in members:
+            try:
+                return self._strictly.decode(value, member)
+            except ValueError:
+                continue
         if self._strict:
             raise ValueError(_expected(_described(declared), value))
         return copied(value)
