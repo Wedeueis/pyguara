@@ -332,14 +332,22 @@ impl NativePhysicsWorld {
         }
     }
 
-    /// Whether two colliders' shapes overlap where they now are.
+    /// Whether a collider takes part: it is on, and so is its body.
+    fn is_on(&self, collider: &Collider) -> bool {
+        collider.is_enabled()
+            && collider.parent().and_then(|parent| self.world.bodies.get(parent)).is_none_or(RigidBody::is_enabled)
+    }
+
+    /// Whether two colliders are on, and their shapes overlap where they now are.
     fn overlap(&self, first: ColliderHandle, second: ColliderHandle) -> bool {
         let (Some(a), Some(b)) = (self.world.colliders.get(first), self.world.colliders.get(second))
         else {
             return false;
         };
-        intersection_test(a.position(), a.shape(), b.position(), b.shape())
-            .is_ok_and(|hit| hit.intersecting)
+        self.is_on(a)
+            && self.is_on(b)
+            && intersection_test(a.position(), a.shape(), b.position(), b.shape())
+                .is_ok_and(|hit| hit.intersecting)
     }
 
     /// What touches now: solid contacts, sensor overlaps, and suppressed
@@ -1087,6 +1095,7 @@ impl NativePhysicsWorld {
         for handle in self.forced.drain(..) {
             if let Some(body) = self.world.bodies.get_mut(handle) {
                 body.reset_forces(false);
+                body.reset_torques(false);
             }
         }
         self.stale = false;

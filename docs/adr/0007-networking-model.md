@@ -92,7 +92,12 @@ entity and compares. Amended 2026-12-24; snapshots were complete states until th
   acknowledged. So a lost snapshot still costs nothing, and a client that acknowledges nothing is
   sent everything.
 - **A client acknowledges a message only if it could use all of it.** One that names an entity whose
-  spawn is still on its way comes again.
+  spawn is still on its way comes again. A message also says how many spawns and despawns the
+  client was sent before it, because one can overtake them: a record for an entity that left and
+  came back would otherwise go to the one about to be despawned, and count as received.
+- **An entity is left out until its snapshots catch up with its spawn.** A spawn sent in the middle
+  of a tick carries the next tick's number, and a client would take the snapshot of the tick before
+  for old news.
 - **A record says how long its entity had been still.** Otherwise a client would blend from a state
   a minute old, and what starts to move would jump.
 - **A snapshot is sent even with nothing in it,** because it carries the client's clock.

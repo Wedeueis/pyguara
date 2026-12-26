@@ -173,3 +173,29 @@ def test_a_child_knows_what_its_parent_learns_and_not_the_reverse() -> None:
     assert child.decode("a", Part) == "child:a"
     assert child.decode("a", Part | Mood) == "child:a"
     assert parent.decode("a", Part) == "a"
+
+
+def test_a_strict_child_knows_its_parents_types() -> None:
+    parent = ValueCodec()
+    child = parent.child()
+    parent.register(Named, lambda value: f"parent:{value}")
+
+    assert child.decode("a", Named) == "parent:a"
+    assert child.child().decode([1, 2], Vector2) == Vector2(1, 2)
+    with pytest.raises(ValueError):
+        child.decode("a", int)
+
+
+def test_a_union_is_decided_without_making_the_codec_strict() -> None:
+    """A converter runs in the middle of it, and may use the same codec."""
+    codec = ValueCodec(strict=False)
+    inside: list[Any] = []
+
+    def make(value: Any) -> str:
+        inside.append(codec.decode("not a number", int))
+        return f"named:{value}"
+
+    codec.register(Named, make)
+
+    assert codec.decode("a", Named | int) == "named:a"
+    assert inside == ["not a number"]

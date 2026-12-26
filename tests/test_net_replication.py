@@ -190,7 +190,7 @@ def assert_converged(game: Game, player: Player, slot: int | None = None) -> Non
 def snapshot(tick: int, *records: tuple[int, int, bytes], still: int = 0) -> bytes:
     """Build a snapshot message of one section, numbered far from the host's own."""
     packed = [struct.pack("<HH", net_id, mask) + data for net_id, mask, data in records]
-    header = struct.pack("<BIHBB", 0xE1, tick, 40_000, still, len(records))
+    header = struct.pack("<BIHHBB", 0xE1, tick, 40_000, 0, still, len(records))
     return header + b"".join(packed)
 
 
@@ -502,7 +502,7 @@ def test_a_drop_never_reaches_a_client_that_does_not_own_it_even_on_the_wire() -
     assert [m for m in sent_to[owner] if m[0] == 0xE2]
     assert not [m for m in sent_to[other] if m[0] in (0xE2, 0xE3)]
     # Its snapshots are only the clock.
-    assert {len(m) for m in sent_to[other] if m[0] == 0xE1} == {7}
+    assert {len(m) for m in sent_to[other] if m[0] == 0xE1} == {9}
 
 
 def test_collecting_a_drop_removes_it_only_for_its_owner() -> None:

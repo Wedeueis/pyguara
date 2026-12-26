@@ -222,6 +222,27 @@ def test_each_use_of_a_material_keeps_its_uniforms(frame: GpuFrame) -> None:
     assert _shot(frame)[2, [2, 6, 10, 14], 1].tolist() == [51, 51, 255, 51]
 
 
+def test_two_materials_with_the_same_uniforms_stay_two_materials(
+    frame: GpuFrame,
+) -> None:
+    gpu = frame.gpu
+    sprite = gpu.create_texture(4, 4, b"\xff" * 64)
+    red, blue = (
+        SpriteShader(
+            name,
+            wgsl="fn material(sprite: Sprite) -> vec4<f32> "
+            f"{{ return vec4<f32>({colour}, 1.0); }}",
+        )
+        for name, colour in (("red", "1.0, 0.0, 0.0"), ("blue", "0.0, 0.0, 1.0"))
+    )
+    for x, shader in ((0, red), (4, blue)):
+        gpu.set_material(gpu.create_material(shader.wgsl_source(), 0, False), b"")
+        gpu.quad(sprite, x + 2, 2, 2, 2, 0, 0, 4, 4, 0, 255, 255, 255, 255)
+    gpu.clear_material()
+
+    assert _shot(frame)[2, [2, 6]].tolist() == [[255, 0, 0], [0, 0, 255]]
+
+
 FILL = FullscreenShader(
     "fill",
     inputs=("before",),

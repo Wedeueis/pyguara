@@ -290,7 +290,8 @@ class RapierEngine:
                 impulse,
                 sensor_id,
             )
-            if not process:
+            # A sensor resolves nothing, so there is nothing to stop.
+            if not process and sensor_slot is None:
                 self._world().suppress(collider_a, collider_b)
 
     def create_body(

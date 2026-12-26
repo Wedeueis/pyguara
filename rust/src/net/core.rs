@@ -58,7 +58,7 @@ use super::link::{
 
 /// Bump on any wire change. Python compares it at session start, which is what
 /// turns a stale extension into an error naming `make native`.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// Fixed for good: a mismatch makes `renetcode` ignore a client in silence, so
 /// versions travel in the token's user data, where they can be refused aloud.
