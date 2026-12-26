@@ -140,7 +140,9 @@ impl NativeGpu {
         let binding = Binding { layout: found.group_layout.clone(), entries };
         // Set again just as it was, the sprites go on in the same run.
         let same = self.material_uses.last().is_some_and(|last| {
-            last.binding == binding && last.uniforms.is_none_or(|at| self.arena.holds_uniforms(at, uniforms))
+            last.material == material
+                && last.binding == binding
+                && last.uniforms.is_none_or(|at| self.arena.holds_uniforms(at, uniforms))
         });
         if !same {
             let uniforms = (found.uniform_bytes > 0).then(|| self.arena.push_uniforms(uniforms));
