@@ -58,7 +58,8 @@ class KeyboardEditable(Protocol):
 
         Args:
             key_code: The physical key, as `pyguara.input.keys` spells it.
-            modifiers: Key codes of the shift/ctrl/alt keys held.
+            modifiers: The modifiers held, as `keys.MOD_SHIFT`,
+                `keys.MOD_CTRL`, `keys.MOD_ALT` and `keys.MOD_GUI`.
 
         Returns:
             True if the key was consumed, which stops `UIManager` from
@@ -94,6 +95,18 @@ class Scrollable(Protocol):
         ...
 
 
+NOWHERE = Vector2(-1_000_000, -1_000_000)
+"""Where the pointer is for an element that cannot be pointed at.
+
+What a scroll view tells the children it has clipped away, and a manager the
+elements behind a modal, so that they stop looking hovered or held.
+"""
+
+_POINTER_EVENTS = frozenset(
+    {UIEventType.MOUSE_MOVE, UIEventType.MOUSE_DOWN, UIEventType.MOUSE_UP}
+)
+
+
 class UIElement(ABC):
     """Base class for all UI components.
 
@@ -123,6 +136,8 @@ class UIElement(ABC):
 
         # Layout
         self.constraints: LayoutConstraints | None = None
+        self._natural_size = Vector2(self.rect.width, self.rect.height)
+        self._constrained_size: tuple[int, int] | None = None
         self.padding: Padding | None = None
 
         # Whether keyboard traversal can land on this element. Off by
@@ -227,6 +242,10 @@ class UIElement(ABC):
         if not self.visible or not self.enabled:
             return False
 
+        inside = position
+        if event_type in _POINTER_EVENTS:
+            inside = self._pointer_for_children(event_type, position)
+
         # Motion reaches *every* child, and a click only the first that
         # takes it. A click is exclusive -- one press, one button -- but
         # hover is a fact about where the cursor is, which every element
@@ -237,16 +256,47 @@ class UIElement(ABC):
         if event_type == UIEventType.MOUSE_MOVE:
             consumed = False
             for child in reversed(self.children):
-                consumed |= child.handle_event(event_type, position, button)
+                consumed |= child.handle_event(event_type, inside, button)
             return self._process_input(event_type, position, button) or consumed
 
         # 1. Bubbling: Children get first dibs (reverse order for z-index)
         for child in reversed(self.children):
-            if child.handle_event(event_type, position, button):
+            if child.handle_event(event_type, inside, button):
                 return True
 
         # 2. Self Processing
         return self._process_input(event_type, position, button)
+
+    def _pointer_for_children(
+        self, event_type: UIEventType, position: Vector2
+    ) -> Vector2:
+        """Return where the pointer is, as this element's children see it.
+
+        `position`, unless the element hides part of its children.
+        """
+        return position
+
+    def shows_children_at(self, position: Vector2) -> bool:
+        """Whether a child under `position` can be seen there, and so clicked.
+
+        False outside a viewport that clips its contents.
+        """
+        return True
+
+    @property
+    def takes_clicks(self) -> bool:
+        """Whether a click on this element is for it, and not for what is behind.
+
+        A layout box and a label let a click through.
+        """
+        return self.blocks_pointer or self.focusable or self.on_click is not None
+
+    def contains(self, position: Vector2) -> bool:
+        """Whether `position` is inside this element's rect, edges included."""
+        return (
+            self.rect.x <= position.x <= self.rect.x + self.rect.width
+            and self.rect.y <= position.y <= self.rect.y + self.rect.height
+        )
 
     def set_focused(self, focused: bool, *, visible: bool = False) -> None:
         """Mark this element as holding (or losing) the focus ring.
@@ -304,11 +354,7 @@ class UIElement(ABC):
         self, event_type: UIEventType, position: Vector2, button: int
     ) -> bool:
         """Perform internal input logic (e.g. click detection)."""
-        # Simple containment check using our Rect type
-        contains = (
-            self.rect.x <= position.x <= self.rect.x + self.rect.width
-            and self.rect.y <= position.y <= self.rect.y + self.rect.height
-        )
+        contains = self.contains(position)
 
         if event_type == UIEventType.MOUSE_MOVE:
             if contains:
@@ -320,7 +366,7 @@ class UIElement(ABC):
                     self.state = self._resting_state()
 
         elif event_type == UIEventType.MOUSE_DOWN:
-            if contains and button == 1:
+            if contains and button == 1 and self.takes_clicks:
                 self.state = UIElementState.PRESSED
                 return True  # Consume click
 
@@ -328,8 +374,7 @@ class UIElement(ABC):
             if self.state == UIElementState.PRESSED:
                 if contains:
                     self.state = UIElementState.HOVERED
-                    if self.on_click:
-                        self.on_click(self)
+                    self.activate()
                 else:
                     self.state = self._resting_state()
                 return True
@@ -344,12 +389,10 @@ class UIElement(ABC):
     def hit_test(self, position: Vector2) -> "UIElement":
         """Return the deepest visible, enabled descendant under `position`.
 
-        Front-to-back, mirroring the order `handle_event()` bubbles in.
-        Used to find *what was actually clicked* -- `handle_event()` only
-        reports whether something under this element consumed the event,
-        not which element that was, which is enough to route input but not
-        enough to focus the right thing. A click inside a `BoxContainer` of
-        buttons used to focus the container itself.
+        Front-to-back, in the order `handle_event()` offers an event, and
+        like it reaching a child that sticks out of its parent. It finds a
+        label as readily as a button; `click_target()` finds what a click
+        there is for.
 
         Args:
             position: The point to test, in the same space as `self.rect`.
@@ -358,16 +401,34 @@ class UIElement(ABC):
             The deepest matching descendant, or `self` if none of this
             element's children contain the point.
         """
+        if not self.shows_children_at(position):
+            return self
         for child in reversed(self.children):
             if not child.visible or not child.enabled:
                 continue
-            contains = (
-                child.rect.x <= position.x <= child.rect.x + child.rect.width
-                and child.rect.y <= position.y <= child.rect.y + child.rect.height
-            )
-            if contains:
-                return child.hit_test(position)
+            hit = child.hit_test(position)
+            if hit is not child or child.contains(position):
+                return hit
         return self
+
+    def click_target(self, position: Vector2) -> "UIElement | None":
+        """Return the element a click at `position` is for, or None.
+
+        Args:
+            position: The point to test, in the same space as `self.rect`.
+
+        Returns:
+            This element or a descendant whose `takes_clicks` is true, the
+            front-most and deepest one.
+        """
+        if not self.visible or not self.enabled:
+            return None
+        if self.shows_children_at(position):
+            for child in reversed(self.children):
+                target = child.click_target(position)
+                if target is not None:
+                    return target
+        return self if self.takes_clicks and self.contains(position) else None
 
     def layout(self, available_rect: Rect, renderer: UIRenderer) -> None:
         """Resolve this element's rect, then its children's, for one frame.
@@ -388,14 +449,54 @@ class UIElement(ABC):
                 real size before constraint math reads it.
         """
         self.measure(renderer)
-
-        if self.constraints:
-            self.rect = self.constraints.apply(self.rect, available_rect)
+        self.constrain(available_rect)
 
         content = self.get_content_rect()
         for child in self.children:
             if child.visible:
                 child.layout(content, renderer)
+
+    def constrain(self, available_rect: Rect) -> None:
+        """Apply this element's `constraints`, if it has any, to its rect.
+
+        Args:
+            available_rect: What the constraints are relative to.
+
+        Raises:
+            ValueError: If the constraints keep the aspect ratio of an
+                element that has no width or no height.
+        """
+        if self.constraints is None:
+            return
+        size = (self.rect.width, self.rect.height)
+        # A size other than the one set here last is a new shape to keep.
+        # Otherwise the ratio of rounded sizes would drift as it is reapplied.
+        if size != self._constrained_size:
+            self._natural_size = Vector2(*size)
+        self.rect = self.constraints.apply(
+            self.rect, available_rect, aspect=self._natural_size
+        )
+        self._constrained_size = (self.rect.width, self.rect.height)
+
+    def place(self, rect: Rect, renderer: UIRenderer) -> None:
+        """Take the rect a container worked out, and lay out what is inside.
+
+        For a container that positions its own children. It has applied the
+        child's `constraints` already, so they are not applied again.
+
+        Args:
+            rect: The element's new rect.
+            renderer: As for `layout()`.
+        """
+        self.rect = Rect(rect.x, rect.y, rect.width, rect.height)
+        held, self.constraints = self.constraints, None
+        try:
+            self.layout(rect, renderer)
+        finally:
+            self.constraints = held
+        if not self.children:
+            # A label measures itself back to the width of its text.
+            self.rect = Rect(rect.x, rect.y, rect.width, rect.height)
 
     def get_content_rect(self) -> Rect:
         """Get the rectangle for content area (rect minus padding).

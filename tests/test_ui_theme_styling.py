@@ -15,7 +15,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from pyguara.common.types import Vector2
+from pyguara.common.types import Rect, Vector2
 from pyguara.graphics.protocols import UIRenderer
 from pyguara.ui.components.button import Button
 from pyguara.ui.components.checkbox import Checkbox
@@ -107,19 +107,25 @@ class TestBorderRadiusReachesWidgets:
 
         assert _radii(button) == [12, 12]
 
-    def test_the_progress_fill_stays_square(self, rounded_theme):
-        """Deliberate: a rounded fill inside a rounded track leaves a
-        visible gap at low values, which is why real progress bars round
-        only the track. The track and frame are rounded; the fill is not."""
+    def test_the_progress_fill_has_the_shape_of_the_track(self, rounded_theme):
+        """The track's own shape, cut off square where the value is: a fill
+        with corners of its own leaves a gap at low values, and one with none
+        pokes out of the track's."""
         bar = ProgressBar(Vector2(0, 0), value=0.5)
         renderer = _renderer()
         bar.render(renderer)
 
-        rounded = [
-            c for c in renderer.draw_rect.call_args_list if "border_radius" in c.kwargs
-        ]
-        assert len(rounded) == 2  # track + frame, not the fill
-        assert len(renderer.draw_rect.call_args_list) == 3
+        assert _radii(bar) == [8, 8, 8]
+        assert [c.args[0] for c in renderer.draw_rect.call_args_list] == [bar.rect] * 3
+        renderer.push_clip.assert_called_once_with(Rect(0, 0, 100, 20))
+        renderer.pop_clip.assert_called_once_with()
+
+    def test_the_progress_frame_is_drawn_over_the_fill(self, rounded_theme):
+        bar = ProgressBar(Vector2(0, 0), value=1.0)
+        renderer = _renderer()
+        bar.render(renderer)
+
+        assert renderer.draw_rect.call_args_list[-1].kwargs["width"] == 1
 
 
 @pytest.mark.unit

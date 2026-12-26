@@ -33,6 +33,7 @@ def test_ui_hierarchy_bubbling() -> None:
     # Child 50x50 inside parent
     child = MockWidget(Vector2(10, 10), Vector2(50, 50))
     parent.add_child(child)
+    child.on_click = MagicMock()
 
     # Click on Child
     assert parent.handle_event(UIEventType.MOUSE_DOWN, Vector2(20, 20), 1)

@@ -1466,6 +1466,7 @@ class Application:
 
         steps: list[tuple[str, Callable[[], None]]] = [
             ("scene cleanup", self._scene_manager.cleanup),
+            ("UI release", self._ui_manager.dispose),
             ("gamepad release", self._input_manager.shutdown),
             ("audio shutdown", self._audio_system.shutdown),
             ("window close", self._window.close),

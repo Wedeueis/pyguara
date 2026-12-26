@@ -1,9 +1,9 @@
 """One locale's strings: keys to text, or to plural forms of text.
 
 A file is a flat JSON object, one per locale, named for it (`ru.json`).
-Placeholders are `{name}`, optionally with a format spec
-(`{ratio:.0%}`). Anything else, such as `{player.__class__}`, is
-refused when the file is loaded.
+Placeholders are `{name}`, optionally with a format spec (`{ratio:.0%}`,
+`{day:%d/%m}`). Anything else, such as `{player.__class__}`, or a width of
+a million, is refused when the file is loaded.
 
 Example:
     {
@@ -33,6 +33,15 @@ META_KEY = "_meta"
 
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 
+# Python's format mini-language, with a width and a precision of two digits
+# at most: more pads the text until it fills the memory.
+_FORMAT_SPEC = re.compile(
+    r"(?:.?[<>=^])?[-+ ]?z?#?0?[0-9]{0,2}[,_]?(?:\.[0-9]{1,2})?[bcdeEfFgGnosxX%]?\Z",
+    re.DOTALL,
+)
+# A date's: strftime directives, which take no width here, and plain text.
+_DATE_SPEC = re.compile(r"(?=.*%)(?:%[aAbBcdHIjmMpSuUVwWxXyYZz%]|[^%])*\Z", re.DOTALL)
+
 Entry = str | dict[str, str]
 """A string, or plural forms keyed by CLDR category."""
 
@@ -53,7 +62,8 @@ def placeholders(text: str, *, key: str = "") -> set[str]:
 
     Raises:
         UnsafePlaceholderError: On a positional, attribute, index,
-            conversion or nested placeholder, or on malformed braces.
+            conversion or nested placeholder, a format spec that is not one
+            or is wider than 99, or on malformed braces.
     """
     names: set[str] = set()
     try:
@@ -72,6 +82,13 @@ def placeholders(text: str, *, key: str = "") -> set[str]:
             raise UnsafePlaceholderError(
                 f"{key!r}: placeholder {{{field_name}}} may not use a "
                 f"conversion or a nested field, in {text!r}"
+            )
+        if format_spec and not (
+            _FORMAT_SPEC.match(format_spec) or _DATE_SPEC.match(format_spec)
+        ):
+            raise UnsafePlaceholderError(
+                f"{key!r}: {format_spec!r} is not a format for "
+                f"{{{field_name}}}, or is wider than 99, in {text!r}"
             )
         names.add(field_name)
     return names
@@ -106,12 +123,12 @@ class LocaleTable:
 
         Raises:
             ValueError: If an entry is neither text nor plural forms, a
-                plural entry lacks `other` or names an unknown form, the
-                metadata is not an object, or the locale has no plural
-                rules.
+                plural entry names an unknown form or lacks both `other` and
+                one its language needs, the metadata is not an object, or
+                the locale has no plural rules.
             UnsafePlaceholderError: On a placeholder that is not a name.
         """
-        required_plural_forms(locale)  # refuses a language with no rules
+        required = required_plural_forms(locale)
         meta = data.get(META_KEY, {})
         if not isinstance(meta, dict):
             raise ValueError(f"{META_KEY!r} must be an object")
@@ -123,7 +140,7 @@ class LocaleTable:
                 placeholders(value, key=key)
                 entries[key] = value
             elif isinstance(value, dict):
-                entries[key] = _plural_entry(key, value)
+                entries[key] = _plural_entry(key, value, required)
             else:
                 raise ValueError(
                     f"{key!r} must be text or an object of plural forms, "
@@ -161,15 +178,21 @@ def locale_files(directory: Path) -> list[Path]:
     ]
 
 
-def _plural_entry(key: str, forms: dict[str, Any]) -> dict[str, str]:
+def _plural_entry(
+    key: str, forms: dict[str, Any], required: set[str]
+) -> dict[str, str]:
     unknown = sorted(set(forms) - set(PLURAL_FORMS))
     if unknown:
         raise ValueError(
             f"{key!r}: {', '.join(repr(u) for u in unknown)} is not a plural "
             f"form; the forms are {', '.join(PLURAL_FORMS)}"
         )
-    if "other" not in forms:
-        raise ValueError(f"{key!r}: a plural entry needs an 'other' form")
+    missing = sorted(required - set(forms))
+    if missing and "other" not in forms:
+        raise ValueError(
+            f"{key!r}: a plural entry needs an 'other' form to stand in for "
+            f"{', '.join(repr(form) for form in missing)}"
+        )
     checked: dict[str, str] = {}
     for form, text in forms.items():
         if not isinstance(text, str):

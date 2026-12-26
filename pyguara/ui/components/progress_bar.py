@@ -40,14 +40,27 @@ class ProgressBar(Widget):
             border_radius=radius,
         )
 
+        self._render_fill(renderer, radius)
+
+        # The edge last, so the fill does not cover it.
         renderer.draw_rect(
             self.rect, self.theme.colors.edge_strong, width=1, border_radius=radius
         )
 
-        # Fill
-        if self.value > 0:
-            fill_width = int(self.rect.width * self.value)
-            fill_rect = Rect(self.rect.x, self.rect.y, fill_width, self.rect.height)
-            renderer.draw_rect(
-                fill_rect, self.fill_color or self.theme.colors.action_secondary
-            )
+    def _render_fill(self, renderer: UIRenderer, radius: int) -> None:
+        """Draw the filled part of the track, in the track's own shape."""
+        fill_width = int(self.rect.width * self.value)
+        if fill_width <= 0:
+            return
+        fill = Rect(self.rect.x, self.rect.y, fill_width, self.rect.height)
+        color = self.fill_color or self.theme.colors.action_secondary
+        if radius <= 0:
+            renderer.draw_rect(fill, color)
+            return
+        # The whole track, cut off where the value is: rounding the fill itself
+        # would round its leading edge, and bulge past the track when short.
+        renderer.push_clip(fill)
+        try:
+            renderer.draw_rect(self.rect, color, border_radius=radius)
+        finally:
+            renderer.pop_clip()

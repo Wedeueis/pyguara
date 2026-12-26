@@ -5,7 +5,7 @@ from collections.abc import Callable
 from pyguara.common.types import Rect, Vector2
 from pyguara.graphics.protocols import UIRenderer
 from pyguara.ui.components.widget import Widget
-from pyguara.ui.types import UIElementState, UIEventType, text_style
+from pyguara.ui.types import UIElementState, text_style
 
 
 class Checkbox(Widget):
@@ -96,19 +96,6 @@ class Checkbox(Widget):
         )
 
     def activate(self) -> None:
-        """Flip the box, as a click does."""
+        """Flip the box, then call `on_click`, which sees the new state."""
         self.toggle()
         super().activate()
-
-    def _process_input(
-        self, event_type: UIEventType, position: Vector2, button: int
-    ) -> bool:
-        # Standard input processing + toggle logic
-        consumed = super()._process_input(event_type, position, button)
-        if (
-            event_type == UIEventType.MOUSE_UP
-            and self.state == UIElementState.HOVERED
-            and consumed
-        ):
-            self.toggle()
-        return consumed
