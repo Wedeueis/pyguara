@@ -231,7 +231,7 @@ class ToolCard(CardPanel):
     """What the hovered tool or seed is for.
 
     The dock says what something costs; it cannot say what it does, and the
-    PRD's dilemma only works if the player knows what a spray trades away.
+    design's dilemma only works if the player knows what a spray trades away.
     Falls back to the *active* tool when the cursor is not over the dock,
     so the card is never blank and always describes what a click would do.
 

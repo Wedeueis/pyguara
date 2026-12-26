@@ -1,8 +1,6 @@
 # Branching and pull requests
 
-Moved out of `AGENTS.md` on 2026-11-14, unchanged, so that file stays short
-enough to read every session. `AGENTS.md` keeps the rules; this has the
-reasons and the detail.
+`AGENTS.md` keeps the rules; this has the reasons and the detail.
 
 **Every independent branch is cut from `main`.** Not from another feature
 branch, and not from whatever happens to be checked out.
@@ -42,7 +40,7 @@ compounds every rebase. Independent branches have neither problem.
 The full suite, the linter and the type checker must all pass:
 
 ```bash
-pytest && ruff check . && mypy pyguara
+uv run pytest && uv run ruff check . && uv run mypy pyguara
 ```
 
 When a branch carries several commits, each one should pass on its own, not

@@ -24,7 +24,7 @@ carrying `PlayerEconomy`, and `garden_conditions`, carrying
 `GardenConditions` and the FSM (`garden_states.py`) that paces pest
 outbreaks. Seeds and treatments cost Sementes, and a harvest pays them
 back -- double for an organically grown plant, half for one that was
-ever sprayed (`economy.py`). That is the PRD's dilemma: the spray fixes an
+ever sprayed (`economy.py`). That is the design's dilemma: the spray fixes an
 outbreak at once, and the compost is what keeps the premium.
 
 The garden is saved through `pyguara.persistence` -- every night, as part
@@ -1075,9 +1075,8 @@ class GardenScene(Scene):
     def _advance_sunrise(self, dt: float) -> None:
         """Fade the night wash off the plot after a morning report.
 
-        The only animation left that the clock used to drive: night is now
-        something the player chose by sleeping, so it lifts when they are
-        done reading about it rather than on a schedule.
+        Night is something the player chose by sleeping, so it lifts when
+        they are done reading about it rather than on a schedule.
         """
         if self._canvas is None or self._sunrise <= 0.0:
             return

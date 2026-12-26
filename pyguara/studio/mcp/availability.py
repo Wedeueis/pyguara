@@ -38,9 +38,8 @@ def require_mcp() -> None:
     """Raise if the MCP SDK is missing, naming the install that provides it.
 
     Called by everything that would otherwise fail deeper in on a module
-    that was never bound. Raising beats the alternative the deleted editor
-    shipped -- an early-returning no-op that looked like a working server
-    answering nothing.
+    that was never bound. A server that returned early instead would look
+    like a working one that answers nothing.
 
     Raises:
         RuntimeError: If `mcp` is not importable, pointing at both the

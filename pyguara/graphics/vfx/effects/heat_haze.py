@@ -50,12 +50,9 @@ HEAT_HAZE = FullscreenShader(
         Uniform("u_sun"),
         Uniform("u_sun_color", "vec3"),
     ),
-    # A line-for-line port of heat_haze.frag; see it for the reasoning.
-    # Ported in GL's coordinate convention, not wgpu's: `v_uv` is rebuilt
-    # with y up, every expression below is the GLSL's, and only the texture
+    # Written with y up: `v_uv` is rebuilt that way, and only the texture
     # read flips back. The shimmer and motes are hashes of position, so
-    # mirroring the coordinates instead would mirror nothing -- it would
-    # draw different noise.
+    # turning the coordinates over would draw different noise.
     wgsl="""
 // An integer hash of the input's exact bits (PCG), so every GPU draws the
 // same noise. The usual fract(sin(x) * 43758.5453) depends on how precisely a

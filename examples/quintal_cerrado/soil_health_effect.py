@@ -1,12 +1,7 @@
 """The soil-health colour grade: a whole-scene mood, driven by real data.
 
-The fun-improvement roadmap's own ask was "the soil composition should
-affect the visual" -- this is that, honestly scoped. There is no per-tile
-data on the GPU (the world pass draws the same plain rects/circles
-`art.py` always has, just through `IRenderer` now instead of `UIRenderer`
--- see `bootstrap.py` and `garden_widget.py`), so a true per-tile shader
-would need an instanced draw path and per-instance soil attributes this
-demo does not have. What this effect gives instead is a screen-wide grade
+There is no per-tile data on the GPU: the plot is plain rects and circles.
+So this is not a shader per tile but a screen-wide grade
 towards warm green or dusty red-brown, driven by `scoring.soil_health` --
 the exact same number the evaluation screen already scores the plot on,
 so the shader's mood and the score screen's grade never disagree.

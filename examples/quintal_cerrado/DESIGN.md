@@ -1,17 +1,18 @@
-## **Project Name:** _Quintal do Cerrado_ (Working Title)
+# Quintal do Cerrado
 
 **Module Path:** `examples/quintal_cerrado/`
 **Target Duration:** a twelve-day playable capstone demo, played turn by turn
 **Engine:** PyGuara 2D (`pyguara`)
 **Theme:** Agroforestry, Syntropic Agriculture, Cozy Incremental Gardening
+
 ## 1. Executive Summary & Vision
 
 _Quintal do Cerrado_ is a cozy, incremental gardening game set in the Brazilian Cerrado. Inspired by _Stardew Valley_ and syntropic agroforestry, players restore a grid-based plot of dirt by planting native flora, balancing natural ecosystem dynamics (sunlight, shade, soil nutrients, moisture, and pest pressure), or opting for short-term chemical shortcuts.
 ### Primary Showcase Goals for PyGuara
 
 1. **Tilemap & Grid System (`pyguara.tilemap` & `pyguara.physics.tilemap`):** Multi-layer grid interaction, dirt tilling, dynamic tile transitions, and spatial query checks per cell.
-2. **Persistence & Migration (`pyguara.persistence`):** Saving the garden at the end of every day, along with player inventory, unlocked tech, the day and its stamina, and the sky — plus cross-session restoration. The schema is versioned; the turn-based build is **v2**, and a v1 save is refused cleanly rather than half-loaded.
-3. **PyGuara Design System (`pyguara.ui.design_system`):** Clean integration of the **Cerrado Dusk / Day** UI tokens (`DSPanel`, `DSButton`, `DSProgressBar`, `DSSlider`) for HUD, store, and plant inspection overlays.
+2. **Persistence & Migration (`pyguara.persistence`):** Saving the garden at the end of every day, along with player inventory, unlocked tech, the day and its stamina, and the sky — plus cross-session restoration. The schema is versioned: a **v2** save is carried forward to **v3**, and anything else is refused cleanly rather than half-loaded.
+3. **PyGuara Design System (`pyguara.ui.design_system`):** Clean integration of the **Cerrado Dusk / Day** UI tokens (`BevelPanel`, `BevelButton`, and the theme on the stock widgets) for HUD, store, and plant inspection overlays.
 ## 2. Core Gameplay Mechanics & Ecosystem Loop
 
 ### A. The Turn: a day, its stamina, and the night
@@ -32,14 +33,13 @@ The garden is **turn-based**, and this frames every other mechanic below.
   opens the **morning report**. Leftover stamina does not carry over, so
   ending a day early is a choice rather than banked energy.
 
-Why turn-based: the real-time build punished thinking. The plot dried out
-while the player read the inspector, and there was never a moment to plan
-the next move. A cozy game has to let the player stop.
+Why turn-based: a cozy game has to let the player stop. In real time the
+plot would dry out while they read the inspector.
 
 ### B. The Agroforestry Grid (Tilemap)
 
 - **Grid Layout:** $12 \times 8$ playable dirt tiles (`TilemapLayer`).
-- **Tile Properties:** Each cell tracks `moisture`, `nitrogen`, `organic_matter`, `shade_level`, and `pest_pressure`.
+- **Tile Properties:** Each cell tracks `moisture`, `organic_matter`, `shade_level`, `pest_pressure` and four nutrients.
 - **Layer Composition:**
     - `Layer 0 (Terrain)`: Base soil, tilled soil, paths, and water pipes.
     - `Layer 1 (Flora)`: Plant sprites, growth stages, and shade/canopy overlays.
@@ -63,7 +63,26 @@ different layer.
 Three stages separate a seedling from a harvest, so a guandu is three
 nights and a baru six. Sale prices are before the organic premium (2.0x)
 or the chemical discount (0.5x).
-### D. The Agroecological Dilemma: Natural vs. Chemical
+
+A crop left past its peak goes **overripe**, and pays out in seed of its own
+species instead of Sementes.
+
+### D. Nutrients and Comfort
+
+Each nutrient owns one effect (`nutrients.py`):
+
+| Nutrient | What it does | Where it comes from |
+|---|---|---|
+| **N** | the crop grows faster; past its band, pests take hold | legumes, compost |
+| **P** | the harvest is worth more | compost |
+| **K** | shields growth from cold and drought | a deep-rooted canopy tree |
+| **Ca** | multiplies how well a comfortable plant resists pests | a grown Pequi |
+
+A plant is as **comfortable** as its worst condition: food, water, light and
+cold each have an ideal band (`stress.py`). Pests take hold on stressed plants,
+and a mixed neighbourhood slows them.
+
+### E. The Agroecological Dilemma: Natural vs. Chemical
 
 Players choose between two strategies (or a hybrid approach):
 
@@ -150,7 +169,7 @@ furniture, plus two things of its own: soft translucent **cards**
 
 ```
 examples/quintal_cerrado/
-├── bootstrap.py            # Composition root, DI container, ModernGL render graph
+├── bootstrap.py            # Composition root, DI container, render graph
 ├── main.py                 # Game entry point
 ├── scenes.py               # TitleScene & GardenScene (the turn loop)
 ├── turn.py                 # The day, its stamina, and what each action costs
@@ -165,11 +184,16 @@ examples/quintal_cerrado/
 ├── plant_states.py         # Per-plant FSM (seedling -> ... -> dying)
 ├── garden_states.py        # Plot-wide pest FSM, paced in days
 ├── weather.py              # Conditions and their effects
-├── persistence_schema.py   # Save payload v2: parse, then apply
+├── nutrients.py            # N, P, K and Ca, one effect each
+├── stress.py               # How comfortable a plant is, and what pests make of it
+├── seasons.py              # Dry, wet, dry: the sky and the market
+├── tool_info.py            # What the dock says about each tool
+├── persistence_schema.py   # Save payload v3: parse, then apply
 ├── events.py               # Garden & save event definitions
 ├── systems/
 │   ├── day_resolver.py     # A night: what the garden does while you sleep
 │   ├── soil_system.py      # Moisture: rain in, evaporation out
+│   ├── nutrient_system.py  # What plants take and give back
 │   ├── plant_growth_system.py
 │   ├── shade_system.py     # Canopy cover
 │   ├── syntropic_system.py # The companion bonus, which reads shade
@@ -203,9 +227,9 @@ not round-trip dataclasses, and loading is **parse, then apply**, so a
 corrupt or hand-edited save is refused without ever half-loading the plot.
 
 ```python
-# State schema stored via pyguara.persistence.manager (SCHEMA_VERSION = 2)
+# State schema stored via pyguara.persistence.manager (SCHEMA_VERSION = 3)
 SAVE_SCHEMA = {
-    "version": 2,
+    "version": 3,
     "day": 4,                 # which turn, 1-based
     "stamina": 7,             # what is left of it
     "weather": {              # saved: a condition lasts a whole day, and
@@ -231,7 +255,9 @@ SAVE_SCHEMA = {
         {
             "x": 0, "y": 0,
             "soil_type": "tilled_dirt",
-            "moisture": 0.75, "nitrogen": 0.80, "organic_matter": 0.90,
+            "moisture": 0.75, "organic_matter": 0.90,
+            "nitrogen": 0.80, "phosphorus": 0.35, "potassium": 0.35,
+            "calcium": 0.35,
             "shade_level": 0.4, "pest_pressure": 0.0,
             "is_chemically_degraded": False,
             "plant": {
@@ -252,9 +278,10 @@ SAVE_SCHEMA = {
 }
 ```
 
-**v1 saves are not migrated.** A real-time save has no day, no stamina and
-no sky, and its elapsed seconds mean nothing here; the version check
-refuses it and the title screen starts a fresh garden.
+**A v2 save is migrated.** It has no phosphorus, potassium or calcium, and
+`migrate_v2_to_v3` gives each cell what fresh ground holds. A v1 save has no day,
+no stamina and no sky, so the version check refuses it and the title screen
+starts a fresh garden.
 
 ## 6. Twelve-Day Playable Loop (Demo Script)
 
@@ -320,33 +347,15 @@ and a second multiplier saying the same thing would be one system too many.
   Revenue + the organic share), saves through `PersistenceManager`, and
   displays victory metrics.
 
-## 7. Implementation Status
+## 7. Decisions Worth Knowing
 
-The demo is **complete**, and the modules that deliver each part of this
-spec are named in §5A rather than assigned as tasks. Where the shipped
-game departs from the original plan, it is recorded here so the spec and
-the code cannot quietly disagree:
-
-- **Turn-based, not real-time.** The original §6 was a fifteen-minute
-  wall-clock script. The simulation now runs only when the player sleeps
-  (`systems/day_resolver.py`), and a session is twelve days. See §2A.
-- **`SoilComponent` is not a component.** Soil is a plain
-  `list[list[SoilCell]]` on `GardenGrid`, parallel to the tilemap: it is
-  per-*tile* data, not per-entity, and an ECS component per cell would
-  have bought nothing.
-- **No `garden_render_system.py`.** The plot draws itself through
-  `garden_widget.GardenGridCanvas`, a clickable `Canvas` that renders into
-  the world pass so the post-process shaders can see it.
-- **Nitrogen is tracked but not yet simulated.** `SoilCell.nitrogen`
-  round-trips through the save and is read by no system; the nutrient loop
-  §2B's tile properties imply is the obvious next mechanic.
+- **Soil is not a component.** It is a plain `list[list[SoilCell]]` on
+  `GardenGrid`, parallel to the tilemap, because it belongs to a tile and not to
+  an entity.
+- **The plot draws itself.** `garden_widget.GardenGridCanvas` is a clickable
+  `Canvas` that draws into the world pass, so the post-process shaders see it.
 - **The sensor draws bars on tiles, not a heatmap overlay.**
-
-### Known gaps
-
-- The store cannot be opened from the morning report, so a player who
-  learns they can afford the next rung has to close it first.
-- The evaluation is offered once, after the last night. There is no way to
-  keep playing past day twelve and be re-scored.
-- `FileStorageBackend.base_path` is CWD-relative, not an OS user-data
-  directory (engine issue #43), so saves land beside the repo.
+- **The day can go on.** The evaluation can be opened from the pause menu, and is
+  offered once after the last night; the player may keep playing.
+- **Saves land in `saves/quintal_cerrado`** beside wherever the demo is run from,
+  easy to find and delete. The engine's default is the player's own data folder.

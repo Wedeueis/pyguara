@@ -14,7 +14,7 @@ Then the work:
 - **Solar panel** -- every `SOLAR_INTERVAL` seconds, `SOLAR_YIELD` Sementes,
   announced with a `SolarIncomeEvent` so the scene can float a "+2".
 - **Drip irrigation** -- raises the moisture of every cell in reach towards
-  `DRIP_TARGET`, the PRD's "above 60%", and no further: it maintains, it
+  `DRIP_TARGET`, the design's "above 60%", and no further: it maintains, it
   does not flood.
 - **Harvester drone** -- every `DRONE_INTERVAL` seconds, collects one ready
   plant in reach through `economy.harvest_cell`, the same function the
@@ -49,7 +49,7 @@ six days of a twelve-day session, so the first rung of the tree is worth
 taking early and not worth taking late."""
 
 DRIP_TARGET = 0.65
-"""The moisture drip irrigation holds a cell at (PRD: "above 60%")."""
+"""The moisture drip irrigation holds a cell at (design: "above 60%")."""
 
 DRONE_HARVESTS_PER_NIGHT = 2
 """Plants one drone collects a night. Bounded so the drone is a pair of

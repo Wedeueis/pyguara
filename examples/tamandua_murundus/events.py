@@ -41,7 +41,7 @@ class InsectKilled:
 
     Attributes:
         entity: The dead insect's entity id.
-        position: Where it died, for the spark and (from D4) the mote.
+        position: Where it died, for the spark and the mote.
     """
 
     entity: str

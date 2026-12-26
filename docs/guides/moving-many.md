@@ -139,7 +139,7 @@ None of the four knows about walls. Pair them with what does:
   `Navigator` component to walk the path.
 - Many agents, one destination: `FlowFieldService` computes the way from
   everywhere at once. Set each agent's `seek_target` a little way ahead of it,
-  along `vector_at(position)`.
+  along `vector_at(position, cell_size)`.
 
 ## Things that only fly
 

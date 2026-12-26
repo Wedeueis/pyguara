@@ -3,27 +3,23 @@
 This is the demo's centrepiece. Everything else in the clearing exists so
 that this module has somewhere to happen.
 
-**Two layers, and the split is deliberate** (GDD §2.3). The *interactive*
+**Two layers, and the split is deliberate** (DESIGN.md §2.3). The *interactive*
 layer is `SWARM_CAP` pooled ECS insects that flock, collide with the
 tongue and die. The *decorative* layer is a much larger set of cheap
 drifting motes that do none of that. Both draw in **the same batch,
 through the same tint channel**, so the screen looks like the cerrado at
 midnight while the engine is only being measured on the first layer.
-Stating that here, in the code as well as the GDD, is the point: nobody
+Stating that here, in the code as well as the design, is the point: nobody
 should mistake the picture for the measurement.
 
 **`build_batch()` is pure, and that is a design constraint rather than a
-happy accident** (GDD §4.2). GL demos cannot boot headlessly -- SDL's
-dummy video driver has no OpenGL -- so this demo is excluded from
-`DEMOS_THAT_DRAW` and the tint showcase would otherwise ship covered by a
-manual smoke test and nothing else. But `tests/visual/` rasterises
-nothing; it snapshots data. A pure function from swarm state to a
+happy accident** (DESIGN.md §4.2). A function from swarm state to a
 `RenderBatch` makes the batch -- `colors_enabled`, the tint values, the
-whole thing -- deterministically testable without a GPU.
+whole thing -- testable exactly, without a GPU.
 
 **Insects are not lights.** Their glow is an additive tinted sprite
 crossing the bloom threshold, not a `LightSource` each. See `scenes.py`'s
-`_lights()` and GDD §3.2.
+`_lights()` and DESIGN.md §3.2.
 """
 
 from __future__ import annotations
@@ -45,12 +41,10 @@ from pyguara.spatial.components import SpatialTracked
 
 # --- scale ---------------------------------------------------------
 #
-# Measured, not chosen. `docs/guides/performance.md` puts `FlockingSystem`
-# alone at 7.4 ms/tick for 1000 agents with `groups=3`, against a 16.7 ms
-# frame -- but flocking is not the only system billing against that frame
-# here. Re-measured in this scene, with every CPU-side system a real frame
-# runs (spatial index, mounds, flocking, tongue, motes, batch build) and
-# the decorative layer at its shipping size:
+# Measured in this scene on 2026-09-14, with every CPU-side system a real
+# frame runs (spatial index, mounds, flocking, tongue, motes, batch build)
+# and the decorative layer at its shipping size. Flocking was Python then
+# and is Rust now, so these are upper bounds:
 #
 #     interactive   ms/frame (CPU)
 #           300         3.75
@@ -59,10 +53,8 @@ from pyguara.spatial.components import SpatialTracked
 #           900        12.73
 #          1100        16.88   over budget on CPU alone
 #
-# Same machine as the engine figures (WSL2, Mesa 23.2.1 over D3D12,
-# RTX 3050, CPython 3.12). 700 leaves roughly 7 ms of the frame for the
-# GL work those numbers exclude -- the instance pack, the light pass and
-# three bloom blur passes -- which is what 900 does not.
+# (WSL2, Mesa 23.2.1 over D3D12, RTX 3050, CPython 3.12.) For a
+# crowd of thousands, use the engine's `Swarm`, as `correicao` does.
 SWARM_CAP = 700
 
 # Steering staggered across three ticks: every insect still integrates its
@@ -108,7 +100,7 @@ def insect_tint(glow: float) -> Color:
 def make_insect_texture(factory, size: int = 8) -> Texture:
     """Generate the one texture every insect shares.
 
-    No sprite art ships with this demo (GDD §3.1): a neutral blob is
+    No sprite art ships with this demo (DESIGN.md §3.1): a neutral blob is
     generated here and the *tint* is what makes a thousand of them
     different colours. That also makes the result legible -- if the tint
     path broke, every insect on screen would be this exact white.
@@ -160,9 +152,7 @@ class SwarmBatchInput:
         texture: The shared insect texture.
         interactive: World positions of the flocking insects.
         decorative: World positions of the cheap layer.
-        glow: 0..1 bioluminescence. In D2 this ramps with the run clock;
-            D3 drives it from the ambient cycle instead, which is the only
-            thing about this that changes.
+        glow: 0..1 bioluminescence, read off the ambient cycle.
         interactive_size: Drawn scale of a flocking insect.
         decorative_size: Drawn scale of a mote. Smaller, so the cheap
             layer reads as distance rather than as more of the same.
@@ -265,9 +255,7 @@ class Swarm:
         Everything an insect will ever need is attached here, including
         the components systems query on. That is safe because `EntityPool`
         parks an idle entity with `EntityManager.set_entity_enabled()`, so
-        it keeps its components and still matches no query -- see that
-        method for what this used to cost when each game had to detach
-        them by hand.
+        it keeps its components and still matches no query.
         """
         entity = entity_manager.create_entity()
         entity.add_component(Poolable())
@@ -369,7 +357,7 @@ class Swarm:
         A `LightSource` per insect would do that and would also make
         `LightingSystem`'s per-entity collection and the light instance
         buffer both scale with `SWARM_CAP`, turning a crowd benchmark into
-        a lighting benchmark (GDD §3.2). So the flock is bucketed into a
+        a lighting benchmark (DESIGN.md §3.2). So the flock is bucketed into a
         fixed grid instead: one light per non-empty cell, six at most,
         weighted by how many insects are in it. Dense cells glow; a lone
         insect crossing the clearing does not.

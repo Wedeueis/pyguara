@@ -2,8 +2,8 @@
 
 The garden is turn-based, so there is no clock left to keep -- a day does
 not pass, it *ends*, when the player sleeps (`turn.py`, and
-`systems/day_resolver.py` for what a night does). What used to be a
-seconds-to-day conversion is now just formatting.
+`systems/day_resolver.py` for what a night does). What is
+here is formatting.
 
 Day count and stamina are part of the save, so Continue resumes the same
 morning.

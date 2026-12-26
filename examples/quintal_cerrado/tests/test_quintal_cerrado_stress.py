@@ -1,9 +1,7 @@
 # ruff: noqa: F811  - pytest fixtures are imported by name from the growth suite
 """A comfortable plant resists pests; a stressed one does not.
 
-Pests used to land on whatever was nearest, which made an outbreak
-something done *to* the player. Here the garden can be arranged to resist
-one -- and calcium is worth most to a plant already doing well.
+The garden can be arranged to resist an outbreak -- and calcium is worth most to a plant already doing well.
 """
 
 from __future__ import annotations

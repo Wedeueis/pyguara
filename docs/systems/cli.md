@@ -19,6 +19,7 @@ sub-commands:
 | `pyguara dist`   | Generate per-store upload scripts and platform icons. |
 | `pyguara atlas`  | Pack a folder of sprites into atlas pages + JSON metadata, optionally trimmed. |
 | `pyguara sounds` | Build placeholder sound effects from a JSON recipe file, one `.wav` each. |
+| `pyguara i18n`   | `check` a game's locale files against the source language. See [Localisation](localisation.md#checking-the-files). |
 | `pyguara studio` | Studio's agent surface: `ops`, `mcp` and `instructions`. See [Studio](studio.md) and [Agent Integration](../guides/agent-integration.md). |
 
 ```bash
@@ -45,10 +46,11 @@ Creates `my-game/` and writes into it:
 
 | File | What it is |
 | --- | --- |
-| `my_game/__main__.py` | The entry point: the window's title and size, then `pyguara.run(MainScene)` |
-| `my_game/scenes.py` | One scene, with a component and a box that moves at the fixed rate |
+| `my_game/__main__.py` | The entry point: the window's title and size, then `pyguara.run(MainScene, app_name=...)` |
+| `my_game/scenes.py` | One scene: a hero to move with WASD or the arrow keys, and a crate to push |
 | `pyproject.toml` | The project, depending on the engine version that created it, with a `my-game` script |
-| `assets/` | Empty, for textures, sounds, fonts and data |
+| `assets/` | The hero's and the crate's pictures; the place for textures, sounds, fonts and data |
+| `README.md`, `.gitignore` | How to run it, and what not to commit |
 | `AGENTS.md` and its shims | What `pyguara studio instructions` writes; `--no-instructions` leaves them out |
 
 The package is the name in lower case with hyphens as underscores. A name
@@ -57,9 +59,10 @@ or a standard library module. So is a target directory that already has
 something in it; `--directory` puts the project somewhere other than `./NAME`.
 
 No file edits `sys.path`: `python -m my_game` runs from the project folder,
-and `pip install -e .` adds a `my-game` command. Run either from the project
-folder: the engine reads `config/` and `assets/` and writes `logs/` and
-`saves/` relative to the working directory.
+and `pip install -e .` adds a `my-game` command. The scene finds `assets/` from
+its own file, so either runs from anywhere. `app_name` decides the folder in the
+player's data directory where settings, saves, logs and crash reports go. Without
+one, `config/`, `saves/` and `logs/` are relative to the working directory.
 
 ---
 
@@ -95,9 +98,10 @@ named `assets`, `resources`, or `data` (any case) and bundles the first it
 finds. Pass `-a` one or more times to be explicit; each becomes a PyInstaller
 `--add-data` entry preserving the folder name at runtime.
 
-A default set of hidden imports (`pygame`, `numpy`,
-`PIL`, `msgpack`, …) is always passed so the frozen build finds the engine's
-backends; add project-specific ones with `--hidden-import`.
+A default set of hidden imports (the native extension, `numpy`, `PIL`,
+`msgpack`, and `pygame` where it is installed) is always passed so the frozen
+build finds the engine's backends; add project-specific ones with
+`--hidden-import`. `pyguara.studio` is left out; `--with-studio` keeps it.
 
 ### Asset packs
 
@@ -127,9 +131,10 @@ pyguara build main.py --pack
 ### Crash reports
 
 A build is `--windowed` by default, so it has no console: an unhandled
-exception closes the window and the player sees nothing else. Install the
-crash reporter first thing in the entry script, before the application is
-built, so a failure at startup is caught too:
+exception closes the window and the player sees nothing else. A game started
+with `pyguara.run(..., app_name=...)`, as one made by `pyguara new` is, has a
+crash reporter. One that builds its own application installs it first thing in
+the entry script, so a failure at startup is caught too:
 
 ```python
 from pyguara.crash import install_crash_reporter
@@ -142,7 +147,7 @@ A crash then writes `crash-<date>-<time>-<pid>.txt` under `crashes/` in
 the player's data directory: `~/.local/share/<game>` on Linux, under
 `%LOCALAPPDATA%` on Windows, `~/Library/Application Support/<game>` on
 macOS. It holds the traceback, the pyguara and Python versions, the
-platform, whether the build is frozen, the native store, the renderer and
+platform, whether the build is frozen, the native extension, the renderer and
 the GPU, and anything the game added with `pyguara.crash.note(key, value)`,
 such as the level. The newest 20 are kept. Where there is a console, the
 report's path is printed and the traceback still follows.
@@ -152,8 +157,11 @@ player is also shown a dialog with the error's message and the report's
 path: a message box on Windows, an alert through `osascript` on macOS,
 and `zenity` or `kdialog` on Linux when either is installed (otherwise
 nothing is shown). `install_crash_reporter(..., dialog=True)` or `False`
-overrides that. A project made by `pyguara new` installs the reporter in
-its entry point.
+overrides that.
+
+Ctrl+C is not a crash, and an exception in a background thread, which does not
+end the program, is not reported. A report contains paths from the player's
+machine, home directory included, so it is theirs to send.
 
 ### A machine with no usable GPU
 
@@ -174,11 +182,6 @@ or `"software_fallback": true` under `display` in the config file. With
 it on and no GPU, the game starts on `pygame`, logs a warning, and notes
 the switch in any later crash report.
 
-It is opt-in because the folder is named after the game. Ctrl+C is not a
-crash, and an exception in a background thread, which does not end the
-program, is not reported. A report contains paths from the player's
-machine, home directory included, so it is theirs to send.
-
 ### Options
 
 | Option | Default | Notes |
@@ -198,6 +201,7 @@ machine, home directory included, so it is theirs to send.
 | `--clean` | off | Wipe the PyInstaller cache first. |
 | `--debug` | off | `--debug=all`. |
 | `--pack` | off | Bake the asset folders into one `<name>.pak` instead of bundling them loose. |
+| `--with-studio` | off | Keep `pyguara.studio` in the build. |
 | `--dry-run` | off | Print the PyInstaller command and stop. Writes nothing. |
 
 ### Windows file details
@@ -279,6 +283,12 @@ Two defaults are deliberate. `Preview` is `1`, because a wrong
 `ContentRoot` produces a completely successful build of the wrong files
 and the only sign is the file list. `SetLive` is **empty**, because naming
 a branch there publishes to customers the moment the upload finishes.
+`--no-preview` and `--branch` change them. `--description` is what Steamworks
+shows for the build, and `--build-output` is where `steamcmd` keeps its logs.
+
+A game with online play over Steam needs Valve's `steam_api` library beside its
+executable, which the engine cannot ship. `--steam-api` copies it there, from the
+Steamworks SDK's `redistributable_bin`.
 
 **`steam_appid.txt` is never put in the content root**, and the depot
 script excludes it by name as well. It overrides the App ID Steam supplies
@@ -441,9 +451,9 @@ the new run no longer needs.
 ```
 
 A region's name is the source's path below `-i`, **without extension**,
-with `/` between folders on every platform. `pivot`, `nine_slice` and `sequences` appear only when a sidecar gave them.
-`sprite_count`
-always equals `len(regions)`. `atlas_size` is page 0's size. Metadata
+with `/` between folders on every platform. `pivot`, `nine_slice` and
+`sequences` appear only when a sidecar gave them. `sprite_count` always equals
+`len(regions)`. `atlas_size` is page 0's size. Metadata
 without `pages`, `offset` or `page`, as older versions wrote it, loads as
 one untrimmed page. A page `image` must be a bare file name; a path is
 refused, since the metadata travels with the game's assets.
@@ -490,11 +500,17 @@ shared by every sound; change it to reroll their noise.
 
 ---
 
-## Testing
+## `pyguara studio`
 
-`tests/test_build_tool.py` covers argument assembly and the `--dry-run` /
-missing-PyInstaller paths with Click's `CliRunner` (a real PyInstaller run is
-not exercised). `tests/test_atlas_tool.py` covers `load_images` / `pack` /
-`generate`, the collision and size guards, and round-tripping the metadata
-through `ResourceManager.load_atlas`. `tests/test_atlas_pages.py` covers
-trimming, `--fit`, pages, and loading them back.
+| Command | What it does |
+| --- | --- |
+| `pyguara studio ops` | Serves Studio's operations as JSON lines on stdin and stdout |
+| `pyguara studio mcp` | Serves the same over the Model Context Protocol; needs the `studio` extra |
+| `pyguara studio instructions` | Writes `AGENTS.md` and the files that import it |
+
+`ops` and `mcp` share their options: `--project` (the folder to work in),
+`--scene` (a save to open), `--register` (a module with the game's own
+components), `--mode` (`auto`, `ask` or `plan`) and `--journal`.
+`instructions` takes `--check`, `--dry-run`, `--no-shims` and `--summary`. See
+[Studio](studio.md#the-servers) and
+[Agent Integration](../guides/agent-integration.md).

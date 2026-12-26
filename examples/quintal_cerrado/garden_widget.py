@@ -10,15 +10,11 @@ instead of adding a second, unexercised raw-`InputManager` mouse path.
 `Slider._process_input` is the closest existing precedent for the pattern,
 not an exact one: nothing else turns a click into *game* state this way.
 
-Rendering itself moved out of the UI pass in the fun-improvement roadmap's
-Phase 5: `render()` (what `UIManager` calls) is a deliberate no-op, and
-`render_world()` -- called directly by `scenes.GardenScene.render()` --
-holds the real drawing, through the world `IRenderer` instead of
-`UIRenderer`. Input routing (`_process_input`, `hover_cell`, the rect
-`UIManager` hit-tests against) is entirely unaffected: nothing about
-*where a click lands* changed, only *how the result gets drawn* -- see
-`bootstrap.py` for why (the world pass is what post-process shaders can
-see; the UI pass, still true for the tool dock and the HUD, is not).
+It is not drawn in the UI pass: `render()` (what `UIManager` calls) does
+nothing, and `render_world()` -- called by `scenes.GardenScene.render()` --
+holds the drawing, through the world `IRenderer`, because the world pass
+is what the post-process shaders can see. The tool dock and the HUD are
+ordinary UI.
 
 Also owns the plot's visual feedback: a `juice.Motes` particle burst on
 tilling, watering, harvesting, and every plant stage change (including the
@@ -512,15 +508,13 @@ class GardenGridCanvas(Canvas):
         # No `for child in self.children: child.render(...)` here: nothing
         # ever adds a child to this canvas (it draws the whole plot itself),
         # and a generic UI child would expect `UIRenderer` regardless.
-        renderer.end_frame()
 
     def _draw_cursor(self, renderer: IRenderer) -> None:
         """Ring the hovered cell, tinted by whether the tool would work.
 
         Answers "will this click do anything?" before it is spent --
         planting on untilled ground, tilling worked soil and composting
-        an unaffordable cell all used to look identical until the click
-        came back with nothing.
+        an unaffordable cell all show red.
         """
         if not self._cursor_on_grid or self.hover_cell is None:
             return

@@ -6,10 +6,8 @@ session gets three spells of four days -- dry, wet, dry -- so a run opens
 in the drought the plot has to be nursed through, opens up in the rains,
 and closes dry again with the harvest.
 
-This was parked (#215) while a session was fifteen real minutes, on the
-grounds that seasons pay off over a longer horizon than that. Twelve
-turn-based days is that horizon: four days is long enough for a spell to
-change what the player does, and short enough that all three arrive.
+Four days is long enough for a spell to change what the player does, and
+short enough that all three arrive.
 
 Two levers only, deliberately kept light:
 

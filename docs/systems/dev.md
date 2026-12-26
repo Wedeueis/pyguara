@@ -52,7 +52,7 @@ Off by default. Enable it on the `Application`:
 ```python
 app = create_application()
 app.enable_asset_hot_reload()      # optional poll_interval, default 0.5s
-app.run(MyScene("main", event_dispatcher))
+app.run(MyScene())
 ```
 
 `SandboxApplication` calls `enable_asset_hot_reload()` for you, so a sandbox
@@ -127,5 +127,4 @@ Polling only — no `inotify` / `FSEvents` / `ReadDirectoryChangesW` backend,
 so detection lags by up to `poll_interval` and a burst of rapid saves is
 coalesced rather than debounced. The watch set follows the resource cache,
 so an asset that is not loaded yet is not watched (no "watch the whole
-`assets/` tree" mode). These, and the stale-holder problem `reload()` leaves,
-are tracked under issue #40.
+`assets/` tree" mode).

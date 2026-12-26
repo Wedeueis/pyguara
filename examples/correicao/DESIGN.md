@@ -6,11 +6,10 @@ out of the way. Here a calango, a striped lizard, is in the way.
 
 ## What it is for
 
-Correição is the engine's horde benchmark. Phase 9 of the roadmap decided
-visibility culling (#161) and how hordes are held (ADR 0013) on its
-measurements, and no other demo could provide them: every other demo draws
-by hand, and none has a horde in a world larger than the screen. So this
-one is built to be the measurement:
+Correição is the engine's horde benchmark. Visibility culling
+and how hordes are held (ADR 0013) were decided on its measurements. No
+other demo has a horde in a world larger than the screen, so this one is
+built to be the measurement:
 
 - **It uses the engine's own paths.** The ground and the calango are
   prefabs, built by the scene's own `prefab_factory` and checked as the

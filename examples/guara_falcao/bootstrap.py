@@ -145,13 +145,6 @@ def _configure(config: GameConfig) -> None:
 def configure_game_container() -> DIContainer:
     """Build the engine container, then this demo's render chain.
 
-    The `ResourceManager` this used to build by hand, with the backend's
-    own texture loader, is gone: `create_container()` registers one with
-    `GLTextureLoader` already attached whenever the ModernGL backend is
-    selected. The comment that stood here explained that nothing had
-    registered a loader "because this demo builds its container by hand" --
-    which was the whole of #196 in one sentence.
-
     Returns:
         The configured container.
     """

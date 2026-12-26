@@ -87,8 +87,9 @@ OPERATIONS: tuple[Operation, ...] = (
         name="project_overview",
         summary="Inventory the project: scenes, prefabs, components, assets.",
         detail=(
-            "Read this first in an unfamiliar project. Also reports which "
-            "native store is in force, which changes simulation results."
+            "Read this first in an unfamiliar project. Also reports "
+            "the native extension in use: where it was loaded from, and its "
+            "version."
         ),
         risk=RiskClass.READ,
         parameters=schema(

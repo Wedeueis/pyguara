@@ -823,7 +823,7 @@ def attach_studio(
     Returns:
         The attachment, also registered in the container so game code and
         an agent front end can reach it, or None when Studio cannot run
-        here -- ImGui missing, or a backend with no GL context. The reason
+        here -- ImGui missing, or a backend other than wgpu. The reason
         is logged, matching `attach_editor`, which declines the same way
         rather than half-installing.
     """

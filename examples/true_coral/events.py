@@ -1,9 +1,7 @@
 """True Coral - Game Events.
 
 Custom events for snake game logic. Every event carries `timestamp`/
-`source` so it structurally satisfies `pyguara.events.protocols.Event` --
-`protocolo_bandeira` shipped without these and every dispatch()/subscribe()
-call site was quietly type-incorrect until a follow-up fix (#128).
+`source` so it structurally satisfies `pyguara.events.protocols.Event`.
 """
 
 import time

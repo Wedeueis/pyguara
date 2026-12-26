@@ -1,18 +1,12 @@
 """The plantable species catalogue.
 
-Filled in incrementally. Phase 1 shipped only Guandu, since there was no
-growth or companion-planting yet for a canopy layer or growth rate to
-matter to. Phase 2 adds Baru (canopy) and Cagaita (understory) -- the
-PRD's own stratification example, "planting Cagaita under the shade of
-Baru with Guandu at the base" -- since `systems/shade_system.py` and
-`systems/syntropic_system.py` now give those fields real weight. Phase 3
-adds Pequi, the pest-recovery species the PRD's organic path names
-("Plant Pequi and add organic compost"): it is the one species that
-repels pests, which is what `systems/pest_system.py` reads `repels_pests`
-for.
+Guandu is ground cover, Cagaita the understory, Baru and Pequi the canopy:
+planting Cagaita under the shade of Baru with Guandu at the base is the
+combination `systems/shade_system.py` and `systems/syntropic_system.py`
+reward. Pequi is the one species that repels pests, which is what
+`systems/pest_system.py` reads `repels_pests` for.
 
-The fun-improvement roadmap's Phase 2 adds `Weed` -- not a species the
-player ever buys, but the same `Species`/`PlantComponent`/FSM machinery
+`Weed` is not a species the player ever buys, but the same `Species`/`PlantComponent`/FSM machinery
 everything else uses, singled out only by `is_weed` and a much higher
 `spread_chance` (see `systems/weed_spread_system.py`). Keeping it a
 `Species` rather than a special-cased second kind of thing means
@@ -76,7 +70,7 @@ class Species:
             the ground around the calendar rather than around what is
             cheapest today.
         repels_pests: Whether a grown plant of this species suppresses
-            pest pressure on and around its own cell -- the PRD's "pest
+            pest pressure on and around its own cell -- the design's "pest
             resistance via flora".
         spread_chance: Chance, each night `systems/weed_spread_system.py`
             rolls, that a mature-or-later plant of this species seeds a free

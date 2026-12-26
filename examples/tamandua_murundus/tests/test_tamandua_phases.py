@@ -1,8 +1,6 @@
 """Tests for the run clock, the phase table and the glow it drives.
 
-The demo cannot boot headlessly -- it is ModernGL, and SDL's dummy driver
-has no OpenGL -- so the night's whole shape is tested here instead, as
-data: a cycle, a phase table read off it, and a glow read off the light
+The night's whole shape is tested here as data, with no renderer: a cycle, a phase table read off it, and a glow read off the light
 that cycle writes.
 """
 

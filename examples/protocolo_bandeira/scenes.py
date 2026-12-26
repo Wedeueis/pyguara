@@ -3,19 +3,9 @@
 Menu, arena and game-over screens, all three sharing one `ArenaFX`: the
 same patch of cerrado, lit the same way, with the same heat rising off it.
 
-The arena scene is where the engine's draw ordering shows through. The
-ModernGL backend queues shape primitives into one bucket per shape type
-and flushes them at `end_frame()`, while `draw_text` draws the moment it
-is called -- so text submitted before a shape still ends up underneath it.
-Everything shaped is therefore drawn first, in layers separated by
-flushes, and only then is the HUD's text written over the top. See
-`render.py`, which is where that rule is actually enforced.
-
-The other thing worth knowing is that none of the game's rules know that
-any of this exists. Every bit of feedback -- sparks, shake, hit-stop,
-damage numbers, the screen flash -- hangs off events the combat systems
-were already dispatching, so `systems.py` never grew a line about how a
-hit should look.
+None of the game's rules know how any of this looks. Every bit of feedback
+-- sparks, shake, hit-stop, damage numbers, the screen flash -- hangs off
+events the combat systems dispatch.
 """
 
 from __future__ import annotations
@@ -253,7 +243,6 @@ class MenuScene(_ClearingScene):
             moving=False,
         )
         fx.sparks.render(world_renderer, fx.offset)
-        world_renderer.end_frame()
 
         # Drawn into the world buffer rather than as a UI `Label`, so the
         # title is inside the pipeline: it blooms, and the heat bends it.
@@ -479,9 +468,7 @@ class ArenaScene(_ClearingScene):
 
         It is an arcade bezel -- a portrait box, health pips, a wave meter
         -- and every part of it is a shape or a string in `render.py`,
-        which keeps it inside the same flush discipline as the rest of the
-        frame. Nothing to build here; the method stays as the place that
-        explains why.
+        so it is lit and bloomed with the rest of the frame.
         """
         self.ui_manager.clear()
 
@@ -815,19 +802,11 @@ class ArenaScene(_ClearingScene):
         render.draw_shots(world_renderer, self._shot_views(), offset=offset)
         self._draw_player(world_renderer, offset)
         fx.sparks.render(world_renderer, offset)
-        world_renderer.end_frame()
 
         self._draw_hud_panels(world_renderer)
 
-        # The damage flash is a full-screen rect, and rects flush before
-        # circles and lines -- so it needs a batch of its own to land on
-        # top of the arena rather than under it.
-        world_renderer.end_frame()
+        # Over the arena, and under the HUD's text.
         fx.flash.render(world_renderer, Rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT))
-
-        # Flush again, so the HUD's text -- which draws immediately --
-        # lands over every shape rather than under it.
-        world_renderer.end_frame()
 
         self._draw_hud_text(world_renderer)
         fx.popups.render(world_renderer, self.camera)
@@ -1036,7 +1015,6 @@ class GameOverScene(_ClearingScene):
 
         self.fx.draw_ground(world_renderer)
         self.fx.sparks.render(world_renderer, self.fx.offset)
-        world_renderer.end_frame()
 
         # In the world buffer, for the same reason the menu's title is --
         # see `MenuScene.render`.

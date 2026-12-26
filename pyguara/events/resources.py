@@ -16,7 +16,7 @@ class ResourceReloaded:
 
     Subscribe and re-`load()` the key to pick up the new instance. Dispatched
     on the main thread, during the frame the reload was applied, so a handler
-    may touch the renderer or the GL context.
+    may touch the renderer.
 
     Development-only in practice: nothing reloads assets unless
     `Application.enable_asset_hot_reload()` turned the watcher on.

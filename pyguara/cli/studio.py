@@ -104,16 +104,6 @@ def instructions_command(
     Writes a canonical `AGENTS.md` and thin per-tool shims that import it.
     Anything outside the generated markers is preserved, so this is safe
     to run against a file full of hand-written knowledge.
-
-    Args:
-        project: The project directory. Defaults to the working directory.
-        check: Report drift and exit 1 rather than writing.
-        dry_run: Print the intended contents without writing.
-        no_shims: Skip the per-tool shim files.
-        summary: What this project is, replacing the generic description.
-
-    Raises:
-        SystemExit: With status 1 when `--check` finds drift.
     """
     # Imported for its side effect: the component vocabulary in the
     # generated file comes from the registry, which is empty until the
@@ -330,19 +320,13 @@ def ops_command(
 
     One JSON object per line in, one per line out:
 
+    \b
         {"op": "scene_summary"}
         {"op": "set_field", "args": {"entity_id": "hero", ...}}
 
     Needs no dependency beyond the engine itself, which is why it is the
     surface's contract and the MCP server is a second transport over it.
-
-    Args:
-        project: The project directory.
-        scene: A saved scene to open, by its persistence key.
-        mode: The approval mode.
-        journal_path: Where to append the journal.
-        register: Modules to import, for the components they register.
-    """
+    """  # noqa: D301  (\b is Click's no-wrap marker; r""" would defeat it)
     with _protocol_stdout() as stream:
         from pyguara.studio.ops.stdio import serve
 
@@ -375,16 +359,6 @@ def mcp_command(
     What an agent is configured to launch as a stdio MCP server. Needs the
     `studio` extra; `pyguara studio ops` offers the same operations with
     no extra dependency.
-
-    Args:
-        project: The project directory.
-        scene: A saved scene to open, by its persistence key.
-        mode: The approval mode.
-        journal_path: Where to append the journal.
-        register: Modules to import, for the components they register.
-
-    Raises:
-        SystemExit: If the MCP SDK is not installed.
     """
     with _protocol_stdout() as stream:
         import anyio

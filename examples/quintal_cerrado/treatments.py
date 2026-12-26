@@ -1,6 +1,6 @@
 """The player's two answers to a pest outbreak: compost, or spray.
 
-The fork the PRD calls "The Agroecological Dilemma". Both cost Sementes.
+The fork the design calls "The Agroecological Dilemma". Both cost Sementes.
 Compost is slow and organic: it only raises organic matter, which
 `systems/pest_system.py` turns into a faster pest decay, and it heals
 chemical damage once the soil is rich enough. A spray is instant and

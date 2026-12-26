@@ -1,4 +1,49 @@
-# Game Design Document: *Vinagre: Matilha*
+# Vinagre: Matilha
+
+A pack of bush dogs runs a jaguar down a riverbed. You lead one of them and give the
+orders.
+
+## As built
+
+**What it shows.** A pack that thinks together: `FlockingSystem` for the spacing, one
+behaviour tree for each dog over one shared `Blackboard`, and one flow field for the
+whole pack (`FlowFieldService`). `TriggerVolume` for the currents and the pressure
+plate, and the pack and combat kits.
+
+**How it plays.** WASD moves the lead dog. 1 scatters the pack, 2 closes a pincer, 3
+distracts. R restarts, Esc leaves. The dogs bite when they are close. The jaguar winds
+up before it swipes: scatter then, and bite harder while it recovers. Dogs that are
+knocked down get up again, faster with others near them. Three stages:
+
+| Stage | Dogs | What is new |
+| --- | ---: | --- |
+| Sandbar Drill | 4 | The orders |
+| Braided Channel | 7 | Currents, which slow the jaguar and not the webbed dogs |
+| Jaguar's Bend | 12 | A log that falls when four dogs stand on the plate |
+
+| Piece | Where |
+| --- | --- |
+| Menu and stage | `scenes.py` |
+| The stages | `level_builder.py` |
+| What a dog decides | `pack_behaviors.py` |
+| The bite, the swipe and getting up | `combat.py` |
+| The lead dog, the jaguar, currents and the plate | `systems.py` |
+| Everything drawn | `render.py` |
+
+Walls stop movement through the navigation grid, not through physics.
+
+**Not built from the design below:** two players, audio, the sprites, and routing
+around the water, which no dog needs.
+
+---
+
+# The original design
+
+Written before the demo was, and kept as it was written. It asks for more than was
+built, and names components, files and assets that do not exist. For what the demo
+does, read the part above.
+
+## Game Design Document: *Vinagre: Matilha*
 
 **Version:** 1.0
 **Engine:** PyGuara v0.5

@@ -1,9 +1,7 @@
 """The demo's four screens, built headlessly.
 
-`tools/agent_view.py guara_falcao --gl` is how the screens are *looked* at,
-and `tests/integration/test_demos_render.py` will not boot this demo at all
-now that it runs on ModernGL. What is left to pin down here is everything
-that is not pixels: which layer each screen builds onto, that the HUD reads
+`tools/agent_view.py guara_falcao` is how the screens are *looked* at. What
+is pinned down here is everything that is not pixels: which layer each screen builds onto, that the HUD reads
 the numbers it claims to, and that every options row is wired to something
 real rather than to a flag nobody reads.
 

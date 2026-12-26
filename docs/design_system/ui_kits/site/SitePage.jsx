@@ -60,7 +60,7 @@ function SiteApp(){
         <div>
           <H2 k="Built in the open" t="Runs on Pyguara, our own engine" />
           <p style={{fontSize:17,lineHeight:'var(--lh-body)',color:'var(--text-muted)',margin:0,maxWidth:'52ch',textWrap:'pretty'}}>
-            Pyguara is a data-driven, event-driven 2D engine on pygame and pymunk. Entities are
+            Pyguara is a data-driven, event-driven 2D engine with a Rust core. Entities are
             component compositions; systems query them each frame. It ships an ECS, a physics layer,
             a scene serializer, hot reload, and an in-game editor. It is open source.
           <\/p>

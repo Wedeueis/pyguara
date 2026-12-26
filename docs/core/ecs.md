@@ -1,6 +1,6 @@
 # Entity Component System (ECS)
 
-PyGuara's ECS is built for worlds of thousands of entities. It has three parts:
+PyGuara's ECS is built for worlds of thousands of entities. It has four parts:
 
 | Concept | Role |
 | --- | --- |
@@ -29,8 +29,7 @@ class Health(BaseComponent):
 ### Data-only enforcement
 
 A component that declares a logic method raises `TypeError` at
-class-definition time — import time, not review time. This used to be a
-`UserWarning`, which had no adopters and nine components escaping it.
+class-definition time — import time, not review time.
 
 ```python
 @dataclass(slots=True)
@@ -135,6 +134,28 @@ for entity in manager.get_entities_with(Transform, RigidBody):
     ...
 ```
 
+`without` leaves out entities that carry any of the types given, and `any_of`
+asks for at least one of them:
+
+```python
+for enemy in manager.get_entities_with(Enemy, without=(Stunned,)):
+    ...
+for burning in manager.get_entities_with(any_of=(OnFire, Scalded)):
+    ...
+```
+
+### Switching an entity off
+
+```python
+manager.set_entity_enabled(entity.id, False)
+```
+
+A disabled entity keeps its components and still answers `get_entity()`, but
+matches no query until it is enabled again. `pyguara.ecs.pool.EntityPool` parks
+its idle entities that way: it creates a fixed number once, and `acquire()` and
+`release()` hand them out and take them back, for bullets and other things that
+come and go by the hundred.
+
 ### Fast-path tuple queries
 
 When a system needs only the components, skip the entity wrapper:
@@ -155,14 +176,13 @@ per-frame read skips the intersection entirely. Register it once, during system
 initialisation:
 
 ```python
-class PhysicsSystem:
+class WindSystem:
     def __init__(self, entity_manager: EntityManager) -> None:
+        self._entities = entity_manager
         entity_manager.register_cached_query(Transform, RigidBody)
 
-    def fixed_update(self, dt: float) -> None:
-        for entity in self.entity_manager.get_entities_with_cached(
-            Transform, RigidBody
-        ):
+    def update(self, dt: float) -> None:
+        for entity in self._entities.get_entities_with_cached(Transform, RigidBody):
             ...
 ```
 
@@ -242,6 +262,39 @@ query after the next flush, which is far harder to debug than an exception.
 A clone copies a component's data. A dataclass field whose name starts with `_`
 starts at its default, since a system keeps its handles there, and a `Transform`
 stands where the original stands, without its parent and children.
+
+### Ownership: destroying children with their parent
+
+```python
+manager.set_parent(sword.id, knight.id)   # the knight owns the sword
+manager.children_of(knight.id)            # [sword.id]
+manager.parent_of(sword.id)               # knight.id
+manager.set_parent(sword.id, None)        # on its own again
+```
+
+Destroying a parent destroys what it owns, all the way down. The link is a
+`ChildOf` component, which `set_parent()` adds and the manager indexes, so never
+add or edit one by hand. An unknown entity raises `KeyError`, and a link that
+would make an entity its own ancestor raises `ValueError`.
+
+This is not `Transform` parenting. A `Transform` parent decides where a child
+*is*; `ChildOf` decides whether it still *exists*. A health bar above an enemy
+wants both, and a spawner's minions want only ownership.
+
+### Telling observers that a component changed
+
+A system that mirrors a component elsewhere, as physics does with a body, keeps
+the old value until it is told:
+
+```python
+collider.dimensions = [64, 32]
+manager.notify_component_changed(entity.id, Collider)
+```
+
+`RigidBody`, `Collider`, `Joint` and `LightOccluder` need it, once they are in
+use. A `Transform` does not. A system of your own listens with
+`subscribe_component_added()`, `subscribe_component_removed()` and
+`subscribe_component_changed()`, each for one type.
 
 ### Reacting to destruction
 

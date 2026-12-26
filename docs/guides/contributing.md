@@ -9,8 +9,8 @@ it does.
 Reproduce a suspected defect with a throwaway script or test **before**
 changing any code, and keep the probe as the regression test.
 
-Reading is not enough. Nearly every significant defect found in this
-engine looked correct on a read-through and was obvious under a probe. A
+Reading is not enough. Most significant defects look correct on a read-through and
+are obvious under a probe. A
 fix made without one fixes what you think the defect is, and you cannot
 tell whether it fixed what it is.
 
@@ -48,9 +48,10 @@ Grep for them: `if x != 0 else`, `or 1`, `or Vector2(`, a bare
 
 ## Check that documented API exists
 
-Pages under `docs/` have described functions that never existed.
+A page can describe a function that does not exist.
 `tests/test_docs_api.py` imports every `from pyguara... import X` it finds
-in the docs, but it cannot check prose; when you touch a page, run what
+in the docs, and `tests/test_docs_tutorials.py` holds the tutorial guide to the
+code it quotes, but neither can check prose; when you touch a page, run what
 it shows.
 
 ## Gaps are not defects

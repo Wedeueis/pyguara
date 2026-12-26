@@ -8,7 +8,7 @@ Three forces, all per tick, all reading only the plot:
   companion bonus in `syntropic_system.py`.
 - **Decay.** Pressure falls in proportion to the cell's organic matter --
   this is what compost buys, slowly -- plus a flat extra where a grown
-  Pequi is on or beside the cell (`Species.repels_pests`), the PRD's "pest
+  Pequi is on or beside the cell (`Species.repels_pests`), the design's "pest
   resistance via flora" -- and a flat extra on any cell with no vulnerable
   plant, since pests with nothing to feed on die off. A chemical spray
   skips all of this and zeroes the cells outright (`components.spray_cell`).
@@ -61,7 +61,7 @@ MIN_BIODIVERSITY_GUARD = 0.5
 ORGANIC_DECAY = 0.5
 """Pressure lost in a day per unit of organic matter. Composted ground
 (`components.COMPOST_AMOUNT`) sheds roughly a third of an outbreak a night,
-which is what makes the slow answer to the PRD's dilemma a real one."""
+which is what makes the slow answer to the design's dilemma a real one."""
 
 PEQUI_DECAY = 0.35
 """Extra pressure lost in a day where a grown Pequi is on or beside a cell."""
@@ -196,11 +196,10 @@ class PestSystem:
     def _biodiversity_guard(self, cell: Cell) -> float:
         """How much a mixed neighbourhood slows pests reaching `cell`.
 
-        The in-loop payoff for biodiversity, which until now only showed
-        up in the end-of-session score: every distinct species growing
+        The in-loop payoff for biodiversity: every distinct species growing
         around a cell takes a little more of the pressure out of what
         arrives. A monoculture gets the opposite (`MONOCULTURE_SPREAD`),
-        so the two halves of the same idea now both pay.
+        so the two halves of the same idea both pay.
         """
         species = {
             plant.species_id

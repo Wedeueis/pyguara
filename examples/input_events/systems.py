@@ -103,11 +103,11 @@ class PlayerSystem:
     driven by a gamepad, a replay or an AI without a line changing here.
     """
 
-    # Keeps the square on screen. A clamp, not a collision test: there is
-    # nothing here to collide with, and module 5 is where real collision
-    # arrives.
-    _BOUNDS_MIN = Vector2(0, 0)
-    _BOUNDS_MAX = Vector2(760, 560)
+    # Keeps the 40-pixel square on screen. A clamp, not a collision test:
+    # there is nothing here to collide with, and module 5 is where real
+    # collision arrives.
+    _BOUNDS_MIN = Vector2(20, 20)
+    _BOUNDS_MAX = Vector2(780, 580)
 
     def __init__(self, entity_manager: EntityManager, dispatcher: EventDispatcher):
         """Initialize system."""

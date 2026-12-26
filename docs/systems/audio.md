@@ -2,15 +2,14 @@
 
 `pyguara.audio` plays music and sound effects, with optional **spatial**
 (position-aware) playback and a **bus** hierarchy for grouped volume control.
-Game code never touches pygame's mixer directly.
 
 ## Layers
 
 1. **`IAudioSystem`** (`pyguara.audio.audio_system`) — the backend contract:
    music streaming, one-shot and looping SFX, spatial placement, buses,
    per-sound mix updates, and the optional capabilities below.
-   `PygameAudioSystem` is the shipped implementation; it is registered as a
-   singleton by the application bootstrap.
+   The application bootstrap registers the one the configuration names:
+   `NativeAudioSystem`, or `PygameAudioSystem`.
 2. **`AudioManager`** (`pyguara.audio.manager`) — a convenience wrapper over
    `IAudioSystem` that loads clips by path through the `ResourceManager`,
    tracks the current music track, and forwards volume calls. Also a
@@ -22,7 +21,7 @@ Game code never touches pygame's mixer directly.
 ```python
 from pyguara.audio import AudioManager
 
-audio = container.get(AudioManager)
+audio = self.container.get(AudioManager)   # in a scene
 audio.play_music("music/theme.ogg", loop=True)
 sound = audio.play_sfx("sfx/jump.wav", volume=0.8)
 ```
@@ -31,19 +30,16 @@ sound = audio.play_sfx("sfx/jump.wav", volume=0.8)
 
 `AudioConfig.backend` is `native`, the default, or `pygame`; the environment
 variable is `PYGUARA_AUDIO_BACKEND`. There is deliberately no `auto`, because it
-would give the same game different capabilities on different machines, and
-`native` fails at startup if the extension cannot be imported -- which is what
-a checkout with no Rust toolchain, or nothing built yet, will see, and why
-`pygame` is kept.
+would give the same game different capabilities on different machines.
 
 To rule the native mixer out while debugging, set
 `PYGUARA_AUDIO_BACKEND=pygame`, which needs the `pygame` extra.
 
 `NativeAudioSystem` decodes with `symphonia` and mixes in Rust
 (`rust/src/mixer.rs`), writing to the sound card through `cpal` -- no
-`pygame.mixer`, and no pygame at all. The policy is the default backend's, so a
+`pygame.mixer`, and no pygame at all. The policy is the same on both, so a
 game hears the same mix: buses, spatial attenuation and pan, 32 voices with
-lower priorities stolen first. On top of it:
+lower priorities stolen first. What is its own:
 
 - **Pitch is continuous, and changes duration.** A voice steps through its
   clip by its pitch, so 2.0 is an octave up and half as long, and 1.003 is
@@ -61,13 +57,13 @@ lower priorities stolen first. On top of it:
   stored there uncompressed, as `pyguara build --pack` stores `.ogg`, `.mp3`
   and `.flac`. `mixer.music_missed` counts the frames that were silent because
   they were not decoded in time.
-- **It also reads `.flac`**, which the default backend's loader does not.
+- **It also reads `.flac`**, which the pygame backend's loader does not.
 - **A clip must come through `NativeSoundLoader`**, which bootstrap registers
   for this backend, given the system's mixer: clips are converted to the rate
   the mixer runs at, which on a device is the device's own. A clip from
   another loader raises `TypeError`.
 - **With no output device it runs silent, on a clock.** Sounds still end when
-  they would have, as pygame's `dummy` driver did, and the boot log says so.
+  they would have, and the boot log says so.
   `NativeAudioSystem.output` reads `device: <name>`, `silent: <why>` or
   `offline`.
 
@@ -92,11 +88,9 @@ measure what would have reached the speaker.
 | A clip in memory | 353 KB per second (stereo float), once |
 
 The device is `cpal` on Windows and macOS. **On Linux it is ALSA, loaded
-with `dlopen` when a mixer opens the device** rather than linked: a linked
-`libasound.so.2` made the whole extension fail to import on a machine
-without it (a slim container, a server), taking every native store with
-it. Now a missing ALSA is one more reason the mixer is silent, and says
-so. A device that stops for good while the game runs leaves it playing in
+with `dlopen` when a mixer opens the device** rather than linked, so the
+extension imports on a machine without `libasound.so.2` (a slim container, a
+server), where the mixer is silent and says why. A device that stops for good while the game runs leaves it playing in
 silence, on the clock. It plays 16-bit stereo at 48 kHz to ALSA's `default` device, which on a
 desktop is PipeWire's or PulseAudio's plugin; `PYGUARA_ALSA_DEVICE` names
 another (`null` takes samples with no card, which is how
@@ -130,8 +124,7 @@ Every capability has a request that means *not asked for* — `pitch=1.0`,
 `loop_start=None`, an empty effect list — so code that uses none of them runs
 on any backend. A no-op that accepted `pitch=1.2` and played at the original
 speed would report success for a sound that is wrong, with nothing for the
-caller to check; this is the same reasoning that made `ShapeType.SEGMENT`
-raise instead of returning `None`.
+caller to check.
 
 | Capability | What it adds | `PygameAudioSystem` | `NativeAudioSystem` |
 | --- | --- | --- | --- |
@@ -447,18 +440,16 @@ audio.pause_all_sfx()                  # only the SFX bus: dialogue goes on
 ## Backend notes
 
 **A machine with no audio output still runs.** If the mixer can't open, because the device is
-missing or disabled, both backends log a warning and fall back to SDL's dummy driver. Everything
-keeps working and nothing is heard, so a game doesn't need to handle this itself.
+missing or disabled, both backends log a warning and go on in silence: the native one on a clock of
+its own, the pygame one on SDL's dummy driver. A game doesn't need to handle this itself.
 
 `PygameAudioSystem` wraps `pygame.mixer` (pygame-ce), which
 `pip install 'pyguara[pygame]'` installs. It allocates 32
 channels by default. `shutdown()` stops all audio and releases the device;
 it is idempotent and is called from `Application.shutdown()`.
 
-It reports `AudioCapability.NONE`, and the three things it cannot do are the
-reason a second backend is wanted rather than a longer feature list on this
-one — see [#72](https://github.com/Wedeueis/pyguara/issues/72), whose P1
-"sound variation" needs `PITCH`.
+It reports `AudioCapability.NONE`.
 
-For headless use (tests, CI) set `SDL_AUDIODRIVER=dummy` before the mixer
-initialises — playback then advances in real time but produces no sound.
+For headless use (tests, CI) set `SDL_AUDIODRIVER=dummy` before the pygame mixer
+initialises, or `PYGUARA_ALSA_DEVICE=null` for the native one on Linux. Playback
+then advances in real time but produces no sound.

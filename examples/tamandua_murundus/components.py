@@ -62,8 +62,7 @@ class Murundu(BaseComponent):
 class Insect(BaseComponent):
     """One interactive insect.
 
-    D1 keeps a handful alive so the tongue has something to lash; D2
-    replaces the spawn path with the pooled swarm and the flock.
+    Pooled: `swarm.Swarm` makes them, and releases one by enabling it.
 
     Attributes:
         velocity: Current heading and speed, pixels per second.

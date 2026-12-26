@@ -3,7 +3,7 @@
 A second `StateMachine` on a singleton `garden_conditions` entity, driven
 by the same engine `AISystem` as every plant's own -- proof the FSM
 machinery is reusable across *kinds* of entity, not just plants. It paces
-the PRD's "fork in the road" beat: `stable` waits until the plot has
+the design's "fork in the road" beat: `stable` waits until the plot has
 enough established plants to be worth infesting, `outbreak` seeds pest
 pressure on a couple of them and stays until the pressure is gone, and
 `resolved_organic`/`resolved_chemical` -- chosen by how the player last
@@ -33,7 +33,7 @@ OUTBREAK_DELAY = 3.0
 
 Days, not seconds: this machine is driven once a night by
 `systems/day_resolver.py`, not every frame. Three of a twelve-day session,
-so the PRD's fork arrives with a garden worth defending and time left to
+so the design's fork arrives with a garden worth defending and time left to
 answer it either way."""
 
 OUTBREAK_MIN_PLANTS = 3

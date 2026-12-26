@@ -1,12 +1,12 @@
 # PyGuara Engine: Developer Onboarding Guide
 
-Welcome to the PyGuara Engine! This guide provides an in-depth overview of the engine's architecture, systems, and design patterns. Its purpose is to help new developers understand how to use the engine effectively and consistently, embracing the core philosophies that make it powerful and maintainable.
+The patterns the whole engine is built from, then each subsystem in a paragraph with a sample. For a walk through running programs instead, see [Zero to Hero](zero_to_hero.md).
 
 ---
 
 ## 1. Core Architecture Principles
 
-Before diving into individual systems, it's crucial to understand the three core principles that govern the entire engine. You will see these patterns everywhere.
+Three patterns are used everywhere.
 
 ### 1.1. Dependency Injection (DI)
 
@@ -54,12 +54,11 @@ Before diving into individual systems, it's crucial to understand the three core
 *   **How to Use:** When a significant event occurs, dispatch an event instead of calling another system directly. For example, physics dispatches an `OnCollisionBegin` event; it does not know what a "Player" or "ScoreSystem" is. The `ScoreSystem` can then subscribe to `OnCollisionBegin` and update the score if needed.
 
     ```python
-    # In your system/scene that needs to react to events
-    def __init__(self, event_dispatcher: EventDispatcher):
-        self.event_dispatcher = event_dispatcher
+    # In a scene. The subscription ends when the scene does.
+    def on_enter(self) -> None:
         self.event_dispatcher.subscribe(OnCollisionBegin, self.on_collision)
 
-    def on_collision(self, event: OnCollisionBegin):
+    def on_collision(self, event: OnCollisionBegin) -> None:
         print(f"Collision between {event.entity_a} and {event.entity_b}!")
     ```
 
@@ -68,8 +67,8 @@ Before diving into individual systems, it's crucial to understand the three core
 ## 2. The Entity-Component-System (ECS) Framework
 
 *   **Location:** `pyguara/ecs/`
-*   **Architecture:** PyGuara uses a high-performance ECS architecture.
-    *   **Entity:** A simple ID. It is not an object; it is just a number that "owns" a collection of components.
+*   **Architecture:**
+    *   **Entity:** A thing in the game. It has an id, a string, and a collection of components, and no behaviour.
     *   **Component:** Pure data. A component is a `dataclass` that holds data, but no logic (e.g., `Transform`, `RigidBody`).
     *   **System:** Pure logic. A system contains all the logic that operates on entities possessing a certain set of components (e.g., `PhysicsSystem` operates on entities with `Transform` and `RigidBody`).
 *   **Design Pattern (Composition over Inheritance):** Instead of creating a `Player` class that inherits from `GameObject`, you create an entity and compose it by adding components: `Transform`, `Sprite`, `PlayerInput`, `Health`.
@@ -116,7 +115,7 @@ Before diving into individual systems, it's crucial to understand the three core
     ```
 
     Register it on the scene, which owns its own `SystemManager`:
-    `self.system_manager.register(PlayerMovementSystem(self.entity_manager), priority=500)`.
+    `self.system_manager.register(PlayerMovementSystem(self.entity_manager), Phase.LOGIC)`.
     Each scene also owns its own `EntityManager`; there is no global one.
 
 3.  **Create Entities:** In your scene, get the `EntityManager` and create entities.
@@ -201,17 +200,13 @@ Before diving into individual systems, it's crucial to understand the three core
 ## 5. UI System
 
 *   **Location:** `pyguara/ui/`
-*   **Architecture:** A powerful, retained-mode, constraint-based UI framework.
+*   **Architecture:** A tree of widgets, placed by constraints.
     *   **UIManager:** Manages the UI tree, processes input, and orchestrates rendering.
     *   **UIElement:** The base class for all UI components. Provides a state machine (normal, hover, pressed), event handling, and layout hooks.
-    *   **Components:** A rich library of widgets (`Button`, `Panel`, `Slider`, etc.).
-    *   **Layout & Constraints:** A declarative system for positioning and sizing elements using anchors, margins, and percentages. This is the heart of the UI system's power.
-    *   **Theming:** A centralized theme file (`theme.py`) defines colors, fonts, and styles, allowing for easy reskinning.
-*   **Features:**
-    *   Full suite of standard UI widgets.
-    *   Stateful components with automatic state changes on interaction.
-    *   Declarative, responsive layout system that avoids manual pixel positioning.
-    *   Centralized styling and theming.
+    *   **Components:** Widgets: `Button`, `Panel`, `Label`, `Slider`, `Checkbox`, `TextInput`, `ProgressBar`, `Image` and others.
+    *   **Layout:** `LayoutConstraints` place and size an element by anchors, margins and percentages. `BoxContainer`, `GridContainer` and `ScrollContainer` place their children.
+    *   **Theming:** `set_theme()` changes the colours, spacing and fonts of every widget at once.
+    *   **Navigation:** Mouse, keyboard and gamepad, with nothing to set up.
 *   **How to Use:**
     1.  In a scene, use `self.ui_manager`.
     2.  Instantiate UI components, setting their text, size, etc.
@@ -240,12 +235,12 @@ Before diving into individual systems, it's crucial to understand the three core
 ## 6. AI System
 
 *   **Location:** `pyguara/ai/`
-*   **Architecture:** A suite of high-level AI tools integrated into the ECS.
-    *   **AISystem:** The main ECS system that ticks the AI components.
+*   **Architecture:**
+    *   **AISystem:** Ticks the AI components. Every scene has one.
     *   **AIComponent:** A component that holds the AI logic for an entity (e.g., an FSM or a Behavior Tree instance).
 *   **Features:**
     *   **Finite State Machines (FSMs):** For simple, state-based AI.
-    *   **Behavior Trees (BTs):** A professional-grade BT implementation for complex, hierarchical AI logic. Includes all standard node types (Sequence, Selector, Parallel, Decorators).
+    *   **Behavior Trees (BTs):** For complex, hierarchical logic: sequences, selectors, parallels and decorators.
     *   **Steering Behaviors:** For dynamic movement. `SteeringSystem` drives
         an entity's `SteeringAgent` each frame; `behavior` is a
         `SteeringBehaviorType` (`SEEK`, `ARRIVE`, `FLEE`, `WANDER`, `PURSUIT`,
@@ -255,7 +250,8 @@ Before diving into individual systems, it's crucial to understand the three core
     *   **Pathfinding:** A generic A* solver (`AStarPathfinder`) over any
         `Graph`, a concrete `GridGraph` with heuristics and path smoothing, and
         a polygon `NavMesh` (`NavMeshPathfinder` returns the shortest path
-        inside the polygons it chose).
+        inside the polygons it chose). `FlowFieldService` is one field for
+        many agents going to the same place.
 *   **How to Use (Behavior Tree):**
     1.  Define simple functions that will act as your leaf nodes.
     2.  Compose these functions into a tree using `SequenceNode`, `SelectorNode`, etc.
@@ -289,7 +285,7 @@ Before diving into individual systems, it's crucial to understand the three core
     def patrol(context) -> NodeStatus:
         return NodeStatus.RUNNING
 
-    # In your scene: leaves must be wrapped in ActionNode/ConditionNode.
+    # In a scene's on_enter(): leaves must be wrapped in ActionNode/ConditionNode.
     attack_sequence = SequenceNode([
         ActionNode(find_player),
         ActionNode(move_towards_player),
@@ -306,21 +302,17 @@ Before diving into individual systems, it's crucial to understand the three core
 
 ## 7. Support Systems Quick Reference
 
-The following systems provide critical infrastructure for the rest of the engine. They follow the same high-quality design patterns.
-
 *   **Animation (`pyguara/animation`):** A tweening engine for animating any numeric property over time with easing functions (`TweenManager`, `Tween`), plus sprite animation clips and animation state machines.
 *   **Audio (`pyguara/audio`):** A native mixer with buses, pitch, sample-exact loop regions and streamed music with fades. Use `AudioManager` from the container, or an `AudioSource` component on an entity.
-*   **Input (`pyguara/input`):** A robust action-based input mapping system. Use the `InputManager` to `register_action` (e.g., "jump") and `bind_input` (e.g., spacebar to "jump"). Game code listens for `OnActionEvent` and checks the `action_name`, or reads `input_manager.get_vector(...)` each tick for movement, and does not look at raw key presses. A press the UI used never reaches the game.
-*   **Persistence (`pyguara/persistence`):** A complete save/load system. `PersistenceManager.save_data` writes, and `load` returns the data with a status that tells a missing save from a damaged or a newer one. It handles serialization, checksums, backups and migrations. Give the game an `app_name` and its files go in the player's data folder.
-*   **Resources (`pyguara/resources`):** A professional-grade asset management pipeline. In a scene, `self.load(path)` gives a texture, or another kind of asset, and frees it when the scene ends. The `ResourceManager` behind it handles caching, type-safe loading and reference counting. The `index_directory` feature allows loading by simple name (e.g., `"player_idle"`).
-*   **Scripting (`pyguara/scripting`):** A coroutine system for writing sequential, time-based logic without complex state machines. Write a generator function and use `yield` with helpers like `wait_for_seconds()` and `wait_until()`. Start it with `CoroutineManager.start_coroutine()`.
-*   **Developer overlay (`pyguara/tools`):** An in-game *diagnostic* overlay drawn on the engine's own `UIRenderer`, so it runs on every backend. Press **F12** to toggle it, then **F1** frame timing, **F3** the event stream, **F4** collision wireframes, **F8** the help table. It reports; it does not author — selecting entities, editing components, dragging transform handles, editing the config and browsing resources used to live here and are now PyGuara Studio's, which has an undo stack and an audit journal to put them on. Studio needs the wgpu backend, so **on the Pygame backend this overlay is all there is**; `docs/systems/editor.md` has the whole trade, and #330 records the two capabilities Studio has not rebuilt yet.
+*   **Input (`pyguara/input`):** Actions, and the keys and buttons bound to them. Use the `InputManager` to `register_action` (e.g., "jump") and `bind_input` (e.g., spacebar to "jump"). Game code listens for `OnActionEvent` and checks the `action_name`, or reads `input_manager.get_vector(...)` each tick for movement, and does not look at raw key presses. A press the UI used never reaches the game.
+*   **Persistence (`pyguara/persistence`):** Saving and loading. `PersistenceManager.save_data` writes, and `load` returns the data with a status that tells a missing save from a damaged or a newer one. It handles serialization, checksums, backups and migrations. Give the game an `app_name` and its files go in the player's data folder.
+*   **Resources (`pyguara/resources`):** Asset loading. In a scene, `self.load(path)` gives a texture, or another kind of asset, and frees it when the scene ends. The `ResourceManager` behind it handles caching, type-safe loading and reference counting. The `index_directory` feature allows loading by simple name (e.g., `"player_idle"`).
+*   **Scripting (`pyguara/scripting`):** A coroutine system for writing sequential, time-based logic without complex state machines. Write a generator function and use `yield` with helpers like `wait_for_seconds()` and `wait_until()`. Start it with `self.start_coroutine()`, in a scene, and it ends with the scene.
+*   **Developer overlay (`pyguara/tools`):** An in-game *diagnostic* overlay drawn on the engine's own `UIRenderer`, so it runs on every backend. `SandboxApplication` has it. Press **F12** to toggle it, then **F1** frame timing, **F3** the event stream, **F4** collision wireframes, **F8** the help table. It reports and does not edit: that is PyGuara Studio. A game can register `Tool`s of its own with the `ToolManager`. See `docs/systems/editor.md`.
 *   **Config (`pyguara/config`):** A centralized manager for `config/game_config.json`. It provides type-safe access to settings via the `GameConfig` dataclass, validates data on load, and fires events on changes.
 *   **Errors (`pyguara/errors.py`):** `ErrorHandlingStrategy` (`RAISE`, `LOG`, `IGNORE`) is the one policy for what happens when user-supplied code raises, shared by `EventDispatcher` and `DIContainer`. Each subsystem defines its own exceptions next to its code (for example `pyguara/di/exceptions.py`).
 *   **Log (`pyguara/log`):** A wrapper around Python's standard `logging` that adds categories and structured fields. Get a logger in any module with `get_logger(__name__)`; `default_log_manager.configure(...)` sets level and outputs, and the bootstrap calls it for you from the config.
-*   **Systems (`pyguara/systems`):** Each scene's `SystemManager` runs its systems in ascending priority order, calling `update` each frame. The engine's own systems use 100 to 399; register game systems at 500 or above.
-*   **Tools infrastructure (`pyguara/tools`):** The `ToolManager` handles visibility, input routing, and keyboard shortcuts for every registered `Tool`. `SandboxApplication` registers the overlay above; a game can register its own `Tool` subclasses too.
-
+*   **Systems (`pyguara/systems`):** Each scene's `SystemManager` runs its systems in ascending priority order, calling `update` at each fixed step, and `variable_update`, where a system has one, once a frame. The engine's own systems use 100 to 399; register game systems at `Phase.LOGIC` (500) or above.
 *   **Prefabs (`pyguara/prefabs`):** Data-driven entity templates with inheritance and children. Every scene has a `prefab_factory`.
 *   **Tilemaps (`pyguara/tilemap`):** Loaders for Tiled (`.tmx`) and LDtk. `TilemapView` draws a map, `TileCollision` makes it solid and `LightOccluder` gives it shadows; saving the file in the editor updates the running game.
 *   **Replay (`pyguara/replay`):** Deterministic input recording and playback.

@@ -1,8 +1,7 @@
 # Seeing the engine run, as an agent
 
 An agent working on this engine cannot look at a window. This guide covers how
-to see what the engine draws, how to drive it, and — the part that has already
-caught us out once — what that does **not** tell you.
+to see what the engine draws, how to drive it, and what that does **not** tell you.
 
 ## The tool
 
@@ -31,13 +30,13 @@ on either backend.
 uv run python tools/agent_view.py guara_falcao --press RETURN@30 --shot 45
 
 # click a point on frame 30
-uv run python tools/agent_view.py guara_falcao --click 400,265@30 --shot 80
+uv run python tools/agent_view.py guara_falcao --click 640,314@30 --shot 80
 
 # sample the run
 uv run python tools/agent_view.py physics_integration --every 30 --frames 120
 ```
 
-Clicking `400,265` on the title screen presses **START GAME** and transitions
+Clicking `640,314` on the title screen presses **START GAME** and transitions
 into gameplay — a useful end-to-end check that UI hit-testing, event dispatch
 and scene switching all work.
 
@@ -65,7 +64,7 @@ is supposed to draw before reading the result.
 Two things use this tool without being asked:
 
 - `tests/integration/test_demos_render.py` asserts every demo draws a
-  non-flat frame. It found `physics_integration` crashing on its first run.
+  non-flat frame.
 - `.claude/hooks/graphics_render_check.py` — a warn-only `PostToolUse` hook
   on edits under `pyguara/graphics/`. Boots `guara_falcao` for 20 frames
   (~0.6s) and reports into the transcript if the frame comes out flat. It
@@ -81,17 +80,10 @@ engine drew the right thing.
 the renderer blitted onto. Whether that surface reaches a display is a
 separate question with separate failure modes.
 
-Those two have already diverged here. With `display.vsync` enabled, pygame
-silently promoted the display to an **OpenGL** surface, and software blits are
-never presented to an OpenGL surface:
-
-```
-set_mode((1280, 720), 0, vsync=1)  ->  flags=2          OPENGL=True
-set_mode((1280, 720), 0, vsync=0)  ->  flags=16777216   OPENGL=False
-```
-
-Captures looked perfect. The real window was blank. The capture read the
-surface that still held the pixels; nothing was presenting it.
+The two can differ. A pygame display with vsync on can become an **OpenGL**
+surface, which never presents what software drew on it: the captures look perfect
+and the real window is blank. The engine turns vsync off when it sees that, and
+another machine may have another reason.
 
 **So: never report "the demo renders correctly" on the strength of a capture
 alone.** Say "the render path produces the expected frame", which is what you
@@ -133,7 +125,7 @@ powershell.exe -NoProfile -Command "\$env:TEMP"
 
 ### Reading window coordinates
 
-Two traps, both of which have already cost an hour here.
+Two traps.
 
 **The virtual screen origin is not (0,0).** With a monitor to the left of the
 primary, it is negative. A window Windows reports at `(528,208)` is at bitmap
@@ -201,10 +193,6 @@ then reopen the terminal. The shared-memory device is created by the Windows
 host when the VM starts, so nothing inside Ubuntu can repair it. If it
 survives a restart, `wsl --update` and shut down again.
 
-Confirmed here: before, every window (including `xmessage`, with no SDL in it
-at all) failed to paint; after, `use_gfxredir = 1`, titles lost the prefix,
-and both a bare pygame window and `guara_falcao` displayed correctly.
-
 Note this clears `/tmp`, so anything scratch you left there is gone.
 `.agent-view/` lives in the repo root and survives.
 
@@ -227,9 +215,8 @@ Windows desktop. Neither variable can help —
   never creates one — the window is a plain `set_mode` surface — so the
   second line configures a subsystem that is not in use.
 
-When these were tried, the actual fault was WSLg's graphics redirection being
-off (see "When no window displays at all" above). No environment variable
-inside the distro can reach that; the SDL driver was never the problem.
+Look at WSLg's graphics redirection instead (see "When no window displays at
+all" above). No environment variable inside the distro can reach that.
 
 ### Always run the control first
 
@@ -247,8 +234,7 @@ while time.time() - t < 20:
 ```
 
 If that red window does not appear, the engine cannot appear either, and the
-problem is the environment. Skipping this control cost an hour of blaming the
-engine for a WSLg display fault.
+problem is the environment.
 
 ## Adding a demo
 
@@ -279,5 +265,5 @@ place.
 
 ## Related
 
-- `examples/validate_demos.py` — boots four capstone demos for 30 frames each and
+- `examples/validate_demos.py` — boots three of the examples for 30 frames each and
   reports pass/fail. Faster than this tool when you only need "does it crash".

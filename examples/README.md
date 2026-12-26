@@ -1,6 +1,6 @@
 # PyGuara Showcase & Tutorials
 
-This directory contains the tutorial series, eight capstone demos, a networking demo and
+This directory contains the tutorial series, nine capstone demos, a networking demo and
 `lantern`, the smallest whole game here.
 
 Run them from the repository root, in the environment `uv sync --all-extras`
@@ -21,60 +21,50 @@ label, in one scene file.
 
 ## Tutorial Series (The Learning Path)
 
-These modules correspond to the "Tutorial Series Roadmap".
+Seven modules, one idea each. [Zero to Hero](../docs/guides/zero_to_hero.md) walks
+through their code in this order.
 
 ### [boot_process](./boot_process) - Module 1: The Boot Process
 * **Goal:** Initialize the engine and open a window.
-* **Key Concepts:** `DIContainer`, `Application`, Lifecycle.
-* **Status:** ✅ Implemented
+* **Key Concepts:** `create_container`, `Application`, `Scene`, lifecycle.
 * **Run:** `uv run python examples/boot_process/main.py`
 
 ### [ecs_mental_model](./ecs_mental_model) - Module 2: The ECS Mental Model
 * **Goal:** Render a moving square using Components and Systems.
-* **Key Concepts:** `EntityManager`, `Component`, `System`, `QueryCache`.
-* **Status:** ✅ Implemented
+* **Key Concepts:** `EntityManager`, `BaseComponent`, systems, `get_entities_with`, `Phase`.
 * **Run:** `uv run python examples/ecs_mental_model/main.py`
 
 ### [asset_pipeline](./asset_pipeline) - Module 3: The Asset Pipeline
-* **Goal:** Load sprites with metadata and render them.
-* **Key Concepts:** `ResourceManager`, `Texture`, `.meta` files.
-* **Status:** ✅ Implemented
+* **Goal:** Load a texture with metadata, and let the engine draw it.
+* **Key Concepts:** `self.load`, `Sprite`, `Texture`, `.meta` files.
 * **Run:** `uv run python examples/asset_pipeline/main.py`
 
 ### [input_events](./input_events) - Module 4: Input & Events
 * **Goal:** Bind keys to actions and trigger game logic via events.
 * **Key Concepts:** `InputManager`, `OnActionEvent`, `EventDispatcher`.
-* **Status:** ✅ Implemented
 * **Run:** `uv run python examples/input_events/main.py`
 
 ### [physics_integration](./physics_integration) - Module 5: Physics Integration
 * **Goal:** Simulate gravity and collision.
-* **Key Concepts:** `PhysicsSystem`, `RigidBody`, `Collider`, `fixed_update`.
-* **Status:** ✅ Implemented
+* **Key Concepts:** `use_physics`, `RigidBody`, `Collider`, `fixed_update`.
 * **Run:** `uv run python examples/physics_integration/main.py`
 
 ### [tilemap_authoring](./tilemap_authoring) - Module 6: Tilemap Authoring
 * **Goal:** Load a level authored in Tiled, and build the world from it.
-* **Key Concepts:** `load_tmx`, `Tilemap`, `TileLayer`, custom tile
-  properties, `Tilemap.collision_rects()`.
-* **Why it exists:** every other module builds its world in code. That is fine
-  for a tutorial and wrong for a game — a level is content, and content wants
-  an editor. [`assets/cerrado_cave.tmx`](./tilemap_authoring/assets/cerrado_cave.tmx)
+* **Key Concepts:** `self.load`, `TilemapView`, `TileCollision`, `Tilemap`,
+  custom tile properties.
+* **Why it exists:** a level is content, and content wants an editor. [`assets/cerrado_cave.tmx`](./tilemap_authoring/assets/cerrado_cave.tmx)
   can be opened in Tiled, edited and saved, and `scenes.py` does not change:
   the whole interface between the map and the game is three custom properties
   the map author sets (`solid`, `spawn`, `damage`).
-* **Worth seeing:** `collision_rects()` merges runs of solid tiles into the
-  fewest rectangles that cover them, so the 450-tile map becomes **9** static
-  bodies rather than 139 — a per-tile collider is the obvious first
-  implementation and how a tile-based game ends up with a physics step it
-  cannot afford.
-* **Status:** ✅ Implemented
+* **Worth seeing:** `TileCollision` merges runs of solid tiles into the
+  fewest rectangles that cover them, so the 450-tile map becomes **9** colliders
+  rather than 139.
 * **Run:** `uv run python examples/tilemap_authoring/main.py`
 
 ### [ui_scene_graph](./ui_scene_graph) - Module 7: UI & Scene Graph
 * **Goal:** Create a main menu with buttons and scene transitions.
-* **Key Concepts:** `UIManager`, `BoxContainer`, `SceneManager`.
-* **Status:** ✅ Implemented
+* **Key Concepts:** `UIManager`, `BoxContainer`, `SceneManager.switch_to`.
 * **Run:** `uv run python examples/ui_scene_graph/main.py`
 
 ## Capstone Projects
@@ -89,8 +79,8 @@ These modules correspond to the "Tutorial Series Roadmap".
   and Enter/Space activation; `Slider`/`Checkbox` `on_change`; a scene-stack
   pause (`push_scene(..., pause_below=True)`) that leaves the frozen game
   rendering behind a translucent scrim; a live `set_theme()` swap between
-  Cerrado Dusk and Day that re-skins everything on screen; and the only
-  **sprite animation** in the demo set — the guará is an `Animator` under an
+  Cerrado Dusk and Day that re-skins everything on screen; and **sprite
+  animation** — the guará is an `Animator` under an
   `AnimationStateMachine` with a clip per movement state, the falcão a plain
   `Animator` with one looping clip and nothing to decide
   ([`animation.py`](./guara_falcao/animation.py)).
@@ -99,13 +89,14 @@ These modules correspond to the "Tutorial Series Roadmap".
   [`art.py`](./guara_falcao/art.py) — and their look comes from layering,
   palette and light. The character frames are cut out of the project's
   contact sheet once by
-  [`guara_falcao/slice_spritesheet.py`](guara_falcao/slice_spritesheet.py), which keys
+  [`slice_spritesheet.py`](guara_falcao/slice_spritesheet.py), which keys
   the backdrop to alpha and stands every frame on one shared canvas, and
   checked in as PNGs; the demo loads files and knows nothing about sheets.
 * **Run:** `uv run python examples/guara_falcao/main.py`
 * **Look at it headlessly:** `uv run python tools/agent_view.py guara_falcao`
   Walk the screens with
   `--click 640,314@20 --click 1199,681@60 --click 640,358@100`.
+* **Spec:** [`examples/guara_falcao/DESIGN.md`](guara_falcao/DESIGN.md)
 
 ### [vinagre_matilha](./vinagre_matilha) — Vinagre: Matilha
 * **Genre:** Real-time squad tactics. Lead a bush-dog pack running a jaguar down a riverbed.
@@ -127,8 +118,7 @@ These modules correspond to the "Tutorial Series Roadmap".
 * **Key Concepts:** a `Swarm` holding the whole raid natively, steered,
   animated and drawn without visiting an ant in Python, with far ants
   steering less often; sprites through `Scene.render` for the ground; a
-  scrolling world mostly off screen. It is the benchmark phase 9 decided
-  culling and the swarm on.
+  scrolling world mostly off screen. It is the engine's horde benchmark.
 * **Run:** `uv run python -m examples.correicao.main --ants 5000`
 * **Measure it:** `uv run python tools/horde_probe.py`
 * **Spec:** [`examples/correicao/DESIGN.md`](correicao/DESIGN.md)
@@ -157,6 +147,7 @@ These modules correspond to the "Tutorial Series Roadmap".
   `kits/action_combat`, `kits/spawn` and `ecs/pool` for the waves.
 * **Run:** `uv run python examples/protocolo_bandeira/main.py`
 * **Look at it headlessly:** `uv run python tools/agent_view.py protocolo_bandeira`
+* **Spec:** [`examples/protocolo_bandeira/DESIGN.md`](protocolo_bandeira/DESIGN.md)
 
 ### [tamandua_murundus](./tamandua_murundus) — Tamanduá: O Guardião dos Murundus
 * **Genre:** Horde survivor / density showcase. A giant anteater holds one
@@ -166,11 +157,10 @@ These modules correspond to the "Tutorial Series Roadmap".
   **per-instance sprite tint** on the GPU sprite path (one texture, N colours,
   one draw call), the **ambient day/night cycle**, a genuine `SPOT` light for
   the anteater's cone and `flicker_enabled` mounds, `kits/progression` for XP
-  and the 1-of-3 upgrade pick (the first real consumer of `UIManager`'s focus
-  ring), and the shared `SpatialHash` for the tongue's target search.
+  and the 1-of-3 upgrade pick, driven by `UIManager`'s focus ring, and the shared `SpatialHash` for the tongue's target search.
 * **Scale:** 700 interactive flocking insects plus a 1,400-strong decorative
-  layer, in one instanced draw call. The 700 is measured, not chosen — see the
-  table in `swarm.py`.
+  layer, in one instanced draw call. The table in `swarm.py` is what each count
+  costs.
 * **Run:** `uv run python examples/tamandua_murundus/main.py`
 * **Look at it headlessly:** `uv run python tools/agent_view.py tamandua_murundus`
 * **Spec:** [`examples/tamandua_murundus/DESIGN.md`](tamandua_murundus/DESIGN.md)
@@ -189,7 +179,7 @@ These modules correspond to the "Tutorial Series Roadmap".
 
 ### [quintal_cerrado](./quintal_cerrado) — Quintal do Cerrado
 * **Genre:** Cozy agroforestry. The full till → seed → water → grow →
-  harvest loop on a static 12x8 plot, plus the PRD's **agroecological
+  harvest loop on a static 12x8 plot, plus the **agroecological
   dilemma**: a pest outbreak arrives once the plot is established, and you
   answer it with slow, cheap, organic **compost** (keeps the 2.0x organic
   sale premium) or a fast, expensive chemical **spray** (clears it at
@@ -213,26 +203,24 @@ These modules correspond to the "Tutorial Series Roadmap".
   title offers Continue / New Garden, Esc opens a pause menu, and a
   **twelve-day** session ends in an **evaluation**: an Agroecological Score
   from soil health, biodiversity, revenue and how much of it was sold
-  organically. **Status: complete** (all five phases of the PRD).
-* **Key Concepts:** the first real adopter of `pyguara.tilemap`
+  organically.
+* **Key Concepts:** `pyguara.tilemap`
   (`Tilemap`/`TileLayer`/`Tileset`, built procedurally rather than from a
   `.tmx` — the plot is simulation state, not level art);
   `pyguara.ui.components.canvas.Canvas` as a clickable world surface,
-  reusing `UIManager`'s existing mouse routing; the first real adopter of
-  `pyguara.ai.fsm` (`State`/`StateMachine`, driven for free by the
-  engine's own `AISystem`) in **two** places — each plant's
+  using `UIManager`'s mouse routing; `pyguara.ai.fsm`
+  (`State`/`StateMachine`) in **two** places — each plant's
   seedling→growing→mature→harvestable lifecycle (with `infested`/`dying`
   branches, since `AIComponent` has one FSM slot), and a singleton
   `garden_conditions` machine (`stable → outbreak → resolved_* → stable`)
   that paces outbreaks; a companion-planting/shade simulation
-  (`systems/shade_system.py`, `systems/syntropic_system.py`) matching the
-  PRD's own example — an understory plant only gets its bonus once an
+  (`systems/shade_system.py`, `systems/syntropic_system.py`): an understory plant only gets its bonus once an
   adjacent canopy tree has matured enough to cast shade; a pest simulation
   (`systems/pest_system.py`) where pressure spreads between plants (faster
   through a monoculture), decays with organic matter, dies off without a
   host, and is suppressed by a grown Pequi; soil moisture that evaporates
-  and gates growth; the first real adopter of `pyguara.persistence` by any
-  demo (`persistence_schema.py`) — the serializer does not round-trip
+  and gates growth; `pyguara.persistence`, with a migration
+  (`persistence_schema.py`) — the serializer does not round-trip
   dataclasses, so the payload is hand-built plain data, and loading is
   *parse, then apply* so a corrupt or hand-edited save is refused without
   ever half-loading the plot; a turn loop (`turn.py`,

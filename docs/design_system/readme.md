@@ -1,14 +1,14 @@
 # Pyguara Design System
 
 A design system for **Pyguara** — an open-source, data-driven 2D game engine written in Python on
-top of pygame and pymunk — and for **Guará & Falcão: A Platformer Adventure**, the pixel-art
+a Rust core — and for **Guará & Falcão: A Platformer Adventure**, the pixel-art
 platformer built with it.
 
 Two products, one visual language:
 
 | Product | What it is | Surface |
 | --- | --- | --- |
-| **Pyguara Engine** | ECS, data-driven, event-driven 2D engine. Ships a DI container, physics, scene serialization, hot reload, an ImGui editor and an F-key developer tool suite. | `ui_kits/editor/`, `ui_kits/docs/` |
+| **Pyguara Engine** | ECS, data-driven, event-driven 2D engine. Ships a DI container, physics, scene serialization, hot reload, PyGuara Studio (an ImGui editor) and an F-key diagnostic overlay. | `ui_kits/editor/`, `ui_kits/docs/` |
 | **Guará & Falcão** | A platformer set in the Brazilian Cerrado. A maned wolf (*lobo-guará*) runs; a falcon rides on his back. Beneath the tableland, old machinery is still turning — greened over, repaired, kept alive. | `ui_kits/game/`, `ui_kits/site/`, `ui_kits/store/` |
 
 The engine is generic and knows nothing about the game. The game supplies the warmth; the engine

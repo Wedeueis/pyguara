@@ -19,7 +19,7 @@ first night the player sleeps through, in `advance_day()`.
 
 Forecast, not surprise: `self.forecast` names the conditions coming up
 next, `FORECAST_LENGTH` of them, so a HUD panel can tell the player "rain's
-coming" before it arrives -- the PRD's whole reason for a forecast over an
+coming" before it arrives -- the design's whole reason for a forecast over an
 outbreak-style ambush.
 
 Advanced once a night by `systems/day_resolver.py`, last of all: the sky

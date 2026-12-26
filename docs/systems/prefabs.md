@@ -100,8 +100,8 @@ prefab's own; one with the same `name` as an inherited child takes its place.
 A prefab that `extends` one that does not load, or a factory with no resolver
 to load it, raises `ValueError` — the per-scene factory has one. What a chain
 comes to is worked out once and kept until `PrefabCache.invalidate(path)` is
-called for a file in it. An `extends` chain that refers back to a prefab already being
-resolved raises `ValueError` naming the cycle (`a -> b -> a`) instead of
+called for a file in it. An `extends` chain that refers back to a prefab already
+being resolved raises `ValueError` naming the cycle (`a -> b -> a`) instead of
 recursing until the stack runs out.
 
 ## Children
@@ -146,7 +146,8 @@ and passes it as `source_path`, so instances carry the real file path.
 
 A component whose data cannot be built (unknown field, bad enum value, type
 mismatch) makes `create()` **raise**, destroying what it had built, rather
-than return a half-populated entity. An unregistered component name raises too, naming the closest one that is registered.
+than return a half-populated entity. An unregistered component name raises too,
+naming the closest one that is registered.
 
 ## Resources a prefab names
 
@@ -161,8 +162,7 @@ the prefab is built:
 - **A file that does not load fails `create()`** with a `ValueError`
   naming the prefab and the component, e.g. `prefab
   'enemies/goblin.prefab.json', component Sprite: FileNotFoundError: ...`.
-  The original error is its `__cause__`. Before the registry loaded
-  textures, the path stayed a string and failed only when drawn.
+  The original error is its `__cause__`.
 - **`factory.check(prefab)` and `factory.check_path(path)`** raise wherever
   `create` would, without creating an entity. They build, then discard,
   every component of the prefab and its children, with each child's

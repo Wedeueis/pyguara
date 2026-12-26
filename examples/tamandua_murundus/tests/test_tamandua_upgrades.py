@@ -1,8 +1,6 @@
 """Tests for the 1-of-3 pick: the table, the layout, and the ring.
 
-The demo runs on ModernGL and cannot boot headlessly, and its cards draw
-on the finished frame rather than through `UIRenderer` -- so neither half
-can be looked at by an automated check. These test the rules instead: what
+These test the rules, with no renderer: what
 the table contains, where the cards land, and that the focus ring drives
 the selection.
 """

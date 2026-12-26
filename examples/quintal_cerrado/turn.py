@@ -18,7 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 SESSION_DAYS = 12
-"""Days a session runs before the evaluation. The PRD's arc -- first seeds,
+"""Days a session runs before the evaluation. The design's arc -- first seeds,
 stratification, the pest fork, automation -- with room to recover from a bad
 call and still be scored on the garden it left behind."""
 

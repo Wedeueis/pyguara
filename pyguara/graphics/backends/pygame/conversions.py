@@ -2,7 +2,7 @@
 
 Only this backend ever constructs `pygame.Color`/`pygame.Rect` -- `Color`
 and `Rect` (`pyguara.common.types`) are plain, backend-agnostic dataclasses,
-so ModernGL never needs these. Shared between `pygame_renderer.py` and
+so the wgpu backend never needs these. Shared between `pygame_renderer.py` and
 `pygame_window.py`, both of which pass engine `Color`/`Rect` values straight
 into pygame drawing calls.
 """

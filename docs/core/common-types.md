@@ -50,21 +50,25 @@ v.rotated(math.pi / 2)      # radians
 v.rotate_degrees(90)        # degrees
 ```
 
-!!! warning "`Vector2.rotate()` no longer exists"
-    It took **degrees** and sat one letter away from `rotated()`, which takes
-    **radians** — while `Transform.rotate()` also takes radians. A one-letter
-    difference deciding the angle unit cannot be read correctly at a call
-    site, so the ambiguous name was removed. Replace `v.rotate(deg)` with
-    `v.rotate_degrees(deg)`.
+There is no plain `rotate()` on a vector: a name one letter away from
+`rotated()` could not say which unit it took.
 
 `Vector2(0, 0)` is **falsy**, as the tuple it equals would not be.
 Use `if v is not None`, never `if v`, when a zero vector is a legitimate value.
 
 ## Color
 
-An RGBA colour, one byte per channel, with no backend dependency. Channels are
-coerced to `int` and **clamped to 0–255** on construction, so arithmetic that
-overshoots saturates instead of handing a backend an unrepresentable value:
+An immutable RGBA colour, one byte per channel, with no backend dependency. It
+hashes, so it can be a dictionary key, and changing one means building another:
+
+```python
+faded = color.with_alpha(128)
+color.lighten(0.2), color.darken(0.2)
+```
+
+Channels are coerced to `int` and **clamped to 0–255** on construction, so
+arithmetic that overshoots saturates instead of handing a backend an
+unrepresentable value:
 
 ```python
 Color(300, -5, 128)          # Color(255, 0, 128)
@@ -122,6 +126,20 @@ rotate(t, math.pi)          # radians
 look_at(t, Vector2(0, 0))   # points `forward` at a world position
 ```
 
+### Drawing between two ticks
+
+A `Transform` with `interpolate=True` is drawn between its last two fixed steps,
+so it moves smoothly at any display rate. Physics sets it on every body that can
+move. Use `teleport()` for a jump that is not motion, or the entity is drawn
+streaking across everything in between:
+
+```python
+teleport(transform, spawn_point)
+```
+
+`render_position(transform, alpha)` gives the place to draw at for a manual
+draw; pass the scene's `render_alpha`.
+
 ### Hierarchy
 
 A parented transform stores values *local* to its parent; the `world_*`
@@ -161,17 +179,35 @@ rather than raising mid-frame.
 
 ### Why the behaviour is beside Transform, not in a system
 
-`Transform` was the engine's largest exception to the data-only rule, holding
-ten methods under `_allow_methods = True`. A `TransformSystem` was the obvious
-destination and the wrong one: none of this is per-frame work over a query. It
-is ten independent operations a caller invokes at a moment of its choosing, and
-a system would have had to expose all ten as methods anyway. So they became
-free functions, and the rule got a carve-out (`@pure_query`) for the
-side-effect-free reads that genuinely read better as methods.
+None of this is per-frame work over a query. They are independent operations a
+caller invokes at a moment of its choosing, and a system would only have to
+expose each of them as a method again.
 
-The lazy `world_*` cache stayed on the component. Its invalidation is driven by
-the property setters, which are permitted, and splitting the cache from the
-setters that dirty it would have made both harder to reason about.
+The lazy `world_*` cache is on the component, since its property setters are
+what invalidate it.
+
+## Randomness
+
+Draw random numbers from a `RandomService` stream, not from Python's `random`
+module. The streams come from one seed, so a run can be repeated exactly,
+which is what a [replay](../systems/replay.md) needs.
+
+```python
+from pyguara.random import RandomService
+
+rng = self.container.get(RandomService).stream("loot")
+if rng.random() < 0.2:
+    drop = rng.choice(["coin", "potion"])
+```
+
+- **A stream is named by what it is for.** Each draws its own sequence, so an
+  extra draw for a particle never moves what the loot gives.
+- **The seed** is `debug.rng_seed` in the [configuration](configuration.md).
+  Left at `None`, every run has a new one, which `root_seed` reports.
+- **A stream has** `random()`, `uniform(a, b)`, `randint(a, b)`, `choice(seq)`
+  and `shuffle(seq)`.
+- **`get_state()` and `restore_state()`** put the service in a save file and
+  back, and the state can go through JSON.
 
 ## Rules of thumb
 

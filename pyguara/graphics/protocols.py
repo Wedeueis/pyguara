@@ -4,7 +4,7 @@ This module defines the essential contracts (interfaces) that decouple the
 "What" (Renderable objects) from the "How" (The Renderer backend).
 
 By adhering to these protocols:
-1.  Game entities don't need to know if they are being drawn by Pygame or OpenGL.
+1.  Game entities don't need to know if they are being drawn by pygame or wgpu.
 2.  The Renderer doesn't need to know what an "Enemy" or "Player" is; it just
     knows it received something `Renderable`.
 """
@@ -450,12 +450,8 @@ class IRenderer(Protocol):
     def resize(self, width: int, height: int) -> None:
         """Adopt a new drawing size.
 
-        `width` and `height` are read-only, so before this there was no way
-        to tell a renderer the window had changed -- and the ModernGL one
-        builds its orthographic projection from them. A renderer left on
-        the size it was constructed with maps the *original* pixel
-        rectangle onto the new framebuffer, stretching the world by the
-        ratio between the two aspect ratios: a circle came out an ellipse.
+        The application calls this when the window changes size. One left on the
+        size it was built with would stretch the world to the new shape.
 
         Implementations whose size is read from something else -- a pygame
         surface is its own size -- have nothing to store, and say so.
@@ -830,8 +826,7 @@ class UIRenderer(Protocol):
         """Finalize and present UI rendering.
 
         Called at the end of each frame after all UI drawing is complete.
-        For immediate-mode renderers (pygame), this is a no-op.
-        For deferred renderers (OpenGL), this composites the UI onto the framebuffer.
+        A renderer that draws straight to its target has nothing to do here.
         """
         ...
 
@@ -842,7 +837,7 @@ class TextureFactory(Protocol):
 
     This protocol abstracts texture creation, allowing backend-agnostic
     code (like SpriteSheet) to create textures without knowing whether
-    the underlying system uses Pygame surfaces or OpenGL textures.
+    the underlying system uses pygame surfaces or GPU textures.
     """
 
     def create_from_bytes(

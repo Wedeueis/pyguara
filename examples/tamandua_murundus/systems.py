@@ -1,10 +1,4 @@
-"""The clearing's rules: mounds feed, insects drift, the tongue lashes.
-
-D1's swarm is deliberately small and hand-driven -- enough insects for the
-tongue to have work and for the mounds to visibly matter. **D2 replaces
-`InsectDriftSystem` with the pooled, flocked swarm**; the tongue and the
-mounds are unchanged by that, which is why they are separated here.
-"""
+"""The clearing's rules: mounds feed the swarm, and the tongue lashes it."""
 
 from __future__ import annotations
 
@@ -49,8 +43,7 @@ class MurunduSystem:
             swarm: Where released insects come from. The pool enforces the
                 cap, so this system never counts insects itself.
             release_per_feed: How many insects each feed releases. The run
-                clock raises this as the night goes on (D3 onward); D2
-                leaves it at one so the swarm builds at a readable rate.
+                clock raises this as the night goes on.
         """
         self._entity_manager = entity_manager
         self._dispatcher = dispatcher
@@ -119,9 +112,7 @@ class TongueSystem:
     """Auto-lashes the nearest insect in the arc in front of the anteater.
 
     Target search goes through the shared `SpatialHash` rather than a scan
-    over every insect: at D1's sixty that is indistinguishable, but D2
-    raises the count by an order of magnitude and the tongue should not be
-    the thing that stops scaling.
+    over every insect, so its cost does not grow with the whole swarm.
     """
 
     def __init__(

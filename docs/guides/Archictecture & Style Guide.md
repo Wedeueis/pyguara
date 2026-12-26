@@ -221,10 +221,11 @@ def _setup_container() -> DIContainer:
 ```
 
 Bootstrap registers the core services (see `pyguara/application/bootstrap.py`).
-Gameplay systems such as `PhysicsSystem` are not registered here — a scene
-constructs the ones it needs and registers them with its own
-`SystemManager`, at priority 500 or above. A game adds its own services by
-calling `create_container()` and registering on the result.
+Systems are not registered here: a scene registers its own with its
+`SystemManager`, at `Phase.LOGIC` (500) or above, and asks for physics and lights
+with `use_physics()` and `use_lighting()`. A game adds its own services with
+`pyguara.run(scene, setup=...)`, or by calling `create_container()` and registering
+on the result.
 
 ### 3.4. Event Definition and Usage
 
@@ -361,9 +362,7 @@ uv run pytest && uv run ruff check . && uv run mypy pyguara
 
 All three must pass.
 
-- The native parity suites **skip when the extension is not built**, so a
-  green run without it has tested none of the accelerator. Run
-  `make native` after editing Rust.
+- Run `make native` after editing Rust, or the tests run the old build.
 - `tests/visual/` snapshots record the renderer's call stream. Update them
   with `--snapshot-update` and read the diff: a changed snapshot is a
   changed frame.
@@ -387,10 +386,10 @@ Issues live on GitHub, in `Wedeueis/pyguara`. The triage labels are
   the Rust-only class itself, or it compares Rust with itself.
 - Do not test a stall with `time.sleep` or a Python busy loop.
 
-CI (`.github/workflows/ci.yml`) runs formatting, lint and mypy; the unit
-and integration suites on Python 3.12 and 3.13 with a software Vulkan
-driver so the wgpu renderer is exercised; the unit suite again with the
-accelerator disabled; the wheel build; and the network suites on Windows.
+CI (`.github/workflows/ci.yml`) runs, on every pull request, formatting, lint,
+Clippy, the crate's unit tests, mypy, the docs build, and the test suite on Linux
+and on Windows with a software GPU. A pull request that touches the crate or the
+build, and every merge to `main`, also runs Python 3.13, macOS and the five wheels.
 
 ### 6.6 Documentation
 
@@ -451,11 +450,3 @@ and in what order, is in
 - [Rapier Documentation](https://rapier.rs/docs/)
 - [ECS FAQ](https://github.com/SanderMertens/ecs-faq)
 - [Game Programming Patterns](https://gameprogrammingpatterns.com/)
-
----
-
-## Document History
-
-| Version | Date | Author | Changes |
-|---------|------|--------|---------|
-| 1.0 | 2026-01-09 | Wedeueis Braz | Initial draft |

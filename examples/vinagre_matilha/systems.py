@@ -51,10 +51,8 @@ from pyguara.kits.pack import (
 from pyguara.physics.trigger_volume import TriggerVolume
 
 # Must sit inside `combat.BITE_RANGE`, or Pincer becomes strictly worse
-# than issuing no order at all: an earlier build ringed the pack at 90px
-# around a jaguar they could only bite at 34px, so the "attack" command
-# politely held formation just out of reach and dealt no damage for the
-# entire fight. Dog-to-dog spacing comes from `separation_radius`, not
+# than issuing no order at all: the pack would hold formation just out of
+# reach and never bite. Dog-to-dog spacing comes from `separation_radius`, not
 # from this, so a tight ring still spreads around the target's perimeter.
 _ENCIRCLE_RADIUS = 30.0
 _CAPTURE_RADIUS = 80.0

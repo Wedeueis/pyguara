@@ -157,6 +157,6 @@ pyguara i18n check locales/ --require-reviewed     # for a release build
 It compares every locale with the source and reports keys that are missing
 or stray, placeholders that differ, plural forms the language needs and the
 entry lacks, and files that will not load. The source is held to its own
-language's forms too. A translation not yet reviewed
-is a warning, or a failure with `--require-reviewed`. The exit status is 1
-on any error.
+language's forms too: `--source pt-BR` names it when it is not `en`. A
+translation not yet reviewed is a warning, or a failure with
+`--require-reviewed`. The exit status is 1 on any error.

@@ -55,6 +55,7 @@ nav:
       - Logging: core/logging.md
   - Graphics:
       - Rendering: graphics/rendering.md
+      - Tilemaps: graphics/tilemaps.md
   - Physics:
       - Simulation: physics/simulation.md
       - Spatial Queries: physics/queries.md
@@ -88,7 +89,7 @@ nav:
       - The networking model: adr/0007-networking-model.md
       - The columnar world spike: adr/0008-the-columnar-world-spike.md
       - A native mirror of static solids: adr/0009-a-native-mirror-of-static-solids.md
-      - The container is a service registry (proposed): adr/0010-the-container-is-a-service-registry.md
+      - The container is a service registry (deferred): adr/0010-the-container-is-a-service-registry.md
       - One Rust engine, Python as its interface: adr/0011-one-rust-engine-python-interface.md
       - How a scene reaches services: adr/0012-how-a-scene-reaches-services.md
       - Hordes are a native swarm: adr/0013-hordes-are-a-native-swarm.md

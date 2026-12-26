@@ -142,7 +142,7 @@ no statement the code contradicts.
 | **`pyguara new <name>`** | A project that runs: `pyproject.toml`, a scene, config, an assets folder, `AGENTS.md` from `pyguara studio instructions`. No `sys.path` edits. **Done** (#456) | M |
 | **A one-call entry point** | `pyguara.run(MyScene)`, with the scene's dispatcher supplied by the engine. The explicit bootstrap stays for those who want it. **Done** (#454, with `Application.quit()` in #453) | S |
 | **Demos as installed code** | Drop the `sys.path.append` from every `examples/*/main.py`; run them as modules. **Done** (#455): no demo edits `sys.path`, and the documented script form stays, since the editable install makes both work | S |
-| **PyPI release** | 0.6.0 (2026-11-01), 0.7.0 (2026-11-16) and 0.8.0 (2026-11-18) are published. *0.9.0 closes phase 9* | S |
+| **PyPI release** | 0.6.0 (2026-11-01), 0.7.0 (2026-11-16), 0.8.0 (2026-11-18) and 0.9.0 (2026-12-24) are published. *0.9.0 closed phase 9* | S |
 | **Hosted docs with an API reference** | Deploy the mkdocs site; generate the reference from docstrings, which are already there. **Done** (#457, deploy fixed in #451) | M |
 
 **Done when** `pip install pyguara && pyguara new demo && cd demo &&
@@ -330,6 +330,15 @@ demo, and the rest is built now.
 **Done when** the horde demo runs 10,000 enemies with its frame time
 measured and recorded, culling and the swarm are each landed or dropped on that
 measurement, and issues 4 to 9 are closed. *Done 2026-12-22: the demo is Correição (#537), culling landed (#535) and the swarm replaced 6g (#541 to #547).*
+
+### After phase 9
+
+- **The 0.9.0 revision** (2026-12-22): `engine_assessment_0_9.md` reviewed the engine,
+  and its table "What was done about it" says what was fixed before the tag.
+- **The December audit** (2026-12-26): nineteen issues, #592 to #610, from a second
+  review of the code at 0.9.0. **Done** (#611 to #632).
+
+What is open is the list under phase 8's "Needs a person or hardware", #583, and #53.
 
 ## What is not in this roadmap
 

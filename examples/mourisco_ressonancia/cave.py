@@ -1,9 +1,8 @@
 """Mourisco: Ressonância - the cave itself.
 
-A hand-authored tile grid, because the level's *shape* is the puzzle: a
-procedural cave would make the platforming and the sightlines accidental.
-Solid tiles become static physics bodies, which is what the echolocation
-raycasts actually hit.
+A tile grid, carved from a fixed seed, so it is the same cave every time.
+Movement and echolocation both read this grid: what the player stands on is
+what a pulse lights.
 """
 
 from __future__ import annotations
@@ -29,8 +28,7 @@ def generate_cave(seed: int = 31337) -> list[str]:
     Solid-first rather than open-first, which is the whole reason it looks
     like a cave: a pulse in a carved tunnel lights the wall a few metres
     away, where a pulse in a mostly-open box lights almost nothing and
-    returns black. An earlier hand-drawn map was open-first and read as
-    scattered floating blocks for exactly that reason.
+    returns black.
 
     A single meandering trunk passage guarantees the level is completable
     (the walk only ever advances toward the exit), with chambers and dead

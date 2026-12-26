@@ -11,11 +11,7 @@ from pyguara.graphics.protocols import IRenderer, UIRenderer
 from pyguara.input.keys import SPACE, A, D, S, W
 from pyguara.input.types import ActionType, InputDevice
 from pyguara.scene.base import Scene
-
-# Registered with the scene's own SystemManager, which SceneManager ticks
-# every fixed step. Module 2 introduced that; here it is what drives
-# PlayerSystem, so nothing in this scene has to call update() by hand.
-_PRIORITY_PLAYER = 400
+from pyguara.systems.phases import Phase
 
 
 class InputScene(Scene):
@@ -58,7 +54,7 @@ class InputScene(Scene):
             self.entity_manager, self.event_dispatcher, player_id="hero"
         )
         self.player_system = PlayerSystem(self.entity_manager, self.event_dispatcher)
-        self.system_manager.register(self.player_system, priority=_PRIORITY_PLAYER)
+        self.system_manager.register(self.player_system, Phase.LOGIC)
 
         print(f"Created player {hero.id} at {hero.get_component(Transform).position}")
 
@@ -83,7 +79,6 @@ class InputScene(Scene):
             transform = entity.get_component(Transform)
             sprite = entity.get_component(Sprite)
 
-            rect = Rect(
-                transform.position.x, transform.position.y, sprite.size.x, sprite.size.y
-            )
+            corner = transform.position - sprite.size / 2
+            rect = Rect(corner.x, corner.y, sprite.size.x, sprite.size.y)
             world_renderer.draw_rect(rect, sprite.color)

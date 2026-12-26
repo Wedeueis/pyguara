@@ -314,7 +314,6 @@ class CaveScene(Scene):
             self._player.hurt_flash,
         )
         self._draw_hud(world_renderer)
-        world_renderer.end_frame()
 
         self._configure_lighting_passes()
 

@@ -1,123 +1,94 @@
-# Character movement: the switch to CharacterMover, resolved
+# Character movement
 
-PyGuara used to move platformer characters as **dynamic rigid bodies with
-assigned velocity**. That is no longer true: characters are now moved by
-**`CharacterMover`**, a swept collide-and-slide mover, and carry no physics
-body at all. This document records why the old approach was replaced, the
-decision that unblocked the switch, and the shape the engine ended up with.
+A character the player controls is moved by **`CharacterMover`**, a swept
+collide-and-slide mover, and has no physics body at all.
 
-## Where we were
+## Why not a rigid body
 
-`PlatformerSystem` read input, worked out a desired velocity, and assigned it
-to the body:
+A rigid body is moved first and pushed back out of what it entered afterwards.
+A character that is given a velocity every tick keeps pressing into the floor
+and the walls, so it is always a little inside them, and that is where sinking,
+catching on the seams between tiles, creeping along walls and tunnelling come
+from. More solver steps make each of them smaller and none of them go away.
+
+`CharacterMover` tests a step before taking it. A character is never inside a
+solid, so there is nothing to push it out of.
+
+`RigidBody` is still right for what should tumble, stack and be thrown about.
+
+## The mover
+
+`CharacterMover` (`pyguara/physics/character_mover.py`) follows Celeste's
+model. It moves a character one whole pixel at a time, one axis after the other,
+and tests every pixel, so it stops flush against what it meets however fast it
+goes. What is left of a pixel is kept in `remainder` and added to the next
+move: gravity is rarely a whole number of pixels per tick.
 
 ```python
-rigidbody.handle.velocity = Vector2(new_velocity_x, new_velocity_y)
+result = mover.move(
+    position, half_extents, velocity * dt,
+    remainder=remainder, entity_id=player.id, layer=collider.layer,
+)
+result.position, result.remainder       # for the next tick
+result.hit_x, result.blocking_x         # stopped by a wall, and by which entity
 ```
 
-Chipmunk then stepped the world and resolved whatever overlaps resulted.
-That was the source of a whole family of bugs, because a character pressed
-into geometry is *inside* it until the solver pushes it back out.
-
-Measured in `guara_falcao`, jumping while running:
-
-| | |
+| Method | What it does |
 | --- | --- |
-| depth reached | 8.95px into the floor |
-| recovery rate | ~0.04px per tick |
-| time visibly sunk | over 3 seconds |
+| `move(...)` | Moves by `delta`, stopping at solids |
+| `slide(...)` | Spends what a blocked move lost along a diagonal wall or round a corner |
+| `probe(...)` | What is one pixel away in a direction, without moving: is it on the ground? |
+| `fits(...)` | Whether a step into a place would be free |
 
-Substepping, a raised penetration-recovery rate, and merging tile colliders
-all helped without fixing the cause; jumping while moving still penetrated.
-Every bug in this family — sinking, seam catching, wall creep, tunnelling —
-came from asking a rigid-body solver to move something that was not really a
-rigid body.
+A box that rests exactly flush counts as touching, and a touch is an overlap to
+the engine's queries. `SKIN` (0.05 px) is taken off every box that is asked
+about, so that a resting contact does not block the next step. It never changes
+where anything settles.
 
-## The decision that unblocked the switch
+## The components
 
-Before wiring the mover in, one question had to be answered: what should a
-character still be able to do physically (be knocked back? push crates? ride
-platforms?), because that decides how much of the dynamic-body world had to
-be rebuilt rather than deleted. Checked against the actual code at the time:
-**none of the three existed as working features** — `Hazard.knockback_force`
-was declared and read by nothing, crates weren't implemented in
-`guara_falcao` at all (GDD-only), and moving platforms had no system driving
-them. The decision made: build full physical parity anyway — knockback,
-platform riding, and crate pushing — using **Celeste's model** as the
-reference (Maddy Thorson's "Celeste and TowerFall Physics"): integer-pixel
-positions with a float remainder accumulator, and solids that explicitly
-carry/push the actors touching them, rather than leaning on Chipmunk
-friction or a continuous bisection sweep.
+| Component | On |
+| --- | --- |
+| `CharacterBody` | The character, in place of a `RigidBody`: its velocity, whether it is on the ground, what it rides, its knockback |
+| `Collider` | The character too, for its size and its layer. No shape is made in the engine, so a character cannot detect itself |
+| `MovingSolid` | A platform or a door that moves. It also has a KINEMATIC `RigidBody` and a `Collider`, so dynamic bodies collide with it as usual |
+| `Pushable` | A `MovingSolid` that a character can shove, such as a crate |
 
-## What shipped
+## What moves a character
 
-**`CharacterMover`** (`pyguara/physics/character_mover.py`) sweeps a
-character one whole pixel at a time. A float `remainder` accumulates
-sub-pixel motion every call (gravity at 900px/s² is rarely a whole number of
-pixels per tick); only the whole-pixel part is ever stepped, and every pixel
-stepped is tested, so tunnelling is impossible and there is nothing to
-bisect for — the last free whole pixel *is* the resting position.
-`CharacterMover.probe()` is the same overlap primitive used one pixel off in
-a direction, without moving: Celeste's `OnGround()` is exactly
-`CollideCheck(Position + Vector2.UnitY)`, not a raycast, and it's what ground
-detection uses now.
+**Itself.** `PlatformerSystem` and `TopDownSystem` turn a wanted velocity into a
+`move()`. See [the kits](#the-kits).
 
-**`CharacterBody`** (`pyguara/physics/components.py`) replaces `RigidBody`
-for a character: velocity, ground state, and knockback state, with *no
-shape registered with the physics engine at all*. That is what makes the
-old ground-ray self-detection bug class structurally impossible rather than
-guarded against — the character has nothing to detect.
+**A moving solid.** `SolidSystem` compares where each `MovingSolid` is with
+where it was a tick ago, and `SolidMover` carries what stands on it and pushes
+what is in its way. A character with no room to be pushed into is squished:
+`CharacterBody.squished` is set and `OnActorSquished` is dispatched. What that
+means, damage or death or nothing, is the game's to say.
 
-**`SolidMover`/`SolidSystem`** (`pyguara/physics/solid_mover.py`,
-`solid_system.py`) are the other half: how the *world* moves a character
-that isn't driving. Built on Celeste's `Solid.MoveHExact`/`MoveVExact`
-rather than a swept move — a rider or a pushed actor is placed directly at
-the position a solid's motion dictates (the solid already decided exactly
-where it's going), then checked for whether that position is clear of
-everything *except* the solid that moved it. If not, it's squished:
-flagged on `CharacterBody.squished` and reported via `OnActorSquished`,
-since what a squish means (damage, death, nothing) is a game decision, not
-a physics one. A `MovingSolid` is still an ordinary `RigidBody`/`Collider`
-as far as Chipmunk is concerned, so genuinely dynamic bodies keep colliding
-with it normally.
+**A push.** With a `solid_mover`, a `PlatformerSystem` whose character walks into
+a `Pushable` shoves it by as much as the character had left to go, and then the
+character follows.
 
-**Pushing** is `Pushable`, a marker on a `MovingSolid`: when
-`CharacterMover`'s sweep is blocked by one, `PlatformerSystem` asks
-`SolidMover.try_move()` to shove it by the distance the block left
-untravelled, retrying the character's own move once if the shove succeeds.
-`try_move()` excludes the pushing character from the reactive carry/push
-pass that follows — without that, a pushed crate immediately shoves back at
-whoever just pushed it, which is exactly the shape a first version of the
-test for this caught.
+**A hit.** `apply_knockback(body, velocity, duration)` replaces the character's
+velocity and ignores its input for `duration` seconds, while the velocity decays
+and gravity goes on. The decay, like `PlatformerController.acceleration`, is
+given per sixtieth of a second and applied for the time each step covers, so
+changing the fixed rate does not change how a character feels.
 
-**Knockback** is `apply_knockback()` (`pyguara/kits/platformer_movement/system.py`):
-consumed as velocity, not an impulse. It overrides `CharacterBody.velocity`
-directly and suppresses input control for a short window, during which the
-velocity decays back toward zero and gravity keeps acting underneath it —
-an ordinary hit-stun. The decay, like `PlatformerController.acceleration`, is
-given per sixtieth of a second and applied for the time each step covers, so the
-fixed rate does not change how a character feels. `examples/guara_falcao`'s `HazardSystem` now calls it,
-which is what finally gives `Hazard.knockback_force` something to do.
+## The order of a tick
 
-**System ordering** (`GameplayScene.fixed_update()` in `guara_falcao`)
-became: whatever authors a solid's motion (a patrol script) → sync kinematic
-transforms into the engine, so a query this same tick sees where a solid
-already is → `SolidSystem` carries/pushes whatever a solid touched →
-`PlatformerSystem` moves the character against that now-current geometry →
-`PhysicsSystem` steps whatever is still a genuine Chipmunk dynamic body.
-`PhysicsSystem.sync_kinematic_transforms()` was split out of `update()` to
-make the middle of that sequence possible.
+Each step reads what the one before it wrote:
 
-Two details worth keeping in mind, both handled:
+1. whatever decides where the solids go, such as a patrol script;
+2. `PhysicsSystem.sync_kinematic_transforms()`, so that queries see the solids
+   where they are now;
+3. `SolidSystem`, which carries and pushes characters;
+4. `PlatformerSystem`, which moves each character against that;
+5. `PhysicsSystem`, which steps the dynamic bodies.
 
-- A box resting exactly flush counts as overlapping in Chipmunk's
-  `shape_query` — a touching contact is an overlap. `SKIN` (0.05px) is the
-  allowance applied to every query box so a resting contact doesn't poison
-  the next step's query; it never changes where anything actually settles.
-- Ground/wall detection, riding, and pushing all assert exact pixel
-  positions in tests now, not `pytest.approx(..., abs=0.1)` — there is no
-  bisection settling near the answer any more, so there's no reason to
-  tolerate one.
+`GameplayScene.fixed_update()` in `examples/guara_falcao/scenes.py` runs them in
+that order. A game without moving solids needs none of it: register the movement
+system and call `use_physics()`.
 
 ## What stops a character
 
@@ -138,62 +109,6 @@ The box is level however the entity is turned. `character_bounds()` in
 `pyguara/physics/bounds.py` gives it, and `collider_bounds()` the box around
 a collider turned with its entity.
 
-## Where these live
-
-`CharacterMover` is **core**: axis-separated sweep-and-resolve, no gravity
-assumption, no genre vocabulary. Every genre with character-based movement
-needs it, and #99 proved the point — it needed zero changes to serve
-8-directional top-down motion.
-
-`PlatformerController`/`PlatformerSystem` and `TopDownBody`/`TopDownSystem`
-are **kits** (`pyguara/kits/platformer_movement`,
-`pyguara/kits/topdown_movement`). Coyote time and wall-jumping answer a
-platformer's questions; actor-vs-actor separation answers a top-down
-game's. Neither belongs to the other, and core belongs to both.
-
-A character that something else steps, such as a player controller or network
-prediction calling `step_body` itself, sets `TopDownBody.moved_elsewhere`. `TopDownSystem`
-then leaves its movement alone, so it isn't moved twice, and it still takes part in
-separation. Separation moves positions directly, and stops at the same solids the actor
-walks into; for a crowd that should flow rather than be nudged apart, give the actors a
-separation force instead (`FlockingSystem`'s does this) and leave `separation_radius` at
-zero.
-
-Import them from the kit, and register the component yourself if you want
-it in prefabs — core does not register a kit's components:
-
-```python
-from pyguara.kits.platformer_movement import PlatformerController, PlatformerSystem
-
-container.get(ComponentRegistry).register(PlatformerController)
-```
-
-## Related
-
-- `pyguara/physics/character_mover.py` — the character's own movement
-- `pyguara/physics/solid_mover.py`, `solid_system.py` — how the world moves a
-  character
-- `pyguara/physics/components.py` — `CharacterBody`, `MovingSolid`, `Pushable`
-- `pyguara/kits/platformer_movement/` — the platformer policy over that
-  mover: `controller.py` (coyote time, jump buffer, wall state),
-  `system.py` (wiring, gravity integration, `apply_knockback()`),
-  `debug_draw.py` (the probe overlay). A kit, not core — the genre
-  vocabulary lives here, the mover it drives does not (#132)
-- `pyguara/kits/topdown_movement/` — the other policy over the same mover:
-  8-directional motion and actor-vs-actor soft separation
-- `pyguara/physics/tilemap.py` — collider merging, and why interior faces
-  mattered even before the mover
-- `pyguara/graphics/collider_debug.py` — collider outlines (F1 in
-  `guara_falcao`); the platformer's probe overlay is
-  `kits/platformer_movement/debug_draw.py`, composed alongside it
-- `tests/integration/test_character_mover.py` — the no-penetration property,
-  exact-pixel resting positions
-- `tests/integration/test_solid_mover.py` — riding, pushing, squish,
-  pushable crates end to end
-- `tests/integration/test_knockback.py` — override, decay, control handback
-- `tests/integration/test_platformer_feel.py` — coyote time, jump reuse,
-  one-way platforms
-
 ## Slopes and steps
 
 `CharacterMover.move(..., step_height=n)` lets a standing character rise or
@@ -208,3 +123,37 @@ the flat.
 A top-down character slides along a diagonal wall, slower the more it faces
 it, and slips round a corner it only grazes. `CharacterMover.slide()` does
 that after a blocked `move()`, for a mover of your own.
+
+## The kits
+
+The mover knows nothing about gravity or genre, and is core. What a genre does
+with it is in a [kit](../kits/index.md):
+
+- **`pyguara.kits.platformer_movement`**: `PlatformerController` and
+  `PlatformerSystem`, with coyote time, a jump buffer, wall slides and wall
+  jumps. Gravity is `(0, 900)` unless it is given another, whatever the
+  physics world's is.
+- **`pyguara.kits.topdown_movement`**: `TopDownBody` and `TopDownSystem`, in any
+  direction, with actors that keep apart from each other.
+
+A character that something else steps, such as a player controller or network
+prediction calling `step_body` itself, sets `TopDownBody.moved_elsewhere`.
+`TopDownSystem` then leaves its movement alone, so it isn't moved twice, and it
+still takes part in separation. Separation moves positions directly, and stops at
+the same solids the actor walks into; for a crowd that should flow rather than be
+nudged apart, give the actors a separation force instead (`FlockingSystem`'s does
+this) and leave `separation_radius` at zero.
+
+Core does not register a kit's components. To use one in a prefab, register it:
+
+```python
+from pyguara.kits.platformer_movement import PlatformerController
+
+container.get(ComponentRegistry).register(PlatformerController)
+```
+
+## Seeing it
+
+`ColliderDebugRenderer` (`pyguara/graphics/collider_debug.py`) draws the outline
+of every collider, and `PlatformerProbeDebugRenderer`, in the platformer kit, the
+probes for the ground and the walls. F1 shows both in `guara_falcao`.

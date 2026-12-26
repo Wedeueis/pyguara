@@ -3,8 +3,8 @@
 Pre-allocates enemy entities to avoid garbage collection during gameplay,
 on top of `pyguara.ecs.pool.EntityPool` -- this module owns only the
 enemy-specific factory (which components an enemy carries, how
-`spawn_enemy()` configures one per `EnemyType`). Bullets no longer pool
-ECS entities at all; they're `kits.projectiles.Projectile`s instead.
+`spawn_enemy()` configures one per `EnemyType`). Bullets are
+`kits.projectiles.Projectile`s, not pooled entities.
 """
 
 from examples.protocolo_bandeira.components import (
@@ -33,11 +33,8 @@ class EnemyPool(EntityPool):
         """Create an enemy entity for the pool."""
         entity = em.create_entity(f"enemy_{index}")
 
-        # Origin, not a far-off corner. An idle pooled entity used to stay
-        # in every query it matched, so this pool parked its enemies out of
-        # sight at (-1000, -1000) to keep them from being hit, drawn or
-        # counted. `EntityPool` disables them now, so they match nothing
-        # and there is nowhere they need to be parked.
+        # The origin is fine: `EntityPool` disables an idle entity, so it
+        # matches no query and cannot be hit, drawn or counted.
         entity.add_component(Transform(position=Vector2.zero()))
         entity.add_component(
             EnemyAI(

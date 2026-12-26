@@ -3,12 +3,8 @@
 Two scenes live here -- the title screen and the game -- and two more in
 `menus.py`, pushed over whichever of these is running. Between them they are
 the demo's whole point: the same UI system and the same design-system theme
-drawing a menu, a HUD and a modal, over a world drawn with nothing but
-renderer primitives.
-
-The gameplay underneath is unchanged. `systems.py`, `components.py` and
-`level_builder.py` were not touched: what this rewrite replaces is how the
-frame looks and how the screens are built, not how the platformer plays.
+drawing a menu, a HUD and a modal, over a Cerrado drawn from renderer
+primitives with two animated sprites in it.
 """
 
 from __future__ import annotations
@@ -295,13 +291,11 @@ class TitleScene(Scene):
 
         art.draw_sky(world_renderer, WINDOW_WIDTH, WINDOW_HEIGHT)
         art.draw_sun(world_renderer, WINDOW_WIDTH, WINDOW_HEIGHT)
-        world_renderer.end_frame()
 
         art.draw_parallax(world_renderer, drift, WINDOW_WIDTH, WINDOW_HEIGHT)
-        world_renderer.end_frame()
 
-        # The hero and the companion, walking the near band -- after a
-        # flush, so the canopies behind them stay behind them.
+        # The hero and the companion, walking the near band, in front of
+        # the canopies.
         ground = WINDOW_HEIGHT * 0.72 + 40
         walker = Vector2(
             WINDOW_WIDTH * 0.2 + math.sin(self._elapsed * 0.4) * 60.0, ground - 46
@@ -320,7 +314,6 @@ class TitleScene(Scene):
                 scale=Vector2(fly, fly),
             )
 
-        world_renderer.end_frame()
         configure_pipeline(self.container, self._camera)
 
 
@@ -337,8 +330,8 @@ class GameScene(Scene):
         self._solid_system: SolidSystem | None = None
         self._patrol_system: PatrolSystem | None = None
         # Two drawers, because the probe rays belong to the platformer
-        # kit and collider outlines belong to core -- core does not
-        # import a kit to draw one (#132).
+        # kit and collider outlines belong to core, and core does not
+        # import a kit.
         self._collider_debug: ColliderDebugRenderer | None = None
         self._probe_debug: PlatformerProbeDebugRenderer | None = None
         self._show_colliders = False
@@ -720,9 +713,9 @@ class GameScene(Scene):
             self._patrol_system.update(fixed_dt)
 
         # 2. Push those Transform changes into the engine before anything
-        #    queries it this tick -- solids are still ordinary Chipmunk
-        #    kinematic bodies, so raycasts/overlap queries against them
-        #    need to see where they already are.
+        #    queries it this tick -- solids are kinematic bodies, so
+        #    raycasts and overlap queries against them need to see where
+        #    they already are.
         if self._physics_system:
             self._physics_system.sync_kinematic_transforms()
 
@@ -735,8 +728,8 @@ class GameScene(Scene):
         if self._platformer_system:
             self._platformer_system.update(fixed_dt)
 
-        # 5. Step the simulation, for whatever is still a genuine Chipmunk
-        #    dynamic body -- nothing character-adjacent is, any more.
+        # 5. Step the simulation, for whatever is a dynamic body. No
+        #    character is.
         if self._physics_system:
             self._physics_system.update(fixed_dt)
 
@@ -872,24 +865,16 @@ class GameScene(Scene):
 
         begin_world(self.container)
 
-        # One `end_frame()` per depth layer. The backend draws every
-        # rectangle, then every circle, then every line -- so without a
-        # flush between these groups the tree canopies (circles) cover the
-        # platforms (rectangles) they stand behind, and a fruit covers the
-        # player. Submission order alone does not decide it.
+        # From the back of the picture to the front.
         art.draw_sky(world_renderer, WINDOW_WIDTH, WINDOW_HEIGHT)
         art.draw_sun(world_renderer, WINDOW_WIDTH, WINDOW_HEIGHT)
-        world_renderer.end_frame()
 
         art.draw_parallax(world_renderer, camera_offset.x, WINDOW_WIDTH, WINDOW_HEIGHT)
-        world_renderer.end_frame()
 
         self._draw_platforms(world_renderer, camera_offset)
-        world_renderer.end_frame()
 
         self._draw_pickups(world_renderer, camera_offset)
         self._draw_zones(world_renderer, camera_offset)
-        world_renderer.end_frame()
 
         self._draw_player(world_renderer, camera_offset)
 
@@ -901,10 +886,7 @@ class GameScene(Scene):
             if self._probe_debug is not None:
                 self._probe_debug.render(world_renderer, camera_offset)
 
-        # Shapes are batched and flushed here; anything drawn after this
-        # lands on top of them. The HUD is widgets on the UI layer, which
-        # composites later still.
-        world_renderer.end_frame()
+        # The HUD is widgets on the UI layer, which lands over all of this.
         configure_pipeline(
             self.container, self._camera or Camera2D(WINDOW_WIDTH, WINDOW_HEIGHT)
         )
@@ -1007,9 +989,8 @@ class GameScene(Scene):
 
         facing = state.facing_right if state else True
 
-        # The invincibility blink. It used to be a white flash, which
-        # `draw_texture` cannot do -- it carries no tint -- so the sprite
-        # flickers instead, which is what the genre does anyway.
+        # The invincibility blink. `draw_texture` takes no tint, so the
+        # sprite flickers instead of flashing white.
         if health is not None and not animation.blink_visible(health.invincible_time):
             return
 

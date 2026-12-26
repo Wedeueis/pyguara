@@ -4,45 +4,33 @@ Logic processors. They query data and update it.
 """
 
 from examples.ecs_mental_model.components import Transform
-from pyguara.common.components import teleport
 from pyguara.common.types import Vector2
 from pyguara.ecs.manager import EntityManager
 
+SPEED = 100.0  # pixels per second
+
 
 class MovementSystem:
-    """Updates entity positions."""
+    """Moves every entity diagonally, and wraps it round the screen."""
 
-    def __init__(self, entity_manager: EntityManager):
+    def __init__(self, entity_manager: EntityManager) -> None:
         """Move the entities in `entity_manager`.
 
         Args:
             entity_manager: The scene's entities.
         """
-        self._em = entity_manager
-
-        # Optimization: Register query for caching
-        # This speeds up lookups from O(N) to O(1)
-        self._em.register_cached_query(Transform)
+        self._entities = entity_manager
 
     def update(self, dt: float) -> None:
-        """Move all entities with a Transform."""
-        # Use the cached query for performance
-        # dt is 'delta time' (time passed since last frame)
-        for entity in self._em.get_entities_with_cached(Transform):
+        """Move all entities with a Transform.
+
+        Args:
+            dt: Seconds since the last step. Multiplying by it is what makes
+                the speed the same on every machine.
+        """
+        for entity in self._entities.get_entities_with(Transform):
             transform = entity.get_component(Transform)
 
-            # Move diagonally
-            speed = 100.0  # pixels per second
-            new_x = transform.position.x + speed * dt
-            new_y = transform.position.y + speed * dt
-
-            transform.position = Vector2(new_x, new_y)
-
-            # Wrap around the screen. teleport(), not a plain assignment:
-            # the renderer interpolates between ticks, so an assignment here
-            # would draw the sprite streaking back across the whole screen on
-            # the wrapping frame.
-            if transform.position.x > 800:
-                teleport(transform, Vector2(0, transform.position.y))
-            if transform.position.y > 600:
-                teleport(transform, Vector2(transform.position.x, 0))
+            x = transform.position.x + SPEED * dt
+            y = transform.position.y + SPEED * dt
+            transform.position = Vector2(x % 800, y % 600)

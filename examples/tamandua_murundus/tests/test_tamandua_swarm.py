@@ -1,10 +1,7 @@
 """Tests for the Revoada: the pool, the tint curve and the batch.
 
-`build_batch()` is pure by design (GDD §4.2), and these are what that
-design constraint buys: the demo cannot boot headlessly -- it is ModernGL
-and SDL's dummy driver has no OpenGL -- so without a pure function from
-swarm state to a `RenderBatch`, the tint showcase would ship covered by a
-manual smoke test and nothing else.
+`build_batch()` is pure by design (DESIGN.md §4.2): a function from swarm
+state to a `RenderBatch`, so the tint can be tested without a GPU.
 """
 
 from __future__ import annotations
@@ -88,7 +85,7 @@ class TestBuildBatch:
         assert len(batch.destinations) == 3
 
     def test_the_batch_is_tinted(self) -> None:
-        """`colors_enabled` is what makes the GL backend read the colours
+        """`colors_enabled` is what makes the renderer read the colours
         at all -- without it the swarm renders white."""
         batch = build_batch(
             SwarmBatchInput(
@@ -103,7 +100,7 @@ class TestBuildBatch:
         assert batch.colors[0][:3] == (INSECT_LIT.r, INSECT_LIT.g, INSECT_LIT.b)
 
     def test_every_instance_has_a_colour_and_a_scale(self) -> None:
-        """The GL pack broadcasts white when the lengths do not match, so
+        """A renderer draws untinted when the lengths do not match, so
         a short list is a silently untinted swarm."""
         batch = build_batch(
             SwarmBatchInput(

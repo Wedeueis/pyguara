@@ -1,16 +1,25 @@
 # Project Structure
 
-How to lay out a game built on PyGuara. The engine does not enforce any of
-this, and there is no project scaffold command yet; this is the shape the
-demos under `examples/` use, and it separates the three things an ECS game is
-made of: **data** (components), **logic** (systems) and **composition**
-(scenes and prefabs).
+How to lay out a game built on PyGuara. Start with a project that runs:
+
+```bash
+pyguara new my-game
+cd my-game
+python -m my_game
+```
+
+It writes a package with an entry point and one scene, an `assets/` folder, a
+`pyproject.toml`, and the files that tell a coding agent how the engine is used.
+
+This page is about what to add as the game grows. The engine enforces none of it.
+It separates the three things an ECS game is made of: **data** (components),
+**logic** (systems) and **composition** (scenes and prefabs).
 
 ## 1. Directory layout
 
 ```text
-my_game/
-├── assets/                  # Loaded through ResourceManager
+my-game/
+├── assets/                  # Loaded with self.load(), or the ResourceManager
 │   ├── textures/            # .png, .jpg
 │   ├── audio/               # .wav, .ogg
 │   ├── fonts/               # .ttf, .otf
@@ -20,8 +29,7 @@ my_game/
 │   └── game_config.json     # Read at startup; see docs/core/configuration.md
 ├── my_game/                 # The game package
 │   ├── __init__.py
-│   ├── main.py              # Entry point
-│   ├── bootstrap.py         # Builds the container; adds the game's services
+│   ├── __main__.py          # Entry point: python -m my_game
 │   ├── components.py        # Data only
 │   ├── systems.py           # Logic
 │   ├── events.py            # The game's own event types
@@ -31,60 +39,54 @@ my_game/
 └── README.md
 ```
 
-A small game keeps `components.py` and `systems.py` as single files, as the
-demos do. Split them into packages when they grow; nothing else changes.
+`pyguara new` writes `__init__.py`, `__main__.py` and `scenes.py`; add the others when
+there is something to put in them. A small game keeps `components.py` and
+`systems.py` as single files. Split them into packages when they grow; nothing else
+changes.
 
 `config/game_config.json` is found relative to the working directory, so run
 the game from the project root.
 
 ## 2. The pieces
 
-### The bootstrap (`bootstrap.py`)
+### The entry point (`__main__.py`)
 
-`create_application()` wires the whole engine and returns an `Application`.
-A game that needs to add its own services, or change the configuration
-before the window is built, uses `create_container()` instead: it returns
-the same container before the `Application` exists.
+`pyguara.run()` starts the engine and the first scene. `configure` changes the
+configuration before the window is built, and `setup` adds the game's own services:
 
 ```python
-# bootstrap.py
-from pyguara.application.bootstrap import create_container
-from pyguara.config.types import GameConfig
+# __main__.py
+import pyguara
 from pyguara.di.container import DIContainer
 
+from my_game.scenes import GameplayScene
 from my_game.services import Leaderboard
 
 
-def _configure(config: GameConfig) -> None:
+def configure(config: pyguara.GameConfig) -> None:
     config.display.title = "My Game"
     config.display.screen_width = 1280
     config.display.screen_height = 720
 
 
-def configure_game_container() -> DIContainer:
-    container = create_container(_configure)
+def add_services(container: DIContainer) -> None:
     container.register_singleton(Leaderboard, Leaderboard)
-    return container
-```
-
-```python
-# main.py
-from pyguara.application.application import Application
-from pyguara.events.dispatcher import EventDispatcher
-
-from my_game.bootstrap import configure_game_container
-from my_game.scenes import GameplayScene
 
 
 def main() -> None:
-    container = configure_game_container()
-    app = container.get(Application)
-    app.run(GameplayScene("gameplay", container.get(EventDispatcher)))
+    pyguara.run(
+        GameplayScene, configure=configure, setup=add_services, app_name="My Game"
+    )
 
 
 if __name__ == "__main__":
     main()
 ```
+
+`app_name` decides the folder that settings, saves, logs and crash reports go to, so
+keep it once players have saves. The demos in `examples/` do the same in two steps, with
+`create_container()` in a `bootstrap.py`; see
+[Application & Lifecycle](../core/application.md).
 
 The container holds **services**: things with one instance for the whole
 game, like a leaderboard client or a save manager. Systems are not
@@ -155,6 +157,7 @@ systems that run on them.
 from pyguara.common.components import Transform
 from pyguara.common.types import Vector2
 from pyguara.scene.base import Scene
+from pyguara.systems.phases import Phase
 
 from my_game.components import Stamina
 from my_game.systems import StaminaSystem
@@ -162,23 +165,15 @@ from my_game.systems import StaminaSystem
 
 class GameplayScene(Scene):
     def on_enter(self) -> None:
-        self.system_manager.register(
-            StaminaSystem(self.entity_manager), priority=500
-        )
+        self.system_manager.register(StaminaSystem(self.entity_manager), Phase.LOGIC)
 
         player = self.entity_manager.create_entity("hero")
         player.add_component(Transform(position=Vector2(100, 100)))
         player.add_component(Stamina())
-
-    def update(self, dt: float) -> None:
-        pass
-
-    def on_exit(self) -> None:
-        pass
 ```
 
-- The engine's own systems take priorities 100 to 399. Use **500 or above**
-  for game systems; lower numbers run earlier. Physics runs at 900, so a
+- The engine's own systems take priorities 100 to 399. Use `Phase.LOGIC` **(500) or
+  above** for game systems; lower numbers run earlier. Physics runs at 900, so a
   system that reads its result goes at `Phase.POST` (1000).
 - **A scene has no container until the engine has resolved it**, so reach
   for `self.container` in `on_enter()` or later, never in `__init__`.
@@ -222,8 +217,8 @@ To add stamina to the example above:
 | **Queries** | `entity_manager.get_entities_with(A, B)` | Iterate every entity and test it |
 | **State** | Keep game state in components | Hide it in fields of a system |
 | **Services** | Resolve from the container in `on_enter()` | Module-level singletons |
-| **Assets** | Load through `ResourceManager` | Hardcode absolute file paths |
-| **Physics** | `RigidBody` with `PhysicsSystem` for simulated bodies; `CharacterBody` with `CharacterMover` for characters | Write `transform.position` on a simulated body |
+| **Assets** | `self.load(path)` in a scene, so it is let go with the scene | Hardcode absolute file paths |
+| **Physics** | `self.use_physics()` and `RigidBody` for simulated bodies, moved by their `velocity`; `CharacterBody` with `CharacterMover` for characters | Write `transform.position` every tick to move a body: it passes through walls |
 | **Tuning** | Put numbers in config or prefabs | Scatter literals through systems |
 
 ## 5. Testing

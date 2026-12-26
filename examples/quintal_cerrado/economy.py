@@ -1,6 +1,6 @@
 """Prices, and the organic-versus-chemical fork in what a harvest sells for.
 
-The PRD's dilemma in one place: a plant that was ever chemically treated
+The design's dilemma in one place: a plant that was ever chemically treated
 sells at half the market rate, and one that never was sells at double it.
 That is the whole reason the natural path is worth its slower recovery --
 `treatments.py`'s spray fixes a pest outbreak instantly and costs the
@@ -12,9 +12,7 @@ actions, so there is nothing for a system to tick.
 
 `harvest_cell()` is the one place a harvest becomes value -- Sementes, or
 a seed -- shared by the player's own harvest tool and a harvester drone,
-the same way `sell_harvest` alone used to be before the fun-improvement
-roadmap's Phase 3 gave a harvest three possible outcomes instead of one:
-a crop collected at its peak still sells for Sementes; a weed, or a crop
+and it has three outcomes: a crop collected at its peak sells for Sementes; a weed, or a crop
 left to go `"overripe"`, pays out in seed stock instead (`components.py`'s
 `grant_seed`) -- generic for a weed, specific to its own species for an
 overripe crop.
@@ -47,10 +45,10 @@ COMPOST_COST = 5
 SPRAY_COST = 25
 
 ORGANIC_PREMIUM = 2.0
-"""Sale multiplier for a plant never touched by chemicals (PRD: 2.0x)."""
+"""Sale multiplier for a plant never touched by chemicals (design: 2.0x)."""
 
 CHEMICAL_DISCOUNT = 0.5
-"""Sale multiplier for a chemically treated plant (PRD: 0.5x)."""
+"""Sale multiplier for a chemically treated plant (design: 0.5x)."""
 
 
 def sale_multiplier(plant: PlantComponent) -> float:

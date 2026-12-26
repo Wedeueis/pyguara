@@ -1,9 +1,6 @@
 """How comfortable a plant is, and what that buys it against pests.
 
-Pests used to land on whatever was nearest, and the only defence was
-calcium in the soil. That made an outbreak something done *to* the player
-rather than something the garden could be arranged to resist. Here, a
-plant that is well fed, well watered, standing in the light it wants and
+A garden can be arranged to resist an outbreak. A plant that is well fed, well watered, standing in the light it wants and
 out of the cold is hard for pests to take -- and a stressed one is easy.
 
 **Every factor has an ideal band, not a ceiling.** Too much is as bad as
@@ -75,7 +72,7 @@ _LIGHT_BANDS = {
 }
 """What each layer wants overhead. A canopy tree wants the sun it is
 growing towards; an understory plant wants the shade of one. This is the
-stratification the PRD asks for, stated as a comfort rather than a bonus.
+stratification the design asks for, stated as a comfort rather than a bonus.
 
 The bands reach past 0 and 1 on purpose. An understory plant in the open
 is less comfortable than one under a canopy, but it is not *ruined* --

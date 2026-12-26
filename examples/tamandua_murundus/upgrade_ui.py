@@ -1,21 +1,11 @@
 """The 1-of-3 pick: three cards, chosen with the keyboard.
 
-**This is E8's focus ring driving a real menu**, which is what that
-feature was built for. The cards are genuine `UIElement`s in a
-`BoxContainer`, added to `UIManager`, so Tab/Shift-Tab and the arrow keys
-traverse them and the ring's ordering rules apply unchanged.
+The cards are genuine `UIElement`s, added to `UIManager`, so Tab,
+Shift-Tab and the arrow keys move between them with the engine's focus
+ring.
 
-They draw nothing of their own, though, and that is deliberate rather
-than lazy. `UIRenderer` composites *after* the final blit, and
-`tools/agent_view.py` captures the buffer the final blit reads -- so
-anything a widget draws itself is invisible to every capture this
-repository can take (#162). A card the player picks a run-defining
-upgrade from is the last thing to ship unlooked-at. So the elements own
-layout and focus, and `scenes.py` draws them onto the finished frame in
-the clearing's own palette, the same place the HUD goes.
-
-If #162 is fixed, `CardElement.render()` is where the widget's own
-drawing would go, and the scene's hand-drawing is what would come out.
+They draw nothing of their own. The elements own layout and focus, and
+`scenes.py` draws the cards with the HUD, in the clearing's own palette.
 """
 
 from __future__ import annotations
@@ -47,11 +37,7 @@ class CardElement(UIElement):
         self.card = card
 
     def render(self, renderer: UIRenderer) -> None:
-        """Draw nothing -- see the module docstring.
-
-        `scenes.py` draws these onto the finished frame, where a capture
-        can see them.
-        """
+        """Draw nothing: `scenes.py` draws the cards, with the HUD."""
         return
 
 
@@ -75,10 +61,6 @@ def layout_cards(
     cards: list[Card], screen_width: int, screen_height: int
 ) -> list[Vector2]:
     """Position `cards` in a centred row.
-
-    A row, not a grid: three across is what a `BoxContainer` already
-    does, and #151 was explicit about not building a grid container
-    speculatively.
 
     Args:
         cards: The offered upgrades. Fewer than three is normal late in a

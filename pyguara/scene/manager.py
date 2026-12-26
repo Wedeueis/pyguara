@@ -180,10 +180,9 @@ class SceneManager:
         from_scene = self._current_scene
 
         # The stack is unwound as part of leaving, LIFO, after the current
-        # scene exits. A bare `.clear()` abandoned every scene underneath --
-        # still holding its EntityManager, systems and physics bodies --
-        # without ever calling on_exit(), the exact leak cleanup() was
-        # written to avoid.
+        # scene exits. A bare `.clear()` would abandon every scene underneath
+        # without calling on_exit(), each still holding its EntityManager,
+        # systems and physics bodies.
         def leave_everything() -> None:
             if from_scene is not None:
                 self._exit_scene(from_scene)

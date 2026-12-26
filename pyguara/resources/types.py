@@ -3,7 +3,7 @@
 This module defines the foundational data structures and contracts for the
 resource system. It relies on the 'Dependency Inversion Principle':
 the core engine depends on these abstract classes, while specific backends
-(like Pygame or OpenGL) inherit from them to provide implementation details.
+(pygame or wgpu) inherit from them to provide implementation details.
 """
 
 from abc import ABC, abstractmethod

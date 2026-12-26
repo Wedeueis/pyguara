@@ -1,12 +1,8 @@
-"""Headless Validation Suite for PyGuara Demo Games.
+"""Boot three of the examples for 30 ticks each, and say whether they crashed.
 
-Boots the demo games that run on the pygame backend, plus the asset
-pipeline module, under headless SDL dummy drivers, to verify that all
-systems and resource managers function without runtime crashes or
-regressions.
-
-The render-graph demos are deliberately absent -- see `main()` for why, and
-for how to smoke them instead.
+A quick smoke check by hand, with no window. The test suite covers every
+example: `tests/integration/test_demos_render.py` boots each one and looks at
+its frame.
 """
 
 import logging
@@ -16,6 +12,7 @@ import sys
 # Configure SDL dummy drivers for headless window initialization
 os.environ["SDL_VIDEODRIVER"] = "dummy"
 os.environ["SDL_AUDIODRIVER"] = "dummy"
+os.environ.setdefault("PYGUARA_WINDOW", "offscreen")
 
 import pygame
 
@@ -96,13 +93,6 @@ def main() -> None:
 
     results = {}
 
-    # guara_falcao, protocolo_bandeira, true_coral, mourisco_ressonancia and
-    # tamandua_murundus are not booted here. All five run on the wgpu
-    # backend and need a graphics adapter, which this script does not
-    # assume. `tests/integration/test_wgpu_graph_demos.py` renders each
-    # against its golden frame; smoke one by hand with, e.g.:
-    #     uv run python tools/agent_view.py guara_falcao --frames 30
-
     # 3. Asset Pipeline Module (Flyweight Loader / .meta files)
     results["Asset Pipeline (Module 3)"] = validate_game(
         name="Asset Pipeline",
@@ -137,7 +127,7 @@ def main() -> None:
 
     print("==================================================")
     if all_success:
-        print(" SUCCESS: All demo games are 100% stable!")
+        print(" SUCCESS: No demo crashed.")
         sys.exit(0)
     else:
         print(" FAILURE: One or more validations failed.")

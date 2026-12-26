@@ -2,8 +2,7 @@
 
 Runs on the **wgpu** backend. The demo's whole subject is a crowd of
 identically-textured insects that are *different colours*, which is a
-per-instance vertex attribute on the GL sprite path and nothing a blitter
-reproduces; and their bioluminescence is a threshold-crossing colour,
+per-instance attribute of the GPU sprite path; and their bioluminescence is a threshold-crossing colour,
 which is a post-process pass.
 
 The graph assembled here is::
@@ -16,7 +15,7 @@ The graph assembled here is::
 
 **No heat haze.** That is Protocolo Bandeira's showcase, and two demos
 claiming the same effect teach nothing. Bloom is this one's, because
-bioluminescence *is* a threshold-crossing colour -- see the GDD's §3.2.
+bioluminescence *is* a threshold-crossing colour -- see DESIGN.md §3.2.
 
 Bloom runs before the vignette for the same reason it does in Bandeira:
 the vignette is a lens, not a light, and belongs over everything.

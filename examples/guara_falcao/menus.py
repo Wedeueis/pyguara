@@ -357,7 +357,7 @@ class OptionsScene(Scene):
 
         Returns:
             True when bloom is enabled, and when there is no bloom effect
-            to ask -- a headless build of this scene has no GL pipeline.
+            to ask -- a headless build of this scene has no render graph.
         """
         try:
             return bool(self.container.get(BloomEffect).enabled)

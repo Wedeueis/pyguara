@@ -11,12 +11,12 @@ or `ReplayPlayer` yourself:
 
 ```python
 app = create_application()
-app.run(scene)                       # ... play normally ...
+app.start_recording(seed=42, description="boss fight bug")
+app.run(scene)                       # every input event is captured
 
-seed = app.start_recording(seed=42, description="boss fight bug")
-# ... frames pass; every input event is captured ...
-data = app.stop_recording()          # -> ReplayData
-app.save_recording(data, "runs/boss")  # -> writes runs/boss.replay.gz
+data = app.stop_recording()          # None if nothing was being recorded
+if data is not None:
+    app.save_recording(data, "runs/boss")  # -> writes runs/boss.replay.gz
 ```
 
 ```python
@@ -27,6 +27,7 @@ app.run(scene)                            # the replay drives input; real
                                           # heard until it ends
 ```
 
+A scene starts and stops one while it runs, through `self.application`.
 Recording and playback are **mutually exclusive**: `start_recording()` while a
 replay is loaded, or `load_replay()` while recording, raises `RuntimeError`.
 
@@ -199,7 +200,7 @@ nothing. Anything the game keeps outside the scene is not reset, so
 `restart` must reset it.
 
 While the bar is hidden, a replay that ends hands input back to the game,
-as it always has, and `replay_controls` becomes None. While it is shown,
+and `replay_controls` becomes None. While it is shown,
 playback holds on the last frame, so the viewer can seek back.
 
 ## API surface

@@ -16,7 +16,9 @@ from pyguara.net import (
     UdpTransport, Versions,
 )
 
-versions = Versions(engine="0.6.0", game="1.0", content_hash=my_content_hash)
+versions = Versions(
+    engine=pyguara.__version__, game="1.0", content_hash=my_content_hash
+)
 
 # The host makes an invite and shares its string with its friends.
 invite = Invite.create("203.0.113.5", 7777)
@@ -209,7 +211,7 @@ boss.add_component(Replicated("boss", everywhere=True))   # heard of from any di
 
 Distance is from the character the player's slot controls, or from what `Interest.centre` returns
 for the slot. An entity that comes within `radius` is spawned on that client, and despawned once it
-is `margin` further than that, so one walking along the edge does not come and go. Choose a radius
+is `margin` further than that, a quarter of the radius by default, so one walking along the edge does not come and go. Choose a radius
 past the edge of the screen: things appear at it.
 
 - **A client's world is then only part of the game.** Count enemies on the host.
@@ -339,8 +341,9 @@ Per frame at 60 Hz with 20 Hz snapshots, for three clients, each entity with a `
 
 The host reads every entity at each snapshot to find what changed, so its cost hardly falls when
 little does. **Python's garbage collector is the remaining hitch**: a full collection took up to 23
-ms, which makes the worst frame about 20 ms where it would otherwise be about 4. That run held four
-worlds in one process, so a real client should be smaller, but measure it in a real game.
+ms with four worlds in one process, which makes the worst frame about 20 ms where it would otherwise
+be about 4. The engine keeps what a scene loaded out of later collections. A client whose level
+arrives over the network calls `pyguara.application.memory.settle_memory()` once it has.
 
 ## Prediction
 
@@ -397,7 +400,7 @@ Things that will catch you out:
   why in `PredictionClient.failed`.
 - **Only the movement is predicted.** `TopDownSystem`'s separation push needs other actors, so
   it arrives as a correction. Expect visible corrections while pressed against something the
-  client doesn't simulate: phase 0 measured 10-19 px in constant contact before smoothing.
+  client doesn't simulate: 10-19 px in constant contact, before smoothing.
 - **After the fixed updates, `Transform` holds what's shown**, which can include a fading
   correction. Read it in a fixed update for the simulated position.
 - **The first moment after joining isn't predicted well.** The client starts with a guess at its
@@ -416,7 +419,7 @@ Measured with the test harness on one machine, at a simulated 100 ms round trip.
 | --- | ---: |
 | Client, per frame, standing still, including the message | 18 us |
 | Host, per player, per tick | 4 us |
-| Replay of 6 ticks while moving, from phase 0 | 0.28 ms |
+| Replay of 6 ticks while moving | 0.28 ms |
 | Longest replay one correction can cause | 120 ticks |
 | Command message, 60 a second | 47 bytes |
 | State message, 20 a second | 40 bytes |

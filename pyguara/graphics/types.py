@@ -188,8 +188,7 @@ class RowBatch:
 class ShapeKind(IntEnum):
     """Which primitive a packed shape row describes.
 
-    The values are the ones the ModernGL shape shader branches on, so a
-    row's kind column and the bucket it lands in are the same number.
+    The values are the ones the native renderer branches on.
     """
 
     RECT = 0

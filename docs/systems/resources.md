@@ -7,7 +7,7 @@ object.
 ```python
 from pyguara.resources import ResourceManager, Texture
 
-manager = container.get(ResourceManager)
+manager = self.container.get(ResourceManager)   # in a scene
 hero = manager.load("assets/chars/hero.png", Texture)
 ```
 
@@ -27,7 +27,11 @@ bootstrap wires:
 | `JsonLoader` | `.json`, `.manifest`, `.config` | `DataResource` |
 | `PygameImageLoader` (pygame backend) / `NativeImageLoader` (wgpu, decoded in Rust) | `.png`, `.jpg`, `.jpeg`, `.bmp`, `.tga` | `Texture` (`PygameTexture` / `ImageTexture`) |
 | `NativeSoundLoader` (native mixer, the default) / `PygameSoundLoader` (`audio.backend: pygame`) | `.wav`, `.ogg`, `.mp3`, and `.flac` on the native mixer | `AudioClip` |
-| `PrefabLoader` | `.prefab`, `.prefab.json`, `.prefab.yaml` | `PrefabData` (see [Prefabs](prefabs.md)) |
+| `PrefabLoader` | `.prefab`, `.prefab.json`, `.prefab.yaml`, `.prefab.yml` | `PrefabData` (see [Prefabs](prefabs.md)) |
+| `TilemapLoader` | `.tmx`, `.ldtk` | `Tilemap` (see [Tilemaps](../graphics/tilemaps.md)) |
+| `FontLoader` | `.ttf`, `.otf` | `Font` (see [Fonts](#fonts)) |
+| `TextLoader` | `.vert`, `.frag`, `.geom`, `.comp`, `.glsl` | `TextResource` |
+| `BlobLoader` | `.bin`, `.dat` | `BlobResource` |
 
 Registering a second loader for an extension logs a warning and wins.
 
@@ -113,8 +117,7 @@ level = resources.build(
 ## Cache budget
 
 `unload_unused()` is all-or-nothing and manual, so a long run that visits
-many floors accumulates every texture it ever touched until something thinks
-to call it. A budget makes the ceiling a property of the manager instead of a
+many floors accumulates every texture it touches until something calls it. A budget makes the ceiling a property of the manager instead of a
 thing every scene must remember:
 
 ```python
@@ -213,7 +216,7 @@ and `save_meta()` writes one back.
 | Meta type | Fields | What currently consumes it |
 | --- | --- | --- |
 | `TextureMeta` | `filter`, `premultiply_alpha`, `srgb`, `mipmaps`, `wrap_s`, `wrap_t`, `pivot`, `nine_slice` | Both image loaders apply `premultiply_alpha`, and both carry `filter` on the texture, which the wgpu renderer honours (nearest ↔ linear) and the pygame renderer cannot. `mipmaps`/`wrap_*` are not applied yet. `pyguara atlas` copies `pivot` and `nine_slice` into the sprite's region. |
-| `AudioMeta` | `volume_db`, `load_mode`, `loop_start`, `loop_end`, `normalize` | The audio system applies `volume_db` as a per-asset gain per play. `load_mode: stream` warns (clips are always fully decoded — use `play_music`). `loop_*`/`normalize` are not applied yet. |
+| `AudioMeta` | `volume_db`, `load_mode`, `loop_start`, `loop_end`, `normalize` | The audio system applies `volume_db` as a per-asset gain per play. `load_mode: stream` warns (clips are always fully decoded — use `play_music`). `loop_start` and `loop_end` apply on the native mixer; see [Audio](audio.md#optional-capabilities). `normalize` is not applied yet. |
 | `SpritesheetMeta` | everything `TextureMeta` has, and `frame_width`, `frame_height`, `margin`, `spacing`, `frame_count` | It is a `TextureMeta`, so the image loaders apply its texture settings to the sheet. `SpriteSheet.slice_from_meta(meta)` reads the grid; `pyguara atlas` packs each frame as its own region. |
 
 ## Atlases
@@ -258,9 +261,8 @@ is not loaded is left out, with a warning.
 ## Files the engine does not interpret
 
 Not every asset is a texture, a sound or a parsed document. A shader is a
-string; a packed table is a pile of bytes. A game that wanted
-one used to go around `ResourceManager` entirely, losing the index, the cache,
-the reference counting and the hot reload with it.
+string; a packed table is a pile of bytes. They load through `ResourceManager`
+too, with its index, cache, reference counting and hot reload:
 
 ```python
 shader = manager.load("sprite.vert", TextResource).text
@@ -364,9 +366,9 @@ assets.mount_pack("Reclaimer.pak", root=game_dir)
   no pack is read from disk, so a development checkout needs no pack at all,
   and a patch pack can override files in a base pack.
 - **Packs are read-only.** Saves, settings and logs are written to disk.
-- **Pygame's music player keeps streaming a loose track from disk.** A packed
-  track is read into memory first. The native mixer decodes whole tracks
-  either way.
+- **Music streams.** The native mixer reads a track from where it lies, in a
+  pack too if it is stored there uncompressed. Pygame's music player streams a
+  loose track, and reads a packed one into memory first.
 - **What goes through it:** every `ResourceManager` loader (images on both
   renderers, sounds, JSON, text, blobs), `.meta` files, the folder index,
   atlases, prefabs, sprite sheets, Tiled and LDtk maps, themes, music,

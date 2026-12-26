@@ -111,9 +111,8 @@ class JaguarState(BaseComponent):
 
     velocity: Vector2 = field(default_factory=lambda: Vector2(0, 0))
     # Deliberately slower than a dog (158 -> see `_create_dog`): a pack
-    # hunts by running its prey down, so prey that simply outruns every
-    # dog forever makes the whole demo unwinnable -- which is exactly what
-    # an earlier build did at 165 against the pack's 158.
+    # hunts by running its prey down, so prey that outruns every dog
+    # makes the demo unwinnable.
     max_speed: float = 132.0
     max_force: float = 700.0
     panic_distance: float = 260.0
@@ -137,11 +136,9 @@ class CurrentZone(BaseComponent):
             after one full *second* in the current -- 0.35 means "35% of
             your speed survives a second of swimming against it." Framed as
             a per-second rate rather than a flat per-tick multiplier so the
-            effect reads the same regardless of frame rate: applying 0.35
-            directly once per ~1/60s physics tick (an earlier build's bug,
-            caught by playtesting) crushes velocity to near zero within a
-            couple of frames -- a wall, not a current -- because a per-tick
-            multiplier compounds 60 times a second.
+            effect reads the same regardless of frame rate: 0.35
+            applied once per physics tick would compound 60 times a
+            second and stop everything dead.
         flow: World-space drift the current pushes non-webbed entities
             along, pixels/second. What makes a channel a *current* and not
             just mud.

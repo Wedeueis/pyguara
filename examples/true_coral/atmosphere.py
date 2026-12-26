@@ -5,9 +5,9 @@ reused by the menu, the arena and the game-over screen, so all three are
 the same rainy patch of forest floor rather than three unrelated screens.
 
 It also owns the one piece of the render graph `Application` cannot
-configure itself: the light pass's camera. `Application._render_with_graph()`
+configure itself: the light pass's camera. The application
 executes every pass in the graph (lighting, compositing, post-processing,
-final) automatically now, in registration order -- but only a scene knows
+final) in registration order -- but only a scene knows
 where its own camera is each frame, so `configure_pipeline()` sets that
 one thing here rather than being copied into three scenes.
 """

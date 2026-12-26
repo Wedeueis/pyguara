@@ -139,8 +139,8 @@ pub struct NativeGpu {
     sampler: wgpu::Sampler,
     /// Bilinear, for a texture whose meta asks for `filter: linear`.
     smooth_sampler: wgpu::Sampler,
-    /// Linear and wrapping, as ModernGL samples a framebuffer's texture:
-    /// what a fullscreen pass reads its inputs through.
+    /// Linear and wrapping: what a fullscreen pass reads its inputs
+    /// through.
     input_sampler: wgpu::Sampler,
     /// The size of what a step draws into, in its vertex stage.
     globals_layout: wgpu::BindGroupLayout,
@@ -288,8 +288,8 @@ impl NativeGpu {
             min_filter: wgpu::FilterMode::Nearest,
             ..Default::default()
         });
-        // Bilinear, as the ModernGL backend samples a texture whose meta
-        // says `linear`: "linear for HD", per `TextureMeta`.
+        // Bilinear, for a texture whose meta says `linear`: "linear for
+        // HD", per `TextureMeta`.
         let smooth_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("pyguara linear"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -365,8 +365,7 @@ impl NativeGpu {
     fn guarded(width: u32, height: u32, window: Option<WindowSpec>) -> PyResult<Self> {
         // wgpu's GL backend unwraps EGL errors while it opens a device. The
         // one seen in practice is `BadAccess`, raised when another OpenGL
-        // context is already current in this process -- a ModernGL context
-        // from earlier in a test run, never a game, which has one backend.
+        // context is already current in this process.
         // A panic would surface in Python as a `BaseException`; this makes
         // it the `RuntimeError` the caller is told to expect.
         match std::panic::catch_unwind(|| Self::open(width, height, window)) {

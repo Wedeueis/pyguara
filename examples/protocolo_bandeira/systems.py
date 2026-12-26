@@ -267,7 +267,7 @@ class CollisionSystem:
     """Handles enemy-vs-player melee contact, and reacts to any DamageDealt.
 
     Bullet-vs-target collision is `ProjectileSystem`'s own job (spatial-hash
-    query + `apply_damage()`, #114) -- this system only detects the contact
+    query + `apply_damage()`) -- this system only detects the contact
     `kits/projectiles`/`kits/action_combat` have no vocabulary for (an enemy
     standing on the player). Both paths converge on the same `DamageDealt`
     event, so `_on_damage_dealt()` is the single place that reacts to a

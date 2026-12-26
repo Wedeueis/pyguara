@@ -11,8 +11,9 @@ global one. A pause menu pushed over a level therefore cannot see or disturb
 the level's entities.
 
 `resolve_dependencies()` builds the rest — camera, render system, prefab
-factory, and the five engine systems (Tween, Steering, AI, AudioSource, Animation) —
-before `on_enter()` ever runs.
+factory, and the six engine systems (Tilemap, Tween, Steering, AI, AudioSource,
+Animation) — before `on_enter()` ever runs. A scene that does without some of
+them lists the ones it wants in its `default_systems`.
 
 ```python
 class Level(Scene):
@@ -40,7 +41,7 @@ A scene has what it asks for, in `on_enter()`:
 | `self.use_lighting(ambient)` | lights and shadows. Without it the scene is fully lit |
 | `self.load(path)` | a texture, or another asset by its class, freed when the scene ends |
 
-Maps need no call: add a `TilemapView` to draw one, a `TileCollision` to make
+[Maps](../graphics/tilemaps.md) need no call: add a `TilemapView` to draw one, a `TileCollision` to make
 it solid and a `LightOccluder` to give it shadows. The scene's `camera` updates
 itself: `self.camera.follow(player.get_component(Transform))`.
 `examples/lantern/scenes.py` is a small game that uses all of it.
@@ -65,8 +66,11 @@ properties:
 
 `self.camera`, `self.render_system` and `self.prefab_factory` are the scene's
 own. `self.event_dispatcher` is the application's dispatcher, supplied with
-the container. Anything else, such as an effect or the physics engine, is
-`self.container.get(T)`, the escape hatch.
+the container. `self.tr(key)` translates a text (see
+[Localisation](../systems/localisation.md)). Anything else, such as the
+`AudioManager`, is `self.container.get(T)`, the escape hatch. Ask the scene for
+physics, with `self.physics_engine`: the `IPhysicsEngine` in the container is
+another world, with none of this scene's bodies in it.
 
 ```python
 class Pause(Scene):
@@ -97,6 +101,20 @@ class Level(Scene):
 
 A scene that passes a dispatcher of its own, `super().__init__(name,
 dispatcher)`, keeps it, and can then subscribe in its constructor.
+
+## What ends with the scene
+
+A scene cleans up after itself: its systems, its physics world, the assets it
+got from `self.load()`, and every event subscription that it or one of its
+systems made. Two things need to be told that they belong to it:
+
+```python
+self.start_coroutine(self.intro())          # stopped when the scene exits
+self.on_teardown(lambda: channel.stop())    # anything else to undo
+```
+
+A sequence started on `CoroutineManager` directly goes on in the next scene.
+Teardown callbacks run after `on_exit()`, the last one registered first.
 
 ## Registering
 
@@ -163,9 +181,8 @@ manager.switch_to("floor2")          # the stack unwinds; the HUD does not
 manager.remove_layer("hud")          # exits it
 ```
 
-A roguelike floor change is "swap the world scene, keep the HUD". Without this
-a run-wide HUD, minimap or status overlay had to be torn down and re-pushed on
-every transition, losing its state each time.
+A roguelike floor change is "swap the world scene, keep the HUD": a run-wide
+HUD, minimap or status overlay keeps its state across it.
 
 A layer lives **outside** the stack, which is why `switch_to()` — which unwinds
 the stack entirely — leaves it alone.
@@ -229,12 +246,30 @@ A transition defers the lifecycle hooks so the outgoing scene is still alive
 to be rendered while it fades: the outgoing scene exits when it is fully
 hidden, and the incoming one enters when it becomes visible.
 
+| In `pyguara.scene.transitions` | What it draws |
+| --- | --- |
+| `FadeTransition()` | Through a colour and back |
+| `SlideTransition(direction="left")` | A panel that slides: `left`, `right`, `up` or `down` |
+| `WipeTransition(direction="left_to_right")` | A straight edge: also `right_to_left`, `top_to_bottom` and `bottom_to_top` |
+| `CircularWipeTransition()` | A circle that closes and opens |
+
+Each takes a `TransitionConfig` with its `duration` in seconds, its `easing`
+(an `EasingFunction`) and its `color`:
+
+```python
+from pyguara.common.types import Color
+from pyguara.scene.transitions import CircularWipeTransition, TransitionConfig
+
+config = TransitionConfig(duration=0.8, color=Color(20, 12, 8))
+manager.switch_to("menu", CircularWipeTransition(config))
+```
+
+For one of your own, subclass `Transition` and write `render()`, which draws
+over the finished frame. `get_eased_progress()` says how far along it is.
+
 !!! warning "One at a time"
     A `switch_to()`, `push_scene()` or `pop_scene()` requested while a
-    transition is running is **ignored and logged**. Letting a second request
-    through replaced the pending scene, so the first target was skipped
-    without ever receiving `on_enter()` while its predecessor had already been
-    exited.
+    transition is running is **ignored and logged**.
 
     Check `manager.is_transitioning()` before changing the stack, or drive
     changes from a transition's completion.
@@ -247,9 +282,8 @@ see above.
 
 `SceneManager.fixed_update()` runs at the fixed rate and, per active scene:
 
-1. snapshots `previous_position` for every `Transform` with `interpolate=True`,
-   **before** any system moves it — one central point that every current and
-   future position-mutating system runs after. `PhysicsSystem` sets the flag on
+1. remembers where every `Transform` with `interpolate=True` is and how it is
+   turned, **before** any system moves it. `PhysicsSystem` sets the flag on
    every body that can move, and leaves static ones alone;
 2. ticks that scene's `SystemManager`;
 3. calls the scene's own `fixed_update()`;
@@ -258,6 +292,10 @@ see above.
 
 Active scenes run bottom-to-top, so an overlay sees the state its base already
 produced this tick.
+
+`SceneManager.update()` runs once a frame and, per active scene, calls
+`variable_update()` on the systems that have one, then the scene's `update()`,
+then moves its camera, which so follows what both have just done.
 
 `render()` draws the whole stack bottom-to-top and sets `render_alpha` on each
 scene first, so `Transform.interpolate` entities are drawn between fixed steps
@@ -274,7 +312,7 @@ class Level(Scene):
         self.system_manager.register(CombatSystem(self.entity_manager), priority=500)
 ```
 
-`resolve_dependencies()` registers the five engine systems in the 100–399 band
+`resolve_dependencies()` registers the six engine systems in the 100–399 band
 and calls `initialize()`. Game systems should use **500 or above** to stay
 clear of it. `pyguara.systems.phases.Phase` names the points in between:
 
@@ -314,6 +352,10 @@ individually addressable:
 self.system_manager.register(spawner_a, system_type=EnemySpawnerA)
 self.system_manager.register(spawner_b, system_type=EnemySpawnerB)
 ```
+
+`set_system_enabled(CombatSystem, False)` stops one from ticking without
+removing it: it keeps its state and its place, and is not cleaned up. It
+returns False when no system is registered under that key.
 
 Systems are cleaned up when the scene exits, via `SceneManager`, so a system
 implementing `cleanup()` gets it called exactly once.
