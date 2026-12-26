@@ -50,8 +50,9 @@ _DIGEST = 0xE5
 _EVENT = 0xE6
 _ACK = 0xE9
 
-# Kind, tick, and the message's own number, which the client acknowledges.
-_SNAPSHOT_HEADER = struct.Struct("<BIH")
+# Kind, tick, the message's own number, which the client acknowledges, and how
+# many spawns and despawns that client was sent before it.
+_SNAPSHOT_HEADER = struct.Struct("<BIHH")
 # Records follow in sections: for how many ticks up to the one before this
 # snapshot their entities had stayed still, and how many records.
 _SECTION_HEADER = struct.Struct("<BB")
@@ -176,6 +177,11 @@ class _Peer:
     next_number: int = 0
     cursor: int = 0
     events_sent: int = 0
+    # Spawns and despawns among those.
+    changes_sent: int = 0
+    # Spawns stamped with a tick no snapshot has reached yet, by network id. A
+    # client would take a record from before the spawn for an old one.
+    ahead: dict[int, int] = field(default_factory=dict)
     centre: Vector2 | None = None
 
 
@@ -447,11 +453,15 @@ class ReplicationHost:
     def _tell(self, peer: _Peer, tracked: _Tracked) -> None:
         """Spawn an entity in a player's world, as it was last read."""
         peer.known[tracked.net_id] = -1
+        peer.ahead[tracked.net_id] = self._stamped
+        peer.changes_sent += 1
         self._queue(peer, self._spawn_message(tracked, peer, self._stamped), True)
 
     def _untell(self, peer: _Peer, net_id: int) -> None:
         """Despawn an entity from a player's world."""
         del peer.known[net_id]
+        peer.ahead.pop(net_id, None)
+        peer.changes_sent += 1
         stamp = to_wire(self._stamped)
         self._queue(peer, _DESPAWN_MESSAGE.pack(_DESPAWN, stamp, net_id), True)
 
@@ -661,12 +671,14 @@ class ReplicationHost:
             How many messages it took, and whether everything went.
         """
         known, by_id = peer.known, self._by_id
+        peer.ahead = {i: at for i, at in peer.ahead.items() if at > tick}
+        ahead = peer.ahead
         net_ids = list(known)
         start = peer.cursor % len(net_ids) if net_ids else 0
         if start:
             net_ids = net_ids[start:] + net_ids[:start]
         peer.cursor = 0
-        whole = True
+        whole = not ahead
         empty = _SNAPSHOT_HEADER.size + _SECTION_HEADER.size
         messages = total = 0
         size = empty
@@ -678,7 +690,7 @@ class ReplicationHost:
         for position, net_id in enumerate(net_ids):
             tracked = by_id[net_id]
             has = known[net_id]
-            if tracked.changed <= has:
+            if tracked.changed <= has or net_id in ahead:
                 continue
             wire = tracked.wire
             length = len(wire)
@@ -686,7 +698,8 @@ class ReplicationHost:
             # back everything after it for good.
             if total and total + length > self._budget:
                 self.skipped_records += sum(
-                    by_id[left].changed > known[left] for left in net_ids[position:]
+                    by_id[left].changed > known[left] and left not in ahead
+                    for left in net_ids[position:]
                 )
                 peer.cursor = (start + position) % len(net_ids)
                 whole = False
@@ -722,7 +735,9 @@ class ReplicationHost:
     ) -> None:
         number = peer.next_number
         peer.next_number = (number + 1) % _NUMBERS
-        header = _SNAPSHOT_HEADER.pack(_SNAPSHOT, to_wire(tick), number)
+        header = _SNAPSHOT_HEADER.pack(
+            _SNAPSHOT, to_wire(tick), number, peer.changes_sent % _NUMBERS
+        )
         if not self._send_unreliable(peer, header + b"".join(sections)):
             return
         unacknowledged = peer.unacknowledged
@@ -862,6 +877,7 @@ class ReplicationClient:
         self._snapshot_messages = 0
         self._render_tick: float | None = None
         self._events_received = 0
+        self._changes_received = 0
         # The records are kept, matched to entities and blended natively.
         self._native: NativeInterpolator = require_extension(
             "ReplicationClient"
@@ -978,7 +994,7 @@ class ReplicationClient:
             self._render_tick = tick - self._delay
 
     def _on_snapshot(self, data: bytes) -> None:
-        _, wire_tick, number = _SNAPSHOT_HEADER.unpack_from(data, 0)
+        _, wire_tick, number, changes = _SNAPSHOT_HEADER.unpack_from(data, 0)
         tick = from_wire(wire_tick, self._newest_tick)
         # All of it is kept or, if any of it is bad, none.
         unknown, stale = self._native.snapshot(data[_SNAPSHOT_HEADER.size :], tick)
@@ -988,8 +1004,10 @@ class ReplicationClient:
         if self._snapshot_tick is None or tick > self._snapshot_tick:
             self._snapshot_tick = tick
             self._snapshot_messages = 0
-        if unknown:
-            # A spawn still on its way, most likely. Unacknowledged, it comes again.
+        missing = (changes - self._changes_received) % _NUMBERS
+        if unknown or 0 < missing < _NUMBERS // 2:
+            # A spawn or despawn is still on its way, and what is here for an entity
+            # goes with it. Unacknowledged, it comes again.
             return
         self._acknowledge(number)
         if tick == self._snapshot_tick:
@@ -1026,6 +1044,7 @@ class ReplicationClient:
         handle = next(self._handles)
         self._native.begin(handle, net_id, tick, data[offset:], mask)
         self._events_received += 1
+        self._changes_received += 1
         self._see_tick(tick)
         remote = _Remote(
             net_id,
@@ -1040,6 +1059,7 @@ class ReplicationClient:
         _, wire_tick, net_id = _DESPAWN_MESSAGE.unpack(data)
         tick = from_wire(wire_tick, self._newest_tick)
         self._events_received += 1
+        self._changes_received += 1
         self._see_tick(tick)
         remote = self._remotes.pop(net_id, None)
         if remote is None:

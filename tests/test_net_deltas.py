@@ -30,7 +30,7 @@ from tests.test_net_replication import (
     state_of,
 )
 
-HEADER_BYTES = 7
+HEADER_BYTES = 9
 
 
 class Link:
@@ -44,6 +44,8 @@ class Link:
         self.tick = 0
         self.lose = False
         self.lose_acks = False
+        self.hold_events = False
+        self.held: dict[int, list[bytes]] = {}
         self.snapshot_bytes = 0
         for slot in range(1, players + 1):
             self.join(slot)
@@ -85,11 +87,21 @@ class Link:
                     self.snapshot_bytes += len(data)
                     if self.lose:
                         continue
+                elif self.hold_events:
+                    self.held.setdefault(slot, []).append(data)
+                    continue
                 client.handle_message(channel, data)
             client.update(DT)
             acknowledged = client.take_acks()
             if acknowledged is not None and not self.lose_acks:
                 assert self.host.handle_message(slot, Channel.COMMANDS, acknowledged)
+
+    def let_events_through(self) -> None:
+        self.hold_events = False
+        for slot, messages in self.held.items():
+            for data in messages:
+                self.clients[slot].handle_message(Channel.EVENTS, data)
+        self.held.clear()
 
     def run(self, frames: int) -> list[int]:
         """Return the snapshot bytes of each frame that had any."""
@@ -231,6 +243,66 @@ def test_a_change_during_the_tick_of_a_spawn_is_not_lost() -> None:
     assert shown.get_component(Vitals).current == 9
 
 
+def test_a_spawn_stamped_ahead_of_its_snapshot_is_brought_up_to_date() -> None:
+    link = Link()
+    link.run(6)
+    entity = link.add(1.0)
+    # The next step, which sends a snapshot, is a tick behind the spawn's.
+    link.host._announce(link.tick + 2)
+    entity.get_component(Vitals).current = 9
+    link.run(30)
+
+    (shown,) = link.shown().values()
+    assert shown.get_component(Vitals).current == 9
+    assert link.clients[1].stale_records == 0
+
+
+def test_spawns_stamped_ahead_do_not_hold_back_the_rest() -> None:
+    """What was sent beside them is acknowledged, and not sent again."""
+    link = Link()
+    crowd = [link.add(i) for i in range(50)]
+    link.run(12)
+    sizes = []
+    for x in range(12):
+        link.add(x)
+        link.host._announce(link.tick + 2)
+        if x == 0:
+            for entity in crowd:
+                entity.get_component(Vitals).current = 9
+        sizes += link.run(1)
+
+    assert sizes[0] > 50 * 10
+    assert max(sizes[1:]) < 100
+
+
+@pytest.mark.parametrize("gone", ["reach", "owner"])
+def test_one_that_went_and_came_back_is_brought_up_to_date(gone: str) -> None:
+    """A snapshot of it can overtake the despawn and spawn it depends on."""
+    link = Link(interest=Interest(radius=100.0))
+    hero = link.add(controller=1)
+    enemy = link.add(50.0, owner=1)
+    link.run(30)
+
+    def send_away(away: bool) -> None:
+        if gone == "reach":
+            hero.get_component(Transform).position = Vector2(-900.0 if away else 0, 0)
+        else:
+            enemy.get_component(Replicated).owner = 2 if away else 1
+        link.run(6)
+
+    link.hold_events = True
+    send_away(True)
+    send_away(False)
+    enemy.get_component(Vitals).current = 9
+    link.run(12)
+    link.let_events_through()
+    link.run(30)
+
+    shown = {state_of(e) for e in link.shown().values()}
+    assert shown == {state_of(hero), state_of(enemy)}
+    assert link.run(9) == [HEADER_BYTES] * 3
+
+
 @pytest.mark.parametrize(
     "data",
     [
@@ -303,7 +375,7 @@ def test_a_snapshot_that_cannot_be_read_is_dropped_whole(sections: bytes) -> Non
     before = client.latest_records()
 
     client.handle_message(
-        Channel.SNAPSHOT, struct.pack("<BIH", 0xE1, 1000, 9) + sections
+        Channel.SNAPSHOT, struct.pack("<BIHH", 0xE1, 1000, 9, 0) + sections
     )
 
     assert client.malformed == 1
@@ -319,7 +391,13 @@ def test_random_snapshots_never_raise() -> None:
     rng = random.Random(0)
     for _ in range(3000):
         body = bytes(rng.choice([0, 1, 2, 3, rng.randrange(256)]) for _ in range(30))
-        head = struct.pack("<BIH", 0xE1, rng.randrange(2**32), rng.randrange(65536))
+        head = struct.pack(
+            "<BIHH",
+            0xE1,
+            rng.randrange(2**32),
+            rng.randrange(65536),
+            rng.randrange(65536),
+        )
         link.clients[1].handle_message(
             Channel.SNAPSHOT, head + body[: rng.randrange(31)]
         )
