@@ -155,7 +155,7 @@ class TestWeatherEffects:
         assert _plant_component(scene, cell).growth_progress == 0.0
 
     def test_a_cold_snap_spares_a_canopy_covered_cell(self, scene: GardenScene) -> None:
-        """ "Cover the canopy gap" -- the PRD's own phrase for this trade-off."""
+        """ "Cover the canopy gap" -- the design's own phrase for this trade-off."""
         cell = (2, 2)
         scene.grid.till(cell)
         scene._plant(cell, "guandu")

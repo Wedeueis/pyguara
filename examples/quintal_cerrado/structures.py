@@ -1,6 +1,6 @@
 """The automation tech tree: what the store sells, and how it is placed.
 
-The PRD's four structures, in the order it lists them, each unlocking the
+The design's four structures, in the order it lists them, each unlocking the
 next kind of chore it takes off the player's hands:
 
 - **Solar Micro-Panel** -- passive Sementes, and the power everything else

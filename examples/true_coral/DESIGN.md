@@ -1,4 +1,43 @@
-# Game Design Document: *Coral: A Tríade*
+# True Coral
+
+A coral snake hunts across a forest floor at night, in the rain. Snake, drawn with
+light.
+
+## As built
+
+**What it shows.** Lighting and post-processing with the engine's `StormEffect`: rain,
+and lightning that lifts the ambient light for a few frames and shows the whole floor.
+The trail kit for the body, loot and spawn for the prey, stats and effects for the
+star, combat for the lives.
+
+**How it plays.** The arrows steer, Esc leaves. A larva is worth 10 and grows the snake
+by one, a beetle 30 and two. A star doubles its speed and makes it invincible for six
+seconds, and brings the downpour. A wall or its own body costs a life. The body is
+always drawn in the coral's bands.
+
+| Piece | Where |
+| --- | --- |
+| Menu, arena and game-over screens | `scenes.py` |
+| The snake's clock, and the star | `systems.py` |
+| Keeping prey on the board | `food_director.py` |
+| Rain and lightning | `storm.py` |
+| Lights, floor, sparks and shake | `atmosphere.py` |
+| Everything drawn | `render.py` |
+| The render graph | `bootstrap.py` |
+
+**Not built from the design below:** the triad, which is the order of colours to eat,
+and the false form that comes of breaking it; Venom Mode; the stages; a hunting owl
+(there is one, and it only watches); the feather; the rival snakes; and audio.
+
+---
+
+# The original design
+
+Written before the demo was, and kept as it was written. It asks for more than was
+built, and names components, files and assets that do not exist. For what the demo
+does, read the part above.
+
+## Game Design Document: *Coral: A Tríade*
 
 **Version:** 1.0
 **Engine:** PyGuara v0.2 (Beta Buriti)

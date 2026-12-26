@@ -3,13 +3,6 @@
 Menu, arena, and game-over screens, all three sharing one `Atmosphere`:
 the same rainy forest floor, lit the same way, with the same storm running
 over it.
-
-The arena scene's `render()` is the one place where the ModernGL backend's
-draw ordering shows through. Shape primitives queue up and flush together
-at `end_frame()`, while `draw_text` draws the moment it is called -- so
-text submitted before a shape still ends up underneath it. Everything
-shaped is therefore drawn first, flushed once, and only then is the HUD's
-text written over the top.
 """
 
 from __future__ import annotations
@@ -236,7 +229,6 @@ class MenuScene(_AtmosphericScene):
             tongue=math.fmod(atmosphere.time, 2.1) < 0.2,
         )
         atmosphere.sparks.render(world_renderer, atmosphere.offset)
-        world_renderer.end_frame()
 
         world_renderer.draw_text(
             "TRUE CORAL", Vector2(WINDOW_WIDTH / 2 - 168, 132), render.CREAM, size=58
@@ -550,15 +542,8 @@ class GameScene(_AtmosphericScene):
             star_fraction=self._star_timer / StarEffect.DURATION,
             width=WINDOW_WIDTH,
         )
-        # The damage flash is a full-screen rect, and rects flush before
-        # circles and lines -- so it needs a batch of its own to land on
-        # top of the arena rather than under it.
-        world_renderer.end_frame()
+        # Over the arena, and under the HUD's text.
         self._flash.render(world_renderer, Rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT))
-
-        # Flush again, so the HUD's text -- which draws immediately -- lands
-        # over every shape rather than under it.
-        world_renderer.end_frame()
 
         render.draw_hud_text(
             world_renderer,
@@ -591,7 +576,7 @@ class GameScene(_AtmosphericScene):
         The snake steps four times a second. Drawn on the grid it ticks
         like a spreadsheet, so each segment is drawn part-way into the
         cell ahead of it, by how far the movement clock has run -- the
-        interpolation the GDD asks for in 4.2, on the snake's own clock
+        interpolation the design asks for in 4.2, on the snake's own clock
         rather than the fixed-step one.
         """
         if self._snake is None:
@@ -746,7 +731,6 @@ class GameOverScene(_AtmosphericScene):
         )
         atmosphere.draw_litter(world_renderer)
         atmosphere.sparks.render(world_renderer, atmosphere.offset)
-        world_renderer.end_frame()
 
         world_renderer.draw_text(
             "FIM DE JOGO",

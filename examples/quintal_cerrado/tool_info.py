@@ -3,7 +3,7 @@
 The dock says what something costs; it cannot say what it is for. A player
 who has never met syntropic agriculture has no way to guess that compost
 sheds pest pressure, that a spray halves what the crop sells for, or that
-Cagaita wants a canopy over it -- and the PRD's whole dilemma depends on
+Cagaita wants a canopy over it -- and the design's whole dilemma depends on
 knowing the trade.
 
 Species lines are generated from `SPECIES_TABLE` rather than written out,

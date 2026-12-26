@@ -1,19 +1,10 @@
 # Game Design Document: *Tamanduá: O Guardião dos Murundus*
 
-**Version:** 1.0 — as built
-**Engine:** PyGuara (pre-alpha)
 **Genre:** Horde Survivor / Density Showcase
 **Theme:** A cerrado clearing between dusk and dawn
 
-> **Status: past tense.** Version 0.1 of this document was a scope contract
-> written before any of the demo existed, so that scope was argued once
-> rather than drifting through six PRs. This is the rewrite: what was
-> actually built, what the numbers actually came out at, and where the
-> contract was wrong.
->
-> **§10 "What the contract got wrong"** is the part worth reading if you
-> only read one section. Predictions that held are cheap; the three that
-> did not are where the engine taught us something.
+This describes the demo as it is. Two kinds of number in it are measurements with a
+date, and are left as they were taken: the frame times in §2.3 and §10.
 
 ---
 
@@ -27,23 +18,19 @@ the swarm. Break one and the tide thins. Survive to first light.
 
 ### 1.2 The "Meta" Pitch
 
-The demo exists to prove four pieces of engine work, each of which shipped
-before it. Every feature below traces to one of them; §9 lists what was cut for
-failing that test.
+Every feature below is there to show one of these. §9 lists what was cut for showing
+none of them.
 
-| Engine capability | Where it lives | What the demo does with it | Shipped in |
-| --- | --- | --- | --- |
-| **Per-instance sprite tint on the GL backend** | `graphics/backends/moderngl/instancing.py`, `shaders/sprite.*` | One neutral insect texture, N colours, **one draw call**. Dull brown at dusk, bioluminescent at midnight. | #147 |
-| **Ambient day/night cycle** | `graphics/lighting/cycle.py` | `AmbientCycle` drives the run's phases and resolves at dawn. One loop of the cycle **is** one run. | #148 |
-| **Light type, cone and flicker** | `graphics/lighting/` | The anteater carries a real `SPOT` light — the cone it reads the clearing by. Murundus glow with `flicker_enabled`. | #149 |
-| **The progression kit** | `kits/progression/` | Killed insects drop XP motes; `Magnet` pulls them in; a level freezes the run and offers 1-of-3 cards. | #150 |
+| Engine capability | Where it lives | What the demo does with it |
+| --- | --- | --- |
+| **Per-instance sprite tint** | `RenderBatch.colors` in `graphics/types.py` | One neutral insect texture, N colours, **one draw call**. Dull brown at dusk, bioluminescent at midnight. |
+| **Ambient day/night cycle** | `graphics/lighting/cycle.py` | `AmbientCycle` drives the run's phases and resolves at dawn. One loop of the cycle **is** one run. |
+| **Light type, cone and flicker** | `graphics/lighting/` | The anteater carries a `SPOT` light, the cone it reads the clearing by. Murundus glow with `flicker_enabled`. |
+| **The progression kit** | `kits/progression/` | Killed insects drop XP motes, `Magnet` pulls them in, and a level freezes the run and offers 1-of-3 cards. |
+| **Pooled entities** | `ecs/pool.py` | Seven hundred insects made once. An idle one is disabled, so it matches no query and costs nothing (§10.2). |
 
-A fifth arrived *because* of the demo rather than before it: **entity dormancy**
-(#157), which came out of a defect this build hit twice. See §10.
-
-Also on display, predating this plan: the flocking optimisation
-(`ai/flocking_system.py`), the shared `SpatialHash`, and E8's UI focus ring
-(#151), whose first real consumer is the upgrade pick.
+It also uses flocking (`ai/flocking_system.py`), the shared `SpatialHash`, and the UI's
+focus ring for the upgrade pick.
 
 **The climax is a density climax, not a boss.** §9.
 
@@ -66,12 +53,10 @@ swarm's tint and the spawn rate and they cannot drift apart.
 | AMANHECER | 0.88 | first light | 0 |
 
 The phases are aligned to the *light*, not spaced evenly: the peak-density phase
-has to sit in the darkest stretch. An earlier table put REVOADA at 0.86 and the
-HUD announced the climax over a frame that still looked like dusk.
+has to sit in the darkest stretch.
 
 The run stops at cycle phase **0.98**, not 1.0. A cycle is a ring — let it reach
-1.0 and it is back at phase 0, which is dusk, so the clearing flashed from first
-light to nightfall and held there.
+1.0 and it is back at phase 0, which is dusk.
 
 ### 2.2 The anteater
 
@@ -82,9 +67,7 @@ light to nightfall and held there.
 | `A`/`D`, `Tab`, `Enter` | Pick an upgrade while the run is frozen |
 
 The tongue is `Hitbox`-shaped in spirit but simpler in fact: a cooldown, an arc
-test, and a `SpatialHash` radius query for candidates. No new engine surface.
-Target search went through the spatial index from D1, before the swarm was large
-enough to need it — the tongue should not be the thing that stops scaling.
+test, and a `SpatialHash` radius query for candidates.
 
 ### 2.3 The swarm
 
@@ -99,8 +82,8 @@ Both draw in **the same batch, through the same tint channel**. The decorative
 layer is dimmed rather than recoloured: it is the same insects further away, and
 a second hue would read as a second species.
 
-**`SWARM_CAP` is measured.** Re-measured in the real scene with every CPU-side
-system a frame runs, decorative layer at shipping size:
+**`SWARM_CAP` is measured**, in the real scene with every CPU-side system a frame runs,
+and the decorative layer at shipping size:
 
 | interactive | ms/frame (CPU) |
 | ---: | ---: |
@@ -110,9 +93,10 @@ system a frame runs, decorative layer at shipping size:
 | 900 | 12.73 |
 | 1100 | 16.88 — over budget on CPU alone |
 
-Measured on WSL2 · Mesa 23.2.1 over D3D12 · RTX 3050 · CPython 3.12 · 2026-09-14.
-
-**But the CPU is not what binds on this machine.** See §10.
+Measured on WSL2 · Mesa 23.2.1 over D3D12 · RTX 3050 · CPython 3.12 · 2026-09-14, when
+flocking was still Python. It is Rust now, so these are upper bounds, and the cap was
+not raised. For a crowd of thousands, use the engine's `Swarm`, as
+[`correicao`](../correicao/DESIGN.md) does.
 
 ### 2.4 Murundus
 
@@ -174,60 +158,46 @@ sprite comes out *darker* than it was drawn, however bright its tint. The flock
 is bucketed into a fixed 3×2 grid instead: at most **six aggregate lights at cell
 centroids**, weighted by density. Lighting cost stays independent of `SWARM_CAP`.
 
-**No custom `BaseRenderPass`**, as contracted.
+**No custom `BaseRenderPass`.**
 
 ### 3.3 Audio
 
-None, as contracted.
+None.
 
 ---
 
 ## 4. Technical Implementation
 
-### 4.1 Module layout, as built
+### 4.1 Module layout
 
-**3,233 lines**, against a contracted ceiling of 3,600–4,000.
+| File | Responsibility |
+| --- | --- |
+| `scenes.py` | The run: setup, input, the frame, the pick |
+| `swarm.py` | Pool, flocking, tint curve, `SWARM_CAP`, the pure `build_batch()` |
+| `cerrado_fx.py` | Backdrop, light pool, the cycle, feedback, hit-stop |
+| `render.py` | Draw calls and palette |
+| `systems.py` | Mounds and the tongue |
+| `motes.py` | Pooled XP motes |
+| `upgrades.py` | The seven cards and what each does |
+| `bootstrap.py` | The container and the render graph |
+| `phases.py` | Run clock, phase table, glow curve |
+| `upgrade_ui.py` | Card elements and layout |
 
-| File | Lines | Responsibility |
-| --- | ---: | --- |
-| `scenes.py` | 950 | The run: setup, input, the frame, the pick |
-| `swarm.py` | 434 | Pool, flocking, tint curve, `SWARM_CAP`, pure `build_batch()` |
-| `cerrado_fx.py` | 361 | Backdrop, light pool, the cycle, feedback, hit-stop, `run_pipeline()` |
-| `render.py` | 250 | Draw calls + palette |
-| `systems.py` | 205 | Mounds and the tongue |
-| `motes.py` | 198 | Pooled XP motes |
-| `upgrades.py` | 196 | The seven cards and their closures |
-| `bootstrap.py` | 193 | DI + the render graph |
-| `phases.py` | 133 | Run clock, phase table, glow curve |
-| `upgrade_ui.py` | 128 | Card elements and layout |
-| `components.py`, `events.py`, `main.py` | 184 | — |
+### 4.2 `build_batch()` is pure
 
-### 4.2 `build_batch()` is pure — and it paid
-
-The contract's load-bearing constraint, and it earned its place. GL demos cannot
-boot headlessly (SDL's dummy driver has no OpenGL), so the tint showcase would
-have shipped covered by a manual smoke and nothing else. `tests/visual/`
-rasterises nothing — it snapshots the batch's own tint values at three points on
-the curve, on any machine, with no GPU.
+It takes the swarm's state and returns a `RenderBatch`, and touches nothing else. So the
+tint can be tested exactly, on any machine and with no GPU: `tests/visual/`-style
+snapshots hold the batch's own tint values at three points on the curve.
 
 ### 4.3 Run clock and spawn budget
 
-`phases.py` owns both. `SpawnDirector` is deliberately unused: its model is a
-release-rate *budget*, and both existing consumers bypass that gate entirely.
-Reported upward as **#163** rather than worked around silently.
+`phases.py` owns both. `SpawnDirector` is not used: it runs a queue of waves on a clock
+of its own, and here the time of day is the clock.
 
 ### 4.4 Testing
 
-**111 tests**, none of which need a GPU:
-
-| Suite | Tests |
-| --- | ---: |
-| `test_tamandua_upgrades.py` | 23 |
-| `test_tamandua_phases.py` | 22 |
-| `test_tamandua_motes.py` | 22 |
-| `test_tamandua_swarm.py` | 21 |
-| `test_tamandua_clearing.py` | 20 |
-| `test_tamandua_swarm_snapshots.py` | 3 |
+`tests/` covers the upgrades, the phases, the motes, the swarm, the clearing's rules and
+the batch snapshots. None of it needs a GPU.
 
 ---
 
@@ -261,108 +231,52 @@ casts as a garbage collector. This demo puts it back in its own landscape.
 
 ```bash
 uv run python examples/tamandua_murundus/main.py                      # a real window
-uv run python tools/agent_view.py tamandua_murundus --gl --frames 2000 --shot 1900
+uv run python tools/agent_view.py tamandua_murundus --frames 2000 --shot 1900
 ```
 
-**The windowed run has been done** — 180 frames presented to a real X11 window,
-which also exercised the vsync-fallback path (`OpenGL vsync unavailable on this
-driver; opening without it`). That is the divergence
-`docs/guides/agent-visual-inspection.md` exists to warn about, so it is worth
-recording that this demo survives it.
-
-**A capture cannot reach a level-up.** `agent_view`'s `--press` has no key-up, so
-a held direction pins the anteater against a wall *facing the wall* — one kill in
-116 seconds with 589 insects behind it. The demo is fine; the tool cannot play
-it. Verifying the upgrade cards required temporarily raising `MOTE_VALUE`.
+**A capture does not reach a level-up on its own.** `agent_view`'s `--press` is a tap
+with no way to hold a key, so nothing steers the anteater to its food. To look at the
+cards, raise `MOTE_VALUE` for the run.
 
 ---
 
 ## 9. Cut and deferred
 
-Unchanged from the contract. Every item below was in the original design fiction
-and is **not** built.
+None of these is built.
 
-| Cut | Why | Gated on |
-| --- | --- | --- |
-| **The 3-phase Matriarca boss** | No multi-phase boss exists anywhere, and `ai/fsm.py` has zero importers across `examples/`. Behaviour-tree composites have memory, so a health-threshold front guard stops being re-checked once a sequence advances — #46's exact gap, and precisely the pattern a phase-abort boss needs. Largest content cost in the document, none of it reusable. | **#46** |
-| **Weapon evolution paths** | The mechanism already exists (`Upgrade.requires` + `UpgradeRecord.taken`), so this is content, not capability. | A second consumer of `kits/progression` |
-| **Claw cleave, tail-sweep ultimate** | Both are the tongue with a different shape. If they return, they return as cards, which is free. | — |
-| **12-minute run, six phases** | Run length is a balance problem with no engine payoff, and a 12-minute run cannot be iterated on through frame captures. | — |
-| **The synergy table** | Replaced by seven flat upgrades. | — |
-| **Audio, meta-progression, sprite art** | None prove anything on the §1.2 list. | — |
-| **Sun-angle shadows, normal-mapped terrain** | There is no sampler in `light.frag` at all. | Its own proposal |
-
----
-
-## 10. What the contract got wrong
-
-Three predictions in version 0.1 did not survive contact. Recorded because they
-are the parts that taught us something.
-
-### 10.1 "`SWARM_CAP` will be bound by the CPU"
-
-It is not, on this machine. The CPU table in §2.3 is real and 700 leaves ~7 ms of
-headroom — but the demo runs at roughly **47 fps** building to ~320 insects, and
-D1 with *no swarm at all* already ran at ~60. **The post-process stack binds
-first**: three bloom blur passes at 960×720 through Mesa on D3D12.
-
-So the honest statement of this demo's ceiling is "700 interactive insects are
-affordable on the CPU; what the frame actually costs depends on the driver under
-the post stack". A machine with a real GL driver would likely tell a different
-story, which is exactly why `docs/guides/performance.md` says to quote CPU-side
-numbers when quoting an engine limit.
-
-### 10.2 "A pooled entity is cheap while idle"
-
-Assumed, never stated, and wrong. `EntityPool` never destroys anything, so every
-component a factory attaches keeps its entity in **every matching query for the
-life of the scene**. A pool of 700 insects each carrying a `FlockingAgent` cost
-`FlockingSystem` all 700 every tick whether ten were in play or seven hundred —
-and worst when the pool was mostly *idle*, because idle entities sat at one
-position and an O(n·k) neighbour search over a single point is its own
-degenerate case.
-
-Measured, in one process: **103 ms/frame against 1.4 ms** at 20 active out of 700.
-
-This demo worked around it twice by hand before it was fixed properly in the
-engine as **entity dormancy (#157)**, which also fixed
-`protocolo_bandeira`'s `EnemyPool` — a pool that had never had the workaround and
-had been carrying its idle enemies in the spatial index since it merged.
-
-### 10.3 "The HUD belongs on the `UIRenderer`"
-
-It does, in principle. It could not go there in practice: `UIRenderer` composites
-*after* the final blit, and `tools/agent_view.py` captures the buffer the final
-blit reads — so **nothing on the UI layer is visible to any capture this
-repository can take** (**#162**). No `UIManager` widget in any demo has ever been
-seen in a frame.
-
-The HUD and the upgrade cards are therefore drawn onto the finished frame, past
-the composite and the post stack. The cards remain real `UIElement`s so E8's
-focus ring drives them; they simply draw nothing of their own. When #162 is
-fixed, `CardElement.render()` is where that drawing belongs and the scene's
-hand-drawing is what comes out.
-
-**This is tooling dictating design**, and it should not survive.
-
----
-
-## 11. What the demo sent back upstream
-
-Nine findings were filed rather than fixed in place, plus one fixed in the engine:
-
-| | |
+| Cut | Why |
 | --- | --- |
-| **#157** | Entity dormancy — **fixed**, not filed. §10.2 |
-| #158 | `get_or_create` silently ignores a conflicting dtype; the HDR chain never reaches its tonemap |
-| #159 | The material system is plumbed through the pipeline but never read by the backend |
-| #160 | `Atlas`/`SpriteSheet` cannot feed the instanced sprite path — no per-instance UV |
-| #161 | No visibility culling (with the 25.2 ms number, and the argument against bothering) |
-| #162 | `agent_view` cannot capture the UI layer. §10.3 |
-| #163 | `SpawnDirector`'s release-rate budget is bypassed by every consumer |
-| #164 | `vinagre_matilha` has an O(n²) neighbour loop bypassing the spatial hash |
-| #165 | `mourisco_ressonancia` builds a second `FramebufferManager` |
-| #166 | GL blend state is set by the window, not the renderer |
+| **The 3-phase Matriarca boss** | The largest piece of content in the plan, and none of it would be used again. |
+| **Weapon evolution paths** | The mechanism exists (`Upgrade.requires` and `UpgradeRecord.taken`), so this would be content, not capability. |
+| **Claw cleave, tail-sweep ultimate** | Both are the tongue with a different shape. |
+| **12-minute run, six phases** | Run length is a balance problem, and a 12-minute run cannot be iterated on through frame captures. |
+| **The synergy table** | Replaced by seven flat upgrades. |
+| **Audio, meta-progression, sprite art** | None shows anything on the §1.2 list. |
+| **Sun-angle shadows, normal-mapped terrain** | The clearing is lit from the ground, by the mounds and the cone. |
 
-That list is the real argument for building a demo against an engine rather than
-alongside one.
+---
+
+## 10. What building it taught
+
+### 10.1 The graphics card can be the limit, not the CPU
+
+The CPU table in §2.3 leaves about 7 ms of a frame at 700 insects, and on the machine
+that took it the demo ran at roughly 47 frames a second, because three bloom blur passes
+at 960×720 cost more than the swarm did. Quote the CPU side when quoting what the engine
+can hold, as `docs/guides/performance.md` does.
+
+### 10.2 A pooled entity has to be parked
+
+`EntityPool` never destroys anything. If an idle entity kept matching queries, a pool of
+700 insects would cost `FlockingSystem` all 700 every tick, and most when nearly all were
+idle at one point: **103 ms a frame against 1.4 ms**, measured in one process with 20 of
+700 in play. So the pool disables an idle entity (`set_entity_enabled`), and it keeps its
+components and matches nothing. A pool of your own should do the same.
+
+### 10.3 The HUD is drawn onto the finished frame
+
+The clearing's ambient light falls to 0.11, and a HUD drawn into the world would be
+multiplied by it. So the HUD and the cards are drawn with the world renderer past the
+composite and the post stack. The cards are real `UIElement`s: they own the layout and
+the focus, and `scenes.py` draws them. Widgets that draw themselves would do as well,
+since the UI is drawn over the final image.

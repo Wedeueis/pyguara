@@ -285,7 +285,7 @@ class DayResolver:
         return species.display_name if species is not None else species_id
 
     def _drive_plants(self, step: float) -> None:
-        """Advance every plant's own FSM, as `AISystem` used to.
+        """Advance every plant's own FSM.
 
         Only the plants: the garden-conditions machine runs on days, once a
         night, in `_drive_conditions`.

@@ -95,10 +95,8 @@ class AIContext:
 
     The behaviour tree's action nodes write their intent back here and
     `systems.EnemyAISystem` reads it after the tick -- so the two output
-    fields below are declared rather than attached on the fly. They used
-    to be bare attribute assignments inside `ai_behaviors.chase_player`,
-    read back through `hasattr`, which meant a typo in either half was a
-    silently motionless enemy.
+    fields below are declared rather than attached on the fly: a typo in
+    either half is an error, not a motionless enemy.
     """
 
     entity_id: str
@@ -114,14 +112,11 @@ class AIContext:
 
     # Routes a chaser around the termite mounds when it cannot see the
     # player (`navigation.py`). None -- which is what every test building
-    # a bare context gets -- falls back to the straight line this game
-    # shipped with.
+    # a bare context gets -- falls back to a straight line.
     navigator: "ChaserNavigator | None" = None
 
-    # Copied off the enemy's own `EnemyAI` each tick. The condition nodes
-    # used to hardcode 300/150 instead, which meant every per-type range
-    # configured in `EnemyPool.spawn_enemy` was silently ignored -- a
-    # shooter's 400 and a bomber's 350 both behaved as 300.
+    # Copied off the enemy's own `EnemyAI` each tick, so the condition
+    # nodes use the range `EnemyPool.spawn_enemy` gave that type.
     detection_range: float = 300.0
     attack_range: float = 150.0
 

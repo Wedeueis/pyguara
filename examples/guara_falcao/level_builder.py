@@ -51,9 +51,7 @@ TILE_HAZARD = 6
 TILE_GOAL = 7
 
 # What a collectible tile actually turns out to be. Coin is by far the most
-# common; health and power (previously declared on Collectible but never
-# placed by this level, since every collectible was hardcoded to "coin")
-# are rarer finds.
+# common; health and power are rarer finds.
 _COLLECTIBLE_LOOT_TABLE = LootTable(
     entries=[
         LootEntry(payload="coin", weight=70.0),
@@ -398,7 +396,7 @@ class LevelBuilder:
         player.add_component(Transform(position=spawn_pos))
 
         # Physics -- CharacterBody, not RigidBody: the player is swept by
-        # CharacterMover, not simulated by Chipmunk. See
+        # CharacterMover, not simulated by the physics engine. See
         # docs/physics/character-movement.md.
         player.add_component(CharacterBody())
         player.add_component(Collider.box(24, 40))

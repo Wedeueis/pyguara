@@ -1,4 +1,44 @@
-# Game Design Document: *O Protocolo Bandeira*
+# Protocolo Bandeira
+
+A giant anteater holds a clearing against waves of ants, at dusk, in the heat.
+
+## As built
+
+**What it shows.** Lighting and post-processing with a heat haze over it. Enemies
+driven by behaviour trees, with A* around the termite mounds for one that cannot see
+the player. Pooled enemies (`EntityPool`), the projectile, combat and spawn kits, and
+a layer of feedback (sparks, shake, hit-stop, floating numbers) that hangs off events.
+
+**How it plays.** WASD or the arrows move, Space fires the way you face, Esc leaves.
+Chasers run at you, shooters keep their distance and fire, bombers explode. Each wave
+is larger, and its enemies tougher. It ends when your health does.
+
+| Piece | Where |
+| --- | --- |
+| Menu, arena and game-over screens | `scenes.py` |
+| What each enemy wants | `ai_behaviors.py` |
+| The route around the mounds | `navigation.py` |
+| Waves | `wave_manager.py` |
+| Movement, firing, contact, score | `systems.py` |
+| Everything drawn | `render.py` |
+| Lights, shake, hit-stop and sparks | `arena_fx.py` |
+| The render graph | `bootstrap.py` |
+
+**Not built from the design below:** the tongue, the tail swipe, the upgrades, the
+data shards, the wrapping world, the *doce de leite*, and audio. The insects became
+three kinds that differ in what they do. For hordes of thousands, see
+[`correicao`](../correicao/DESIGN.md); for the tongue and the upgrades, see
+[`tamandua_murundus`](../tamandua_murundus/DESIGN.md).
+
+---
+
+# The original design
+
+Written before the demo was, and kept as it was written. It asks for more than was
+built, and names components, files and assets that do not exist. For what the demo
+does, read the part above.
+
+## Game Design Document: *O Protocolo Bandeira*
 
 **Version:** 1.0
 **Engine:** PyGuara v0.2 (Beta Buriti)

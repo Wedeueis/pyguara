@@ -5,10 +5,8 @@
     uv run python tools/studio_demo.py tamandua_murundus
     uv run python tools/studio_demo.py guara_falcao --mode ask
 
-Studio is ModernGL-only: it draws through the GL context the render graph
-owns, and the Pygame backend's window is a software surface with none.
-Every demo listed below already uses ModernGL; `main.py` and the other
-demos do not, and Studio declines on them rather than half-installing.
+Studio needs the wgpu backend, which every demo listed below uses: it draws
+through the GPU device the render graph owns.
 
 The scene each demo starts on is its *gameplay* scene, not its title
 screen -- there is nothing to author on a menu.
@@ -24,9 +22,14 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 # name -> (bootstrap module, scenes module, scene class). Explicit
-# rather than discovered, and the class names are checked against
-# `examples/*/scenes.py`: four of them are not `GameScene`.
+# rather than discovered: most of the scenes are not called `GameScene`.
 DEMOS: dict[str, tuple[str, str, str]] = {
+    "boitata": ("examples.boitata.bootstrap", "examples.boitata.scenes", "NightScene"),
+    "correicao": (
+        "examples.correicao.bootstrap",
+        "examples.correicao.scenes",
+        "HordeScene",
+    ),
     "guara_falcao": (
         "examples.guara_falcao.bootstrap",
         "examples.guara_falcao.scenes",
@@ -77,7 +80,7 @@ def _make_demos_resizable(*, borderless: bool = False) -> None:
 
     original = bootstrap.create_container
 
-    def create_resizable(configure=None, register_sections=None):  # type: ignore[no-untyped-def]
+    def create_resizable(configure=None, *args, **named):  # type: ignore[no-untyped-def]
         def chained(config):  # type: ignore[no-untyped-def]
             if configure is not None:
                 configure(config)
@@ -85,7 +88,7 @@ def _make_demos_resizable(*, borderless: bool = False) -> None:
             if borderless:
                 config.display.borderless = True
 
-        return original(chained, register_sections)
+        return original(chained, *args, **named)
 
     bootstrap.create_container = create_resizable  # type: ignore[assignment]
 
@@ -155,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
     if attachment is None:
         print(
             "Studio declined to attach. Almost always the backend: it needs "
-            "ModernGL, and the Pygame window has no GL context. The log "
+            "wgpu, and the Pygame window has no GPU device. The log "
             "line above says which.",
             file=sys.stderr,
         )

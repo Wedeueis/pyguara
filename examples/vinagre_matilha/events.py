@@ -1,8 +1,7 @@
 """Vinagre: Matilha - Game Events.
 
 Every event carries `timestamp`/`source` so it structurally satisfies
-`pyguara.events.protocols.Event` (see examples/true_coral/events.py's
-docstring for why that matters).
+`pyguara.events.protocols.Event`.
 
 The combat events exist so presentation stays fully decoupled from rules:
 `combat.py` knows nothing about particles, camera shake or damage numbers,

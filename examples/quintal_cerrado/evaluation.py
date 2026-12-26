@@ -1,9 +1,9 @@
 """The evaluation: the garden's Agroecological Score, shown as an overlay.
 
-The PRD's closing beat ("Automatically triggers a save and displays victory
+The design's closing beat ("Automatically triggers a save and displays victory
 metrics"). The garden saves *before* opening this, so what is scored is
 exactly what is on disk. Opened from the pause menu, and once on its own when
-a session reaches `scenes.EVALUATION_TIME`; the player can always keep
+the last night of a session is over; the player can always keep
 playing afterwards.
 """
 

@@ -7,16 +7,8 @@ for them to drift apart.
 
 **On the spawn schedule.** This is time-keyed: a phase says how many
 insects a mound releases per feed, and the clock says which phase it is.
-`kits/spawn`'s `SpawnDirector` was the obvious thing to reach for and was
-deliberately not used -- its model was a release-rate *budget*, which
-every consumer in this repository bypassed (`budget=0.0, cost=0.0`).
-That finding was reported upward and the budget is now gone: the director
-gates on a time-keyed schedule and an alive cap instead (#163).
-
-This still does not use it, for a different and smaller reason: the phase
-curve is continuous, not a queue of waves, and the *time of day is the run
-clock* -- one number driving the light, the tint and the spawn rate. A
-director would bring a second clock alongside it.
+It does not use `kits/spawn`'s `SpawnDirector`, whose queue of waves would
+bring a second clock alongside this one.
 """
 
 from __future__ import annotations
@@ -26,9 +18,8 @@ from dataclasses import dataclass
 from pyguara.common.types import Color
 from pyguara.graphics.lighting.cycle import LightKeyframe
 
-# One run, in seconds. Four minutes, not the GDD's original twelve: run
-# length is a balance problem with no engine payoff, and a twelve-minute
-# run cannot be iterated on through `agent_view` frame captures.
+# One run, in seconds. Four minutes: long enough for the night to
+# build, short enough to play again and to capture whole.
 RUN_SECONDS = 240.0
 
 # The clearing's light through one run. Phase 0 is dusk, where the run

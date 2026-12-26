@@ -1,1 +1,1 @@
-"""Mourisco: Ressonância, a capstone where a bat sees the cave by echo."""
+"""Mourisco: Ressonância, a capstone where a jaguarundi sees the cave by echo."""

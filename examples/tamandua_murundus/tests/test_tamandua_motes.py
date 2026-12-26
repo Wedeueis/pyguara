@@ -1,7 +1,6 @@
 """Tests for the XP motes: the pool, the drop, and what a mote is worth.
 
-The demo runs on ModernGL and cannot boot headlessly, so these test the
-rules directly -- no scene, no bootstrap, no renderer.
+These test the rules directly -- no scene, no bootstrap, no renderer.
 """
 
 from __future__ import annotations

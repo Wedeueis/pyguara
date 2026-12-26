@@ -490,12 +490,9 @@ class HazardSystem:
     ) -> None:
         """Shove the player away from a hazard that just hit it.
 
-        Wires up Hazard.knockback_force, declared on the component from
-        the start but never consumed by anything until now -- there was
-        no velocity for a dynamic-body player to receive it as that didn't
-        also fight PlatformerSystem's own control every tick. A
-        CharacterBody has a real place for it: apply_knockback() overrides
-        velocity and suppresses input control for a short window instead.
+        `apply_knockback()` overrides the character's velocity and suppresses
+        input for a short window, so the shove does not fight the player's
+        own steering.
         """
         if not self._player or not self._player.has_component(CharacterBody):
             return

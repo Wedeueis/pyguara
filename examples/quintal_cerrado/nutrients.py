@@ -16,7 +16,7 @@ past what the plant wants is exactly what makes pests easy
 (`stress.NUTRITION`). A plot that grows fast and stays healthy is one
 where the player fed it to the top of the band and no further, and put a
 Pequi where its calcium would do the most good -- the syntropic
-consortium the PRD is about, arrived at through the soil rather than
+consortium the design is about, arrived at through the soil rather than
 announced.
 
 What pests actually meet is in `stress.py`: this module owns the levels,

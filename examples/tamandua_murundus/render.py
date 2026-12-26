@@ -4,12 +4,8 @@ Kept apart from the scene for the reason `protocolo_bandeira/render.py` is:
 a scene that both decides what happens and decides what colour it is ends
 up with the palette scattered through its update loop.
 
-**Flush discipline.** The GL backend batches shapes by type and flushes
-all of them at `end_frame()`, so within one frame a rect drawn after a
-circle still lands in the rect bucket. Anything whose layering matters --
-the ground under the mounds, the mounds under the insects -- is drawn in
-its own explicit order here, and nothing relies on call order between
-shape types.
+The order of the calls is the order on screen: the ground, the mounds over
+it, the insects over those.
 """
 
 from __future__ import annotations

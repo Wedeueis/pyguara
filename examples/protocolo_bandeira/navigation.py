@@ -1,9 +1,6 @@
 """Routing a chaser around the termite mounds, with A*.
 
-`render.py` has always called the mounds "cover to run past", and until
-now that was a caption: they were drawn and nothing else, and a chaser
-walked straight through one on its way to the player. This module makes
-the line true. The mounds become walls on a coarse navigation grid, and
+The mounds are cover to run past. They are walls on a coarse navigation grid, and
 a chaser that cannot see the player asks `pyguara.ai.pathfinding` for a
 route around them instead of pushing into the rock.
 
@@ -21,9 +18,8 @@ Three pieces, in the order they are used:
   calls, through `AIContext.navigator`.
 
 **Line of sight first, A* second.** A chaser with a clear run at the
-player steers straight at it, exactly as before -- the path is only
-computed when something is in the way. That is not an optimisation bolted
-on afterwards; it is what makes the behaviour read correctly. An enemy
+player steers straight at it, and the path is only computed when
+something is in the way. That is what makes the behaviour read correctly. An enemy
 that follows grid waypoints across open ground looks like it is walking
 on rails, and the arena is open ground nearly everywhere.
 

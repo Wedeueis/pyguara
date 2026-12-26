@@ -1,8 +1,7 @@
 """The clearing: one scene, one run, from dusk toward dawn.
 
-D1 builds the place and the verbs -- move, lash, break a mound. The run
-clock, the swarm, the day/night curve, the motes and the cards arrive in
-D2 through D5, each hanging off what is here.
+It holds the verbs -- move, lash, break a mound -- and wires in the run
+clock, the swarm, the day/night curve, the motes and the cards.
 """
 
 from __future__ import annotations
@@ -116,7 +115,7 @@ BODY_RADIUS = 16.0
 #      8.0    1.20       11
 #      6.0    1.18       13
 #
-# Eight is the fit, because D5's card table is six to eight upgrades: a
+# Eight is the fit, because there are seven upgrades: a
 # run should offer about as many picks as there are distinct things to
 # pick. An idle player reaches level 2 on the same curve, which is the
 # spread that makes the levels feel earned.
@@ -642,12 +641,8 @@ class ClearingScene(Scene):
     def render(self, world_renderer: IRenderer, ui_renderer: UIRenderer) -> None:
         """Draw the clearing, then run the lighting/post pipeline.
 
-        Everything goes through `world_renderer`, including the HUD, so it
-        all passes through the light map and the bloom -- a HUD drawn on
-        the UI renderer after the final blit would be the only unlit thing
-        on screen. The `end_frame()` calls are the flush discipline: the
-        GL backend buckets shapes by type and flushes all of them at once,
-        so anything whose layering matters needs its own batch.
+        The clearing goes through the light map and the bloom. The HUD and
+        the cards go on the finished frame, so neither touches them.
         """
         if self.fx is None:
             return
@@ -682,13 +677,9 @@ class ClearingScene(Scene):
             )
 
         self.fx.sparks.render(world_renderer, offset)
-        world_renderer.end_frame()
 
-        # The mound-break flash is a full-screen rect, and rects flush
-        # before circles and lines -- so it needs a batch of its own to
-        # land over the clearing rather than under it.
+        # The mound-break flash lands over the whole clearing.
         self.fx.flash.render(world_renderer, Rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT))
-        world_renderer.end_frame()
 
         # Popups stay in the world: a number floating off a mound belongs
         # in the clearing, lit like everything else in it.
@@ -697,16 +688,13 @@ class ClearingScene(Scene):
         self.fx.set_dynamic_lights(self._lights())
         self.fx.configure_pipeline(self._camera)
 
-        # The HUD does not go in the world. D1 drew it there, so it picked
-        # up the light map -- which read well at a fixed dusk, but the
-        # clearing now spends the middle of the run at an ambient of 0.11,
-        # and a HUD multiplied by that is unreadable exactly when the run
-        # is busiest. Drawn onto the finished frame instead: unlit,
-        # unbloomed, and still inside what `agent_view` can capture.
+        # The HUD does not go in the world. The clearing spends the middle
+        # of the run at an ambient of 0.11, and a HUD multiplied by that is
+        # unreadable exactly when the run is busiest. It is drawn onto the
+        # finished frame instead, unlit and unbloomed.
         self.fx.bind_finished_frame()
         self._draw_hud(world_renderer)
         self._draw_cards(world_renderer)
-        world_renderer.end_frame()
 
     def _murundu_views(self) -> list[render.MurunduView]:
         """One view per mound, with its pulse resolved."""
@@ -776,9 +764,7 @@ class ClearingScene(Scene):
         """This frame's dynamic lights: one per intact mound.
 
         Note what is *not* here: the insects. Each one as a `LightSource`
-        would make `LightingSystem`'s per-entity collection scale with the
-        swarm, and D2's crowd measurement would quietly become a lighting
-        measurement (GDD §3.2).
+        would make the lighting's cost grow with the swarm (DESIGN.md §3.2).
         """
         lights: list[tuple[Vector2, Color, float, float]] = []
 
@@ -811,10 +797,9 @@ class ClearingScene(Scene):
     def _draw_cards(self, renderer: IRenderer) -> None:
         """Draw the 1-of-3 pick over the frozen clearing.
 
-        Drawn here rather than by the card widgets themselves because
-        `UIRenderer` composites after the final blit, where no capture can
-        reach it (#162). The elements still own layout and focus -- this
-        only reads their rects and asks the manager which one is focused.
+        The card elements own layout and focus and draw nothing. This reads
+        their rects, asks the manager which one is focused, and draws them
+        with the HUD.
         """
         if not self._cards:
             return
@@ -822,12 +807,6 @@ class ClearingScene(Scene):
         ui_manager = self.ui_manager
         views = card_views(self._cards, ui_manager.focused_element)
 
-        # Every box first, then a flush, then every label. The GL backend
-        # buckets shapes by type and flushes them at `end_frame()`, while
-        # `draw_text` draws immediately -- so text written before the
-        # flush ends up *under* the rectangles, however late it was
-        # issued. The first version of this drew each card's box and label
-        # together and produced unreadable cards.
         renderer.draw_rect(
             Rect(0, 0, WINDOW_WIDTH, WINDOW_HEIGHT), Color(6, 9, 12, 168)
         )
@@ -838,7 +817,6 @@ class ClearingScene(Scene):
                 INSECT_LIT if view.focused else render.HUD_DIM,
                 width=3 if view.focused else 1,
             )
-        renderer.end_frame()
 
         renderer.draw_text(
             "ESCOLHA UMA DÁDIVA DO CERRADO",

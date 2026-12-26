@@ -1,11 +1,9 @@
 """Quintal do Cerrado - Bootstrap.
 
-Runs on the **wgpu** backend, since the fun-improvement roadmap's
-Phase 5 asked for the soil and the weather to actually look like they
-were affecting a living plot, not a sterile grid of flat colours -- and
-that meant a shader pass, which the plain pygame backend cannot give.
+Runs on the **wgpu** backend: the soil's health and the weather change the
+look of the whole plot, and that is a shader pass.
 
-The graph assembled here is deliberately smaller than the other ModernGL
+The graph assembled here is deliberately smaller than the other wgpu
 demos' (`true_coral`, `protocolo_bandeira`, `mourisco_ressonancia`), which
 all run a full `WorldPass -> LightPass -> CompositePass -> PostProcessPass
 -> FinalPass` chain for dynamic lighting this game does not need -- the
@@ -21,25 +19,18 @@ first, so rain and the vignette are drawn over an already-graded scene
 rather than under it, the same way the other demos' vignette always runs
 last, over everything, because it is a lens, not part of the world.
 
-`IPhysicsEngine`/`CollisionSystem`/`Camera2D` are still not registered:
-`Scene.resolve_dependencies()` (`pyguara/scene/base.py`) does not require
-physics to be wired, and this game has no falling body and no scrolling
-world for a camera to follow. The grid itself no longer needs a camera to
-draw through the world pass either -- `garden_widget.py`'s
-`GardenGridCanvas.render_world()` draws in the same raw screen-pixel
-coordinates `IRenderer`'s primitives always have (see its own module
-docstring): there is no world/screen transform to get right, because
-there never was one to begin with.
+The game uses no physics and no camera: nothing falls, and the plot does
+not scroll. `GardenGridCanvas.render_world()` draws it in screen pixels,
+which is what `IRenderer`'s primitives take.
 
 `PersistenceManager` is wired the way `pyguara/application/bootstrap.py`'s
-own reference wiring does it -- a `FileStorageBackend` plus a
-`MigrationManager` at the schema's version -- and, unlike there, is actually
-used: `scenes.GardenScene` saves and loads through it (see
+own wiring does it -- a `FileStorageBackend` plus a
+`MigrationManager` at the schema's version: `scenes.GardenScene` saves and loads through it (see
 `persistence_schema.py`), with `MIGRATIONS` registered so a garden saved
-by an older build is carried forward rather than refused. `FileStorageBackend.base_path` is CWD-relative, not an OS user-data
-directory (a known engine gap, tracked as issue #43) -- fine for a demo
-run from the repo root via `uv run python -m examples.quintal_cerrado.main`,
-but not a real per-user save location.
+by an older build is carried forward rather than refused. The saves go in
+`saves/quintal_cerrado` beside wherever the demo is run from, so they are
+easy to find and delete. A shipped game leaves the path to the engine,
+which uses the player's own data folder.
 """
 
 from __future__ import annotations
@@ -65,7 +56,7 @@ WINDOW_HEIGHT = 640
 
 SAVE_DIRECTORY = "saves/quintal_cerrado"
 
-# A mild, permanent frame -- the same reason every other ModernGL demo in
+# A mild, permanent frame -- the same reason every other wgpu demo in
 # this repo runs one -- strengthened a little (not swapped for a
 # different effect) when `WeatherState.cold_snap` is true, so a cold
 # snap reads as a colder, tighter frame rather than a different filter

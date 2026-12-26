@@ -96,7 +96,7 @@ class TestSpawnsAreTelegraphed:
         assert manager.warnings[0][1] > first
 
     def test_a_wave_is_not_over_while_a_ring_is_still_closing(self) -> None:
-        """The last kill used to end the wave even with spawns pending."""
+        """The last kill does not end the wave while spawns are pending."""
         manager, pool, dispatcher = self.make()
         completed: list[WaveCompleteEvent] = []
         dispatcher.subscribe(WaveCompleteEvent, completed.append)

@@ -94,7 +94,7 @@ def game_container(
     container.register_instance(UIRenderer, MagicMock(spec=UIRenderer))  # type: ignore[type-abstract]
     container.register_instance(IAudioSystem, MagicMock(spec=IAudioSystem))  # type: ignore[type-abstract]
     container.register_singleton(AudioManager, AudioManager)
-    # GPU-owning effects: real ones need a live moderngl context this
+    # GPU-owning effects: real ones need a GPU this
     # headless suite never has (see `bootstrap.py`), so every scene test
     # gets a mock instead -- `scenes.py` only ever sets plain attributes
     # on these (`.rain`, `.intensity`, `.health`, `.strength`) and calls
