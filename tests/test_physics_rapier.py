@@ -169,6 +169,18 @@ class TestBodies:
         engine.update(DT)
         assert box.velocity.x == pytest.approx(4000 / 400 * DT, rel=1e-6)
 
+    def test_an_off_centre_force_turns_it_for_that_step_alone(
+        self, engine: Any
+    ) -> None:
+        box = _box(engine, "box", Vector2(0, 0), gravity_scale=0.0)
+        box.apply_force(Vector2(0, 40000), Vector2(9, 0))
+        engine.update(DT)
+        turning = box.angular_velocity
+        assert abs(turning) > 0.01
+        for _ in range(10):
+            engine.update(DT)
+        assert box.angular_velocity == pytest.approx(turning, rel=1e-6)
+
     def test_setting_position_and_rotation_reads_back(self, engine: Any) -> None:
         box = _box(engine, "box", Vector2(0, 0), gravity_scale=0.0)
         box.position = Vector2(12.5, -3.25)
@@ -349,6 +361,27 @@ class TestCollisionEvents:
         _run(engine, 1.0)
         assert box.position.y > 250
         assert recorder.kinds(("box", "ground"))[0] == "begin"
+
+    @pytest.mark.parametrize("sensor", [True, False])
+    @pytest.mark.parametrize("which", ["still", "moving"])
+    def test_switching_a_body_off_ends_what_it_overlaps(
+        self, engine: Any, sensor: bool, which: str
+    ) -> None:
+        """A sensor's overlap and a declined pair's, as a solid contact does."""
+        recorder = _Recorder(process=False)
+        engine.set_collision_system(recorder)
+        zone = _box(
+            engine, "zone", Vector2(0, 0), (200, 40), BodyType.STATIC, sensor=sensor
+        )
+        box = _box(engine, "box", Vector2(0, 0), gravity_scale=0.0)
+        _run(engine, 0.1)
+        recorder.events.clear()
+
+        (zone if which == "still" else box).set_enabled(False)
+        _run(engine, 0.1)
+
+        owner = "zone" if sensor else None
+        assert recorder.events == [("end", "box", "zone", owner)]
 
     def test_destroying_a_body_ends_its_contacts(self, engine: Any) -> None:
         recorder = _Recorder()
