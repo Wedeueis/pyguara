@@ -29,6 +29,11 @@ class Wet(BaseComponent):
     """Another."""
 
 
+@dataclass
+class Frozen(BaseComponent):
+    """One that nobody has to begin with."""
+
+
 @pytest.fixture
 def world() -> EntityManager:
     """Four entities, a to d, all burning and wet."""
@@ -79,17 +84,57 @@ def test_a_query_does_not_meet_what_started_to_match_meanwhile(world, query) -> 
     assert len(list(world.get_entities_with(Burning))) == 8
 
 
-@pytest.mark.parametrize("name", [n for n in QUERIES if n != "any of"])
-def test_what_lost_the_component_before_its_turn_is_skipped(world, name) -> None:
+def test_what_lost_the_component_before_its_turn_is_skipped(world, query) -> None:
     """A system is not handed an entity without what it asked for."""
-    world.register_cached_query(Burning)
     seen = []
-    for entity in QUERIES[name](world):
+    for entity in query(world):
         seen.append(entity.id)
         if entity.id == "a":
             world.get_entity("c").remove_component(Burning)
 
     assert seen == ["a", "b", "d"]
+
+
+def test_an_id_given_to_another_entity_does_not_match_for_the_old_one(
+    world, query
+) -> None:
+    """The new entity has none of what the query asked for."""
+    seen = []
+    for entity in query(world):
+        seen.append(entity.id)
+        if entity.id == "a":
+            world.remove_entity("c")
+            world.create_entity("c")
+
+    assert seen == ["a", "b", "d"]
+
+
+@pytest.mark.parametrize("types", [(Burning,), ()], ids=["narrowed", "alone"])
+def test_what_gained_an_excluded_component_meanwhile_is_skipped(world, types) -> None:
+    """Freezing the neighbours takes them out of the loop over the unfrozen."""
+    seen = []
+    for entity in world.get_entities_with(*types, without=(Frozen,)):
+        seen.append(entity.id)
+        if entity.id == "a":
+            world.get_entity("b").add_component(Frozen())
+            world.get_entity("c").add_component(Frozen())
+            world.get_entity("c").remove_component(Frozen)
+
+    assert seen == ["a", "c", "d"]
+
+
+@pytest.mark.parametrize("types", [(Burning,), ()], ids=["narrowed", "alone"])
+def test_any_of_wants_one_of_them_when_the_turn_comes(world, types) -> None:
+    """Which one it was when the query began does not matter."""
+    seen = []
+    for entity in world.get_entities_with(*types, any_of=(Wet, Frozen)):
+        seen.append(entity.id)
+        if entity.id == "a":
+            world.get_entity("b").remove_component(Wet)
+            world.get_entity("c").remove_component(Wet)
+            world.get_entity("c").add_component(Frozen())
+
+    assert seen == ["a", "c", "d"]
 
 
 def test_what_was_destroyed_before_its_turn_is_skipped(world, query) -> None:

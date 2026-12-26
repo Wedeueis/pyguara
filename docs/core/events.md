@@ -42,7 +42,8 @@ dispatcher.unsubscribe(PlayerDied, on_player_died)
 - **The same callable may be subscribed more than once**, at different
   priorities or with different filters. Each registration runs.
 - **`subscribe_once`** takes the same arguments and hears one event. With a
-  filter, that is the first event the filter lets through.
+  filter, that is the first event the filter lets through. It hears one even if a
+  handler before it dispatches the same type again.
 
 A subscription belongs to an `owner`, by default the object whose bound method
 it is. `clear_subscribers(owner=...)` drops everything one owner subscribed. A

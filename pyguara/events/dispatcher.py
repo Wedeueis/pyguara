@@ -67,7 +67,7 @@ class _OwnerRef:
         return self.get() is owner
 
 
-@dataclass
+@dataclass(eq=False)
 class HandlerRecord:
     """One subscription: the callback plus how and when it should run.
 
@@ -83,6 +83,10 @@ class HandlerRecord:
             usually the owner, strongly, so the owner lives as long as
             the subscription does.
         once: True if the subscription removes itself after one delivery.
+        spent: True once it has. A pass that began before then still has it
+            on its list.
+
+    Two are equal only if they are the same subscription.
     """
 
     event_type: type[Event]
@@ -91,6 +95,7 @@ class HandlerRecord:
     filter_func: Callable[[Any], bool] | None
     owner: _OwnerRef | None = None
     once: bool = False
+    spent: bool = False
 
 
 class EventDispatcher:
@@ -132,8 +137,10 @@ class EventDispatcher:
             max_history_size: How many events history retains. Backed by a
                 bounded deque, so enabling history cannot grow without bound.
         """
-        self._listeners: defaultdict[type[Event], list[HandlerRecord]] = defaultdict(
-            list
+        # Each inner dict is an ordered set, so that one of thousands of
+        # one-shot handlers can go without a search for it.
+        self._listeners: defaultdict[type[Event], dict[HandlerRecord, None]] = (
+            defaultdict(dict)
         )
         # type(event) -> its MRO's handlers, merged and priority-sorted.
         # dispatch() is the engine's hottest path; without this it rebuilt and
@@ -200,7 +207,7 @@ class EventDispatcher:
             owner=None if owner is None else _OwnerRef(owner),
             once=once,
         )
-        self._listeners[event_type].append(record)
+        self._listeners[event_type][record] = None
         self._resolved.clear()
 
     def subscribe_once(
@@ -252,7 +259,9 @@ class EventDispatcher:
         records = self._listeners.get(event_type)
         if records is None:
             return
-        self._listeners[event_type] = [r for r in records if r.callback != handler]
+        self._listeners[event_type] = {
+            r: None for r in records if r.callback != handler
+        }
         self._resolved.clear()
 
     def clear_subscribers(
@@ -282,12 +291,12 @@ class EventDispatcher:
                 # dispatcher. (Only reachable when `owner` was a different
                 # object from the handler's `self`; a bound method keeps its
                 # own owner alive.)
-                self._listeners[cls] = [
-                    r
+                self._listeners[cls] = {
+                    r: None
                     for r in records
                     if r.owner is None
                     or not (r.owner.points_to(owner) or r.owner.is_dead())
-                ]
+                }
         elif event_type is not None:
             self._listeners.pop(event_type, None)
         else:
@@ -512,11 +521,11 @@ class EventDispatcher:
             try:
                 if record.filter_func is not None and not record.filter_func(event):
                     continue
-                if record.once:
-                    # Retired *before* the callback runs, so a handler that
-                    # dispatches the same event type again -- or raises --
-                    # cannot re-enter this subscription.
-                    self._retire(record)
+                # Retired *before* the callback runs, so a handler that
+                # dispatches the same event type again -- or raises --
+                # cannot re-enter this subscription.
+                if record.once and not self._retire(record):
+                    continue
                 if record.callback(event) is False:
                     return False
             except Exception as error:
@@ -526,18 +535,22 @@ class EventDispatcher:
                     raise
         return True
 
-    def _retire(self, record: HandlerRecord) -> None:
+    def _retire(self, record: HandlerRecord) -> bool:
         """Drop a spent one-shot subscription.
 
         Args:
-            record: The subscription to remove, found by identity.
+            record: The subscription to remove. One that a handler has already
+                unsubscribed during this pass is not there to remove.
+
+        Returns:
+            Whether it may run: False if a dispatch inside this pass spent it.
         """
-        records = self._listeners[record.event_type]
-        for i, existing in enumerate(records):
-            if existing is record:
-                del records[i]
-                self._resolved.clear()
-                return
+        if record.spent:
+            return False
+        record.spent = True
+        self._listeners[record.event_type].pop(record, None)
+        self._resolved.clear()
+        return True
 
     def _handle_error(
         self, record: HandlerRecord, event: Event, error: Exception

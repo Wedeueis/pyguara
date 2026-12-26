@@ -72,8 +72,10 @@ class EntityManager:
         # An index among them is replaced by a copy before it changes; see
         # `_index_to_change()`.
         self._readers: dict[int, int] = {}
-        # Counts the components taken off entities, so that a query notices.
+        # Count the components taken off entities, and those put on or taken
+        # off, so that a query under way notices. A reused id counts in both.
         self._detached = 0
+        self._changes = 0
         self._query_cache: QueryCache = QueryCache(self)
 
         # Entities that exist and keep every component, but are excluded
@@ -310,6 +312,8 @@ class EntityManager:
         Args:
             entity_id: The id about to belong to another entity.
         """
+        self._detached += 1
+        self._changes += 1
         for component_type in self._pending_index_cleanup.pop(entity_id):
             self._index_to_change(component_type).pop(entity_id, None)
             self._query_cache.on_component_removed(entity_id, component_type)
@@ -736,8 +740,8 @@ class EntityManager:
         every entity.
 
         The world may change while the query is iterated. An entity that starts
-        to match is left for the next query, and one that is destroyed, or
-        loses one of `component_types`, before its turn is skipped.
+        to match is left for the next query, and one that is destroyed, or no
+        longer matches, before its turn is skipped.
 
         Args:
             *component_types: Classes the entity must all carry.
@@ -773,9 +777,18 @@ class EntityManager:
         if self._disabled:
             entity_ids = filterfalse(self._disabled.__contains__, entity_ids)
 
-        detached = self._detached
+        detached, changes = self._detached, self._changes
         self._start_reading(matching)
         try:
+            if without or any_of:
+                for entity_id in entity_ids:
+                    entity = self._entities.get(entity_id)
+                    if entity is not None and (
+                        changes == self._changes
+                        or _matches(entity, component_types, without, any_of)
+                    ):
+                        yield entity
+                return
             for entity_id in entity_ids:
                 entity = self._entities.get(entity_id)
                 if entity is not None and (
@@ -1147,6 +1160,7 @@ class EntityManager:
                 entity._drop_component(ChildOf)
                 raise
             self._link(entity_id, relation.parent_id)
+        self._changes += 1
         self._index_to_change(component_type)[entity_id] = None
         self._query_cache.on_component_added(entity_id, component_type)
         if entity is None:
@@ -1170,6 +1184,7 @@ class EntityManager:
                 holds and an observer therefore cannot fetch back.
         """
         self._detached += 1
+        self._changes += 1
         self._index_to_change(component_type).pop(entity_id, None)
         self._query_cache.on_component_removed(entity_id, component_type)
         if component_type is ChildOf:
@@ -1185,3 +1200,18 @@ class EntityManager:
 def _carries(entity: Entity, component_types: tuple[type[Component], ...]) -> bool:
     """Whether an entity still has every component a query asked for."""
     return all(map(entity._components.__contains__, component_types))
+
+
+def _matches(
+    entity: Entity,
+    component_types: tuple[type[Component], ...],
+    without: tuple[type[Component], ...],
+    any_of: tuple[type[Component], ...],
+) -> bool:
+    """Whether an entity still satisfies every term of a narrowed query."""
+    has = entity._components.__contains__
+    return (
+        all(map(has, component_types))
+        and not any(map(has, without))
+        and (not any_of or any(map(has, any_of)))
+    )

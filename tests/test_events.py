@@ -1055,6 +1055,38 @@ class TestSubscribeOnce:
 
         assert received == ["first"]
 
+    def test_one_waiting_its_turn_is_spent_by_a_dispatch_in_between(self) -> None:
+        """The outer pass had it on its list before the inner one ran it."""
+        dispatcher = EventDispatcher()
+        received: list[str] = []
+
+        def dispatches_again(event: CustomEvent) -> None:
+            if event.data == "outer":
+                dispatcher.dispatch(CustomEvent(data="inner"))
+
+        dispatcher.subscribe(CustomEvent, dispatches_again, priority=1)
+        dispatcher.subscribe_once(CustomEvent, lambda e: received.append(e.data))
+        dispatcher.dispatch(CustomEvent(data="outer"))
+
+        assert received == ["inner"]
+
+    def test_one_of_two_with_the_same_handler_is_spent_alone(self) -> None:
+        dispatcher = EventDispatcher()
+        received: list[str] = []
+
+        def handler(event: CustomEvent) -> None:
+            received.append(event.data)
+
+        for wanted in ("a", "b"):
+            dispatcher.subscribe_once(
+                CustomEvent, handler, filter_func=lambda e, w=wanted: e.data == w
+            )
+        for data in ("b", "b", "a"):
+            dispatcher.dispatch(CustomEvent(data=data))
+
+        assert received == ["b", "a"]
+        assert not dispatcher.has_subscribers(CustomEvent)
+
     def test_a_one_shot_leaves_ordinary_subscriptions_alone(self) -> None:
         dispatcher = EventDispatcher()
         received: list[str] = []
