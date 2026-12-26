@@ -288,6 +288,16 @@ def test_the_text_loader_decodes(tmp_path: Path):
     assert resource.encoding == "utf-8"
 
 
+def test_a_wgsl_file_loads_as_text(tmp_path: Path):
+    """The language a `SpriteShader` is written in."""
+    path = tmp_path / "flash.wgsl"
+    path.write_text("fn material(sprite: Sprite) -> vec4<f32> {}\n")
+    manager = ResourceManager()
+    manager.register_loader(TextLoader())
+
+    assert manager.load(str(path), TextResource).text.startswith("fn material")
+
+
 def test_the_text_loader_claims_the_shader_stages():
     claimed = set(TextLoader().supported_extensions)
 
