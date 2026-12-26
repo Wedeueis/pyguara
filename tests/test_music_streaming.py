@@ -186,6 +186,10 @@ def test_no_track_goes_on_decoding_once_it_is_not_wanted(tmp_path: Path) -> None
     for _ in range(50):
         system.play_music(str(path), fade_ms=10, crossfade=True)
     _decoded(system)
+    # One that was ready before the next was asked for has started, and is
+    # decoded until it has faded out.
+    _heard(system, RATE)
+    system.is_music_playing()
     assert settles_at(1), "each took the place of the last"
 
     system.play_music(str(path), fade_ms=10, crossfade=True)
