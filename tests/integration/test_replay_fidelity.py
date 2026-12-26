@@ -54,7 +54,7 @@ class Walker(ClearScene):
 
     def fixed_update(self, fixed_dt: float) -> None:
         super().fixed_update(fixed_dt)
-        luck = self.app._rng().stream("luck").random()
+        luck = self.app._replay.rng.stream("luck").random()
         self.body.position += Vector2(1.0 + luck + self.drift, 0.0)
 
     def update(self, dt: float) -> None:
@@ -222,7 +222,7 @@ def test_recording_can_begin_in_the_middle_of_a_run(
     live = sessions()
     live.app._clock.tick = lambda target_fps=0: 10.0  # type: ignore[method-assign]
     live.steps(7)
-    assert live.app._accumulator > 0.0
+    assert live.app._timestep.accumulator > 0.0
     start = Vector2(live.scene.body.position.x, live.scene.body.position.y)
     path = _record(live, tmp_path, lambda index: None)
 

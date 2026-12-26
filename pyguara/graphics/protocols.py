@@ -434,7 +434,7 @@ class IRenderer(Protocol):
         tracking an entity) is the caller's responsibility, exactly as it
         already is for `draw_rect`/`draw_circle`/`draw_line`: convert the
         world position through the camera to a screen position first (see
-        `physics/debug_draw.py` for the established pattern), then call this
+        `graphics/collider_debug.py` for the established pattern), then call this
         with that screen position. This method itself has no camera
         knowledge.
 

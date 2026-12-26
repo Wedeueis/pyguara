@@ -349,3 +349,6 @@ itself still works for loose files, but not packed ones.
 `get_cache_stats()` returns `{"resource_count", "total_references",
 "total_bytes", "budget_bytes", "resources": {path: {"type", "ref_count",
 "size_bytes"}}}` — useful for a debug overlay or a leak check between scenes.
+
+`cached(path)` returns a resource if it is loaded and None if it is not,
+without loading it.

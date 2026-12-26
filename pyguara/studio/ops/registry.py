@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 from pyguara.log import get_logger
@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 
-class RiskClass(str, Enum):
+class RiskClass(StrEnum):
     """What kind of consequence an operation has.
 
     A `str` enum so it crosses a JSON boundary unaided; it appears in

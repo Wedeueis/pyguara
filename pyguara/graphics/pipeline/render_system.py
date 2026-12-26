@@ -5,13 +5,13 @@ from bisect import bisect_right
 from collections.abc import Callable, Iterable, Sequence
 
 from pyguara.common.types import Vector2
-from pyguara.graphics.atlas import AtlasTexture
 from pyguara.graphics.components.camera import Camera2D
 from pyguara.graphics.pipeline.batch import Batcher, turn_with_camera
 from pyguara.graphics.pipeline.queue import RenderQueue
 from pyguara.graphics.pipeline.viewport import Viewport
 from pyguara.graphics.protocols import IRenderer, Renderable, RowBatchRenderer
 from pyguara.graphics.types import RenderBatch, RenderCommand, RowBatch
+from pyguara.resources.atlas import AtlasTexture
 
 BatchSource = Callable[[Camera2D, Viewport], Iterable[RenderBatch | RowBatch]]
 """Builds ready-made batches for a frame, given its camera and viewport."""

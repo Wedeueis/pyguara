@@ -14,11 +14,10 @@ and the storm are the exception: they use `v_uv` with y up.
 from __future__ import annotations
 
 import struct
-from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol
 
 from pyguara.common.types import Color
 from pyguara.graphics.owned_cache import OwnedCache
@@ -402,14 +401,13 @@ class SpriteShader:
         return "\n".join(lines)
 
 
-class GraphicsDevice(ABC):
+class GraphicsDevice(Protocol):
     """What a render pass needs from the GPU.
 
     `WgpuDevice` is the engine's; `tests/recording_device.py` records calls
     for unit tests of a pass's plumbing.
     """
 
-    @abstractmethod
     def create_target(
         self, name: str, width: int, height: int, *, samples: int, dtype: str
     ) -> Framebuffer:
@@ -425,8 +423,8 @@ class GraphicsDevice(ABC):
         Returns:
             The buffer.
         """
+        ...
 
-    @abstractmethod
     def run(
         self,
         shader: FullscreenShader,
@@ -456,8 +454,8 @@ class GraphicsDevice(ABC):
                 with `y` measured up from the bottom.
             clear: Clear all of `output` to this first.
         """
+        ...
 
-    @abstractmethod
     def draw_instanced(
         self,
         shader: InstancedShader,
@@ -483,8 +481,8 @@ class GraphicsDevice(ABC):
             blend: How to combine with what `output` holds.
             images: Pixels for each of `shader.images`, by name.
         """
+        ...
 
-    @abstractmethod
     def clear(
         self, buffer: Framebuffer, rgba: tuple[float, float, float, float]
     ) -> None:
@@ -497,6 +495,7 @@ class GraphicsDevice(ABC):
             buffer: The buffer.
             rgba: Red, green, blue and alpha.
         """
+        ...
 
     def resize_screen(self, width: int, height: int) -> None:
         """Make the screen the window's size.
@@ -507,9 +506,11 @@ class GraphicsDevice(ABC):
             width: The window's width in pixels.
             height: The window's height in pixels.
         """
+        ...
 
     def release(self) -> None:
         """Release compiled shaders. Buffers belong to their manager."""
+        ...
 
 
 class WgpuFramebuffer:
@@ -625,7 +626,7 @@ class WgpuFramebuffer:
             self._frame.free_later(self._gpu.destroy_target, target)
 
 
-class WgpuDevice(GraphicsDevice):
+class WgpuDevice:
     """`GraphicsDevice` over the native wgpu frame, running the WGSL sources."""
 
     def __init__(self, frame: GpuFrame) -> None:

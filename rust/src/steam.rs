@@ -808,3 +808,39 @@ pub fn steam_library_name() -> &'static str {
         "libsteam_api.so"
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_field_ends_at_its_nul_or_at_its_end() {
+        assert_eq!(field_string(b"room\0old text"), "room");
+        assert_eq!(field_string(b"no nul"), "no nul");
+        assert_eq!(field_string(b"\0"), "");
+        assert_eq!(field_string(b"\xFFname\0"), "\u{FFFD}name");
+    }
+
+    #[test]
+    fn numbers_are_read_from_any_offset() {
+        let bytes: Vec<u8> = (0..16).collect();
+        // SAFETY: both reads end inside the 16 bytes.
+        let (wide, narrow) = unsafe { (read_u64(bytes.as_ptr(), 3), read_u32(bytes.as_ptr(), 11)) };
+        assert_eq!(wide.to_le_bytes(), [3, 4, 5, 6, 7, 8, 9, 10]);
+        assert_eq!(narrow.to_le_bytes(), [11, 12, 13, 14]);
+    }
+
+    #[test]
+    fn text_for_steam_fits_with_its_nul() {
+        assert_eq!(c_string("a key", "abc", 4).expect("it fits").as_bytes(), b"abc");
+        assert!(c_string("a key", "abcd", 4).is_err());
+        assert!(c_string("a key", "a\0b", 64).is_err());
+    }
+
+    #[test]
+    fn a_failed_start_says_what_to_do() {
+        assert!(init_failure(2).contains("not running"));
+        assert!(init_failure(3).contains("out of date"));
+        assert_eq!(init_failure(1), init_failure(99));
+    }
+}

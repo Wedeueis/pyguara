@@ -42,7 +42,7 @@ rejected because `ring` brings C and assembly, which ADR 0006 has so far avoided
 Neither is safe as shipped, and each of these was reproduced against the versions
 `Cargo.toml` pins exactly:
 
-| Problem | Who can trigger it | Guard in `rust/src/net/core.rs` |
+| Problem | Who can trigger it | Guard in `rust/src/net/`, `core.rs` and `link.rs` |
 | --- | --- | --- |
 | One datagram with a sequence length over 8 panics `renetcode` | Anyone, before any authentication | `plausible()` |
 | One datagram too short for its MAC panics `renetcode` | Anyone, before any authentication | `plausible()` |

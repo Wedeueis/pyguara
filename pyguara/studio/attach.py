@@ -434,7 +434,7 @@ class StudioAttachment:
 
             # Abstract by design: the container holds a backend
             # implementation registered under the protocol.
-            renderer = self._container.get(UIRenderer)  # type: ignore[type-abstract]
+            renderer = self._container.get(UIRenderer)
         except Exception as exc:  # pragma: no cover - a container without one
             logger.debug(f"No UI renderer to redirect: {exc}")
             return
@@ -468,7 +468,7 @@ class StudioAttachment:
 
             # Abstract by design: the container holds a backend
             # implementation registered under the protocol.
-            renderer = self._container.get(UIRenderer)  # type: ignore[type-abstract]
+            renderer = self._container.get(UIRenderer)
             del renderer.present
         except Exception as exc:  # pragma: no cover - a container without one
             logger.debug(f"Could not restore the UI renderer: {exc}")
@@ -623,7 +623,7 @@ class StudioAttachment:
 
             # Abstract by design: the container holds a backend
             # implementation registered under the protocol.
-            return self._container.get(IPhysicsEngine)  # type: ignore[type-abstract]
+            return self._container.get(IPhysicsEngine)
         except Exception:
             return None
 

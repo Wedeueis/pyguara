@@ -23,7 +23,6 @@ from pyguara.cli.atlas_generator import AtlasGenerator
 from pyguara.common.components import Transform
 from pyguara.common.types import Color, Rect, Vector2
 from pyguara.ecs.manager import EntityManager
-from pyguara.graphics.atlas import Atlas, AtlasRegion, AtlasTexture
 from pyguara.graphics.backends.pygame.pygame_renderer import PygameBackend
 from pyguara.graphics.backends.pygame.types import PygameTexture
 from pyguara.graphics.backends.pygame.ui_renderer import PygameUIRenderer
@@ -38,6 +37,7 @@ from pyguara.graphics.components.camera import Camera2D
 from pyguara.graphics.components.sprite import Sprite
 from pyguara.graphics.pipeline.render_system import RenderSystem
 from pyguara.graphics.types import RenderBatch
+from pyguara.resources.atlas import Atlas, AtlasRegion, AtlasTexture
 from pyguara.resources.manager import ResourceManager
 from pyguara.scene.serializer import SceneSerializer
 

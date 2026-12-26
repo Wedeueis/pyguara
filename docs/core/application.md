@@ -126,7 +126,9 @@ reports through it.
 ## Bootstrapping
 
 `bootstrap.py` is the **composition root**: every service is registered and
-wired before the game starts.
+wired before the game starts, one group of services to a function. What
+`display.backend` decides -- the window, the renderers, the clock, the
+gamepads -- is built together in `backends.py`.
 
 ```python
 import pyguara

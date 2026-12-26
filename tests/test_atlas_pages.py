@@ -15,7 +15,7 @@ import pytest
 from click.testing import CliRunner
 
 from pyguara.common.types import Rect, Vector2
-from pyguara.graphics.atlas import Atlas, AtlasRegion
+from pyguara.resources.atlas import Atlas, AtlasRegion
 from pyguara.resources.exceptions import InvalidMetadataError
 
 Image = pytest.importorskip("PIL.Image")

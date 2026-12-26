@@ -1,7 +1,7 @@
 """Input domain definitions."""
 
 from dataclasses import dataclass, field
-from enum import Enum, auto
+from enum import Enum, StrEnum, auto
 
 
 class InputDevice(Enum):
@@ -66,7 +66,7 @@ class GamepadAxis(Enum):
     RIGHT_TRIGGER = 5  # 0.0 (not pressed) to 1.0 (fully pressed)
 
 
-class InputContext(str, Enum):
+class InputContext(StrEnum):
     """Defines the current 'mode' of input."""
 
     GAMEPLAY = "gameplay"

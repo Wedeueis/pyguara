@@ -481,11 +481,11 @@ impl NativeInterpolator {
                 // Its spawn may be stamped with the tick it was in the middle of.
                 remote.history.pop();
             }
-            if let Some((until, last)) = one.held_until.zip(remote.history.last()) {
-                if until > last.tick {
-                    let held = Sample { tick: until, mask: last.mask, record: last.record.clone() };
-                    remote.keep(held, self.history_limit);
-                }
+            if let Some((until, last)) = one.held_until.zip(remote.history.last())
+                && until > last.tick
+            {
+                let held = Sample { tick: until, mask: last.mask, record: last.record.clone() };
+                remote.keep(held, self.history_limit);
             }
             let sample = Sample { tick, mask: one.mask, record: one.record.into() };
             remote.keep(sample, self.history_limit);
@@ -533,10 +533,10 @@ impl NativeInterpolator {
 
     /// Forget a remote and everything kept for it.
     fn forget(&mut self, handle: u64) {
-        if let Some(remote) = self.remotes.remove(&handle) {
-            if self.listening.get(&remote.net_id) == Some(&handle) {
-                self.listening.remove(&remote.net_id);
-            }
+        if let Some(remote) = self.remotes.remove(&handle)
+            && self.listening.get(&remote.net_id) == Some(&handle)
+        {
+            self.listening.remove(&remote.net_id);
         }
     }
 

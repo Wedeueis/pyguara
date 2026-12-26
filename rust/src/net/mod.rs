@@ -8,6 +8,7 @@
 //! per message, never per entity.
 
 mod core;
+mod link;
 mod socket;
 mod steam;
 mod steam_core;
@@ -20,8 +21,9 @@ use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
 
-use self::core::{CHANNEL_COUNT, ClientCore, Core, Event, HostCore, PROTOCOL_VERSION};
-use self::socket::{SocketThread, lock};
+use self::core::{ClientCore, HostCore, PROTOCOL_VERSION};
+use self::link::{CHANNEL_COUNT, Core, Counters, Event, LinkStats, lock};
+use self::socket::{SocketThread, UdpCore};
 
 const KEY_BYTES: usize = 32;
 const USER_DATA_BYTES: usize = 256;
@@ -52,15 +54,78 @@ fn check_channel(channel: u8) -> PyResult<()> {
     Ok(())
 }
 
+fn check_clients(max_clients: usize) -> PyResult<()> {
+    if !(1..=MAX_CLIENTS).contains(&max_clients) {
+        return Err(PyValueError::new_err(format!(
+            "max_clients must be between 1 and {MAX_CLIENTS}"
+        )));
+    }
+    Ok(())
+}
+
+fn check_user_data(user_data: &[u8]) -> PyResult<()> {
+    if user_data.len() > USER_DATA_BYTES {
+        return Err(PyValueError::new_err(format!(
+            "user data is at most {USER_DATA_BYTES} bytes"
+        )));
+    }
+    Ok(())
+}
+
+fn parse_step(dt: f64) -> PyResult<Duration> {
+    Duration::try_from_secs_f64(dt)
+        .map_err(|_| PyValueError::new_err("dt must be finite and not negative"))
+}
+
+fn event_tuples<'p>(py: Python<'p>, events: Vec<Event>) -> PyResult<Bound<'p, PyList>> {
+    let items = events
+        .into_iter()
+        .map(|event| -> PyResult<Bound<'p, PyTuple>> {
+            match event {
+                Event::Connected { peer, user_data } => {
+                    ("connected", peer, PyBytes::new(py, &user_data)).into_pyobject(py)
+                }
+                Event::Disconnected { peer, reason } => {
+                    ("disconnected", peer, reason).into_pyobject(py)
+                }
+                Event::Message { peer, channel, data } => {
+                    ("message", peer, channel, PyBytes::new(py, &data)).into_pyobject(py)
+                }
+                Event::Fatal { reason } => ("fatal", 0u64, reason).into_pyobject(py),
+            }
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    PyList::new(py, items)
+}
+
+fn stats_dict<'p>(py: Python<'p>, stats: LinkStats) -> PyResult<Bound<'p, PyDict>> {
+    let dict = PyDict::new(py);
+    dict.set_item("rtt", stats.rtt)?;
+    dict.set_item("packet_loss", stats.packet_loss)?;
+    dict.set_item("bytes_sent_per_second", stats.bytes_sent_per_second)?;
+    dict.set_item("bytes_received_per_second", stats.bytes_received_per_second)?;
+    Ok(dict)
+}
+
+fn counters_dict<'p>(py: Python<'p>, counters: Counters) -> PyResult<Bound<'p, PyDict>> {
+    let dict = PyDict::new(py);
+    dict.set_item("implausible", counters.implausible)?;
+    dict.set_item("wrong_source", counters.wrong_source)?;
+    dict.set_item("unauth_over_budget", counters.unauth_over_budget)?;
+    dict.set_item("peer_over_budget", counters.peer_over_budget)?;
+    dict.set_item("panics", counters.panics)?;
+    Ok(dict)
+}
+
 /// One network endpoint, a host or a client.
 #[pyclass]
 pub struct NativeNetEndpoint {
-    core: Arc<Mutex<Core>>,
+    core: Arc<Mutex<UdpCore>>,
     thread: Mutex<Option<SocketThread>>,
 }
 
 impl NativeNetEndpoint {
-    fn from_core(core: Core) -> Self {
+    fn from_core(core: UdpCore) -> Self {
         Self { core: Arc::new(Mutex::new(core)), thread: Mutex::new(None) }
     }
 
@@ -90,13 +155,9 @@ impl NativeNetEndpoint {
     /// Create a host.
     #[staticmethod]
     fn host(key: &[u8], max_clients: usize, send_bytes_per_tick: u64) -> PyResult<Self> {
-        if !(1..=MAX_CLIENTS).contains(&max_clients) {
-            return Err(PyValueError::new_err(format!(
-                "max_clients must be between 1 and {MAX_CLIENTS}"
-            )));
-        }
+        check_clients(max_clients)?;
         let core = HostCore::new(parse_key(key)?, max_clients, send_bytes_per_tick);
-        Ok(Self::from_core(Core::Host(Box::new(core))))
+        Ok(Self::from_core(Core::new(core)))
     }
 
     /// Create a client that will connect to `server` once driven.
@@ -108,11 +169,7 @@ impl NativeNetEndpoint {
         user_data: &[u8],
         send_bytes_per_tick: u64,
     ) -> PyResult<Self> {
-        if user_data.len() > USER_DATA_BYTES {
-            return Err(PyValueError::new_err(format!(
-                "user data is at most {USER_DATA_BYTES} bytes"
-            )));
-        }
+        check_user_data(user_data)?;
         let mut padded = [0u8; USER_DATA_BYTES];
         padded[..user_data.len()].copy_from_slice(user_data);
         let core = ClientCore::new(
@@ -123,7 +180,7 @@ impl NativeNetEndpoint {
             send_bytes_per_tick,
         )
         .map_err(PyRuntimeError::new_err)?;
-        Ok(Self::from_core(Core::Client(Box::new(core))))
+        Ok(Self::from_core(Core::new(core)))
     }
 
     /// Feed one received datagram to the core. Hostile bytes are fine here.
@@ -138,9 +195,7 @@ impl NativeNetEndpoint {
     /// Advance the core by `dt` seconds.
     fn tick(&self, dt: f64) -> PyResult<()> {
         self.require_sans_io()?;
-        let dt = Duration::try_from_secs_f64(dt)
-            .map_err(|_| PyValueError::new_err("dt must be finite and not negative"))?;
-        lock(&self.core).tick(dt);
+        lock(&self.core).tick(parse_step(dt)?);
         Ok(())
     }
 
@@ -177,25 +232,7 @@ impl NativeNetEndpoint {
 
     /// Everything that happened since the last poll, as tuples.
     fn poll<'p>(&self, py: Python<'p>) -> PyResult<Bound<'p, PyList>> {
-        let events = lock(&self.core).take_events();
-        let items = events
-            .into_iter()
-            .map(|event| -> PyResult<Bound<'p, PyTuple>> {
-                match event {
-                    Event::Connected { peer, user_data } => {
-                        ("connected", peer, PyBytes::new(py, &user_data)).into_pyobject(py)
-                    }
-                    Event::Disconnected { peer, reason } => {
-                        ("disconnected", peer, reason).into_pyobject(py)
-                    }
-                    Event::Message { peer, channel, data } => {
-                        ("message", peer, channel, PyBytes::new(py, &data)).into_pyobject(py)
-                    }
-                    Event::Fatal { reason } => ("fatal", 0u64, reason).into_pyobject(py),
-                }
-            })
-            .collect::<PyResult<Vec<_>>>()?;
-        PyList::new(py, items)
+        event_tuples(py, lock(&self.core).take_events())
     }
 
     /// End a peer's connection. With `flush`, after its reliable messages are
@@ -207,27 +244,12 @@ impl NativeNetEndpoint {
 
     /// Round trip, loss and throughput for a peer, or None if it is gone.
     fn stats<'p>(&self, py: Python<'p>, peer: u64) -> PyResult<Option<Bound<'p, PyDict>>> {
-        let Some(stats) = lock(&self.core).stats(peer) else {
-            return Ok(None);
-        };
-        let dict = PyDict::new(py);
-        dict.set_item("rtt", stats.rtt)?;
-        dict.set_item("packet_loss", stats.packet_loss)?;
-        dict.set_item("bytes_sent_per_second", stats.bytes_sent_per_second)?;
-        dict.set_item("bytes_received_per_second", stats.bytes_received_per_second)?;
-        Ok(Some(dict))
+        lock(&self.core).stats(peer).map(|stats| stats_dict(py, stats)).transpose()
     }
 
     /// What the guards have rejected so far.
     fn counters<'p>(&self, py: Python<'p>) -> PyResult<Bound<'p, PyDict>> {
-        let counters = lock(&self.core).counters();
-        let dict = PyDict::new(py);
-        dict.set_item("implausible", counters.implausible)?;
-        dict.set_item("wrong_source", counters.wrong_source)?;
-        dict.set_item("unauth_over_budget", counters.unauth_over_budget)?;
-        dict.set_item("peer_over_budget", counters.peer_over_budget)?;
-        dict.set_item("panics", counters.panics)?;
-        Ok(dict)
+        counters_dict(py, lock(&self.core).counters())
     }
 
     /// Whether the socket thread is still running.

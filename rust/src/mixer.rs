@@ -390,7 +390,7 @@ impl NativeMixer {
         if rate == 0 || channels == 0 {
             return Err(PyValueError::new_err("rate and channels must be positive"));
         }
-        if pcm.len() % (2 * channels) != 0 {
+        if !pcm.len().is_multiple_of(2 * channels) {
             return Err(PyValueError::new_err(format!(
                 "{} bytes is not a whole number of {channels}-channel frames",
                 pcm.len()
@@ -399,8 +399,10 @@ impl NativeMixer {
         let to_rate = self.rate;
         let samples = py.detach(|| {
             let samples: Vec<i16> = pcm
-                .chunks_exact(2)
-                .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&pair| i16::from_le_bytes(pair))
                 .collect();
             to_stereo_float(&samples, channels, rate, to_rate)
         });
@@ -766,8 +768,8 @@ impl NativeMixer {
                     thread::sleep(Duration::from_micros(50));
                 }
                 engine.render(mix);
-                for (out, sample) in block.chunks_exact_mut(4).zip(mix) {
-                    out.copy_from_slice(&sample.to_le_bytes());
+                for (out, sample) in block.as_chunks_mut::<4>().0.iter_mut().zip(mix) {
+                    *out = sample.to_le_bytes();
                 }
             }
             Ok(())

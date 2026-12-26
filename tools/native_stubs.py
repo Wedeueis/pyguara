@@ -258,7 +258,7 @@ class Source:
         found = []
         at = start
         declares = re.compile(
-            r"((?:#\[(?:[^\[\]]|\[[^\]]*\])*\]\s*)*)(?:pub )?(fn \w+)"
+            r"((?:#\[(?:[^\[\]]|\[[^\]]*\])*\]\s*)*)(?:pub(?:\(\w+\))? )?(fn \w+)"
         )
         while (match := declares.search(self.text, at, end)) is not None:
             found.append(self.function(match[1], match.start(2), owner))
@@ -278,7 +278,7 @@ class Source:
         lines: list[str] = []
         for match in re.finditer(r"#\[pyfunction\]", self.text):
             declared = re.compile(
-                r"((?:\s*#\[[^\n]*\]\s*)*)\s*(?:pub )?(fn \w+)"
+                r"((?:\s*#\[[^\n]*\]\s*)*)\s*(?:pub(?:\(\w+\))? )?(fn \w+)"
             ).match(self.text, match.end())
             assert declared is not None
             lines += self.function(declared[1], declared.start(2)).lines("")

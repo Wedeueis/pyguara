@@ -622,7 +622,8 @@ game does it.
 
 ### Not worth doing
 
-- Splitting `application.py`, `bootstrap.py` or `gpu.rs` for length.
+- Splitting `application.py`, `bootstrap.py` or `gpu.rs` for length. *They
+  were later split by concern, after the December audit.*
 - Simplifying the DI container.
 - Columns *inside* `EntityManager`, or more ports to Rust without a measurement.
 - Removing pygame.

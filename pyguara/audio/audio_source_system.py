@@ -315,7 +315,7 @@ class AudioSourceSystem:
             try:
                 from pyguara.resources.types import AudioClip
 
-                clip = self._resource_manager.load(path, AudioClip)  # type: ignore[type-abstract]
+                clip = self._resource_manager.load(path, AudioClip)
                 self._clip_cache[path] = clip
                 return clip
             except Exception as e:

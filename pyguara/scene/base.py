@@ -225,7 +225,7 @@ class Scene:
                 250,
                 lambda: AudioSourceSystem(
                     self.entity_manager,
-                    container.get(IAudioSystem),  # type: ignore[type-abstract]
+                    container.get(IAudioSystem),
                     container.get(ResourceManager),
                 ),
             ),
@@ -241,7 +241,7 @@ class Scene:
                 )
         self.system_manager.initialize()
 
-        backend = container.get(IRenderer)  # type: ignore[type-abstract]
+        backend = container.get(IRenderer)
         # Until the game moves it, a world position is a screen position.
         self.camera = Camera2D(backend.width, backend.height)
         self.camera.position = Vector2(backend.width / 2, backend.height / 2)
@@ -335,7 +335,7 @@ class Scene:
             from pyguara.physics.collision_system import CollisionSystem
             from pyguara.physics.protocols import IPhysicsEngine
 
-            shared = self._service(IPhysicsEngine, "simulate physics")  # type: ignore[type-abstract]
+            shared = self._service(IPhysicsEngine, "simulate physics")
             self._physics_engine = shared.new_world()
             self._physics_engine.set_collision_system(
                 CollisionSystem(self.event_dispatcher)
@@ -817,7 +817,7 @@ class Scene:
             if self._tilemaps is None:
                 self._tilemaps = TilemapRenderer(
                     self._service(ResourceManager, "draw a map"),
-                    self._service(TextureFactory, "draw a map"),  # type: ignore[type-abstract]
+                    self._service(TextureFactory, "draw a map"),
                     hold=self.load,
                 )
             self._tilemaps.submit(view, position, render_system)

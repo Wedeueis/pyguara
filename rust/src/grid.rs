@@ -386,7 +386,7 @@ impl Grid {
 
 #[cfg(test)]
 mod tests {
-    use super::Grid;
+    use super::{Grid, Seen};
 
     #[test]
     fn a_dead_slot_is_in_no_bucket() {
@@ -397,5 +397,43 @@ mod tests {
         grid.visit_bucket(0, 0, &mut found);
         assert_eq!(found, [0, 2]);
         assert_eq!(grid.items.len(), 2);
+    }
+
+    /// Positions spread over many cells, both sides of zero.
+    fn scattered(count: usize) -> (Vec<f64>, Vec<f64>) {
+        let place = |n: usize, by: usize| ((n * by) % 2000) as f64 * 0.731 - 700.0;
+        ((0..count).map(|n| place(n, 757)).collect(), (0..count).map(|n| place(n, 1201)).collect())
+    }
+
+    #[test]
+    fn a_query_finds_what_measuring_every_distance_finds() {
+        let (xs, ys) = scattered(700);
+        for cell_size in [16.0, 64.0, 900.0] {
+            let mut grid = Grid::default();
+            grid.build(&xs, &ys, cell_size);
+            let (mut seen, mut own, mut shared) = (Seen::default(), Vec::new(), Vec::new());
+            for (x, y, radius) in [(0.0, 0.0, 0.0), (xs[9], ys[9], 40.0), (-650.0, 700.0, 333.0)] {
+                grid.neighbours(x, y, radius, &xs, &ys, &mut own);
+                grid.neighbours_shared(x, y, radius, &xs, &ys, &mut seen, &mut shared);
+                assert_eq!(own, shared, "the two walk the grid in one order");
+                own.sort_unstable();
+                let near = |&slot: &u32| {
+                    let (dx, dy) = (xs[slot as usize] - x, ys[slot as usize] - y);
+                    dx * dx + dy * dy <= radius * radius
+                };
+                assert_eq!(own, (0..700).filter(near).collect::<Vec<u32>>());
+            }
+        }
+    }
+
+    #[test]
+    fn a_grid_built_again_forgets_what_it_held() {
+        let mut grid = Grid::default();
+        let (xs, ys) = scattered(300);
+        grid.build(&xs, &ys, 32.0);
+        grid.build(&[5.0], &[5.0], 32.0);
+        let mut found = Vec::new();
+        grid.neighbours(0.0, 0.0, 1000.0, &[5.0], &[5.0], &mut found);
+        assert_eq!(found, [0]);
     }
 }

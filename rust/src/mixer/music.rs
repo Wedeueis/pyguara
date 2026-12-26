@@ -361,10 +361,10 @@ mod tests {
                 Err(_) => thread::yield_now(),
             }
         }
-        for (index, frame) in heard.chunks_exact(4).enumerate() {
+        for (index, frame) in heard.as_chunks::<4>().0.iter().enumerate() {
             let at = (index % 3000) as i32;
             let second = if at < 700 { 10_001 + at } else { 0 };
-            assert_eq!(frame, [at + 1, at + 1, second, second], "frame {index}");
+            assert_eq!(*frame, [at + 1, at + 1, second, second], "frame {index}");
         }
         let _ = std::fs::remove_dir_all(folder);
     }

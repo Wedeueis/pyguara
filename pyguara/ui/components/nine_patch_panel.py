@@ -73,7 +73,7 @@ class NinePatchPanel(Widget):
         Returns:
             The panel.
         """
-        texture = resources.load(sprite.texture_path, Texture)  # type: ignore[type-abstract]
+        texture = resources.load(sprite.texture_path, Texture)
         return cls(texture, sprite, position, size, color)
 
     def render(self, renderer: UIRenderer) -> None:

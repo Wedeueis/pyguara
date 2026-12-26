@@ -13,6 +13,9 @@ from pyguara.ecs.component import Component
 from pyguara.ecs.entity import Entity
 from pyguara.ecs.manager import EntityManager
 from pyguara.graphics.lighting.components import LightOccluder
+from pyguara.physics.bounds import collider_outline
+from pyguara.physics.components import Collider, ExtraColliders
+from pyguara.physics.types import ShapeType
 
 if TYPE_CHECKING:
     from pyguara.graphics.components.camera import Camera2D
@@ -59,10 +62,6 @@ class _Shape:
 
 def _collider_outlines(entity: Entity) -> list[tuple[list[Vector2], bool]]:
     """The outlines of an entity's solid colliders, around the entity."""
-    from pyguara.physics.bounds import collider_outline
-    from pyguara.physics.components import Collider, ExtraColliders
-    from pyguara.physics.types import ShapeType
-
     colliders: list[Collider] = []
     if entity.has_component(Collider):
         colliders.append(entity.get_component(Collider))
@@ -85,8 +84,6 @@ class OccluderCollector:
         Args:
             entity_manager: The world.
         """
-        from pyguara.physics.components import Collider, ExtraColliders
-
         self._entities = entity_manager
         self._known: dict[str, _Shape] = {}
         self._shapes: list[_Shape] = []

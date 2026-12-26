@@ -282,8 +282,10 @@ fn samples_to_bytes(samples: &[i16]) -> Vec<u8> {
 
 fn bytes_to_samples(bytes: &[u8]) -> Vec<i16> {
     bytes
-        .chunks_exact(BYTES_PER_SAMPLE)
-        .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
+        .as_chunks::<BYTES_PER_SAMPLE>()
+        .0
+        .iter()
+        .map(|&pair| i16::from_le_bytes(pair))
         .collect()
 }
 
@@ -377,7 +379,7 @@ pub fn resample_pcm<'py>(
             "pitch must be positive, got {pitch}"
         )));
     }
-    if pcm.len() % (BYTES_PER_SAMPLE * src_channels) != 0 {
+    if !pcm.len().is_multiple_of(BYTES_PER_SAMPLE * src_channels) {
         return Err(PyValueError::new_err(format!(
             "{} bytes is not a whole number of {src_channels}-channel frames",
             pcm.len()

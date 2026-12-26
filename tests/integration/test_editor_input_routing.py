@@ -22,8 +22,9 @@ os.environ["SDL_AUDIODRIVER"] = "dummy"
 import pygame
 import pytest
 
-from pyguara.application.application import Application, EditorInputSink
+from pyguara.application.application import Application
 from pyguara.application.bootstrap import create_headless_application
+from pyguara.application.protocols import EditorInputSink
 from pyguara.events.input import KeyDownEvent, MouseButtonEvent
 from pyguara.input import keys
 from pyguara.studio.layer import EditorLayer

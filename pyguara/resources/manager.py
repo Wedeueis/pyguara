@@ -8,36 +8,31 @@ of truth for all game assets. It handles:
 4. Asset metadata via `.meta` sidecar files for import settings.
 """
 
-import json
-import math
 import os
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from concurrent.futures import FIRST_COMPLETED, wait
 from functools import partial
 from pathlib import Path
 from typing import Any, NamedTuple, TypeVar
 
 from pyguara import assets
-from pyguara.common.types import Rect
-from pyguara.graphics.atlas import Atlas, AtlasRegion
 from pyguara.log import get_logger
 
 from .async_load import (
     DEFAULT_PUMP_BUDGET_MS,
-    Budget,
-    DecodePool,
+    AsyncLoadQueue,
     LoadBatch,
     LoadRequest,
     LoadState,
 )
+from .atlas import Atlas
 from .exceptions import (
     AmbiguousResourceError,
-    InvalidMetadataError,
     ResourceError,
     ResourceLoadError,
 )
 from .loader import IMetaAwareLoader, IResourceLoader, ITwoPhaseLoader
+from .loaders.atlas_loader import AtlasLoader
 from .meta import AssetMeta, MetaLoader, get_meta_loader
 from .types import Resource, Texture
 
@@ -109,10 +104,7 @@ class ResourceManager:
         self._revision = 0
         self._warned_over_budget = False
 
-        # Asynchronous loading. The pool is lazy: a game that never calls
-        # load_async() starts no threads.
-        self._decode_pool = DecodePool()
-        self._queue: list[LoadRequest] = []
+        self._loads = AsyncLoadQueue(self._settle_from_cache, self._finish)
 
     @property
     def revision(self) -> int:
@@ -461,8 +453,16 @@ class ResourceManager:
             return request
 
         loader = self._loader_for(actual_path)
-        self._schedule_decode(request, loader)
-        self._queue.append(request)
+        if isinstance(loader, ITwoPhaseLoader):
+            decode: Callable[[], object] = partial(self._decode, loader, actual_path)
+            threaded = loader.threaded_decode
+        else:
+            # A single-phase loader cannot be split, so a pump runs all of it.
+            decode = partial(
+                self._load_from_disk, actual_path, resource_type, path_or_name
+            )
+            threaded = False
+        self._loads.add(request, decode, threaded=threaded)
         return request
 
     def _settle_from_cache(self, request: LoadRequest) -> bool:
@@ -518,31 +518,12 @@ class ResourceManager:
         Returns:
             How many requests reached a terminal state this call.
         """
-        if not self._queue:
-            return 0
-
-        budget = Budget(budget_ms)
-        finished = 0
-        still_pending: list[LoadRequest] = []
-
-        # A loader may queue more while one of these loads.
-        queued, self._queue = self._queue, []
-        for request in queued:
-            if finished and budget.spent:
-                still_pending.append(request)
-            elif self._advance(request):
-                finished += 1
-            else:
-                # Decode still in flight; costs no budget to skip.
-                still_pending.append(request)
-
-        self._queue = still_pending + self._queue
-        return finished
+        return self._loads.pump(budget_ms)
 
     @property
     def pending_loads(self) -> int:
         """How many queued loads have not finished."""
-        return sum(1 for request in self._queue if not request.done)
+        return self._loads.pending
 
     def wait_for(self, batch: LoadBatch, budget_ms: float = 0.0) -> None:
         """Pump until `batch` is finished.
@@ -559,20 +540,7 @@ class ResourceManager:
             ValueError: If a request of the batch is not queued here, such as
                 one another manager made. Waiting for it would never end.
         """
-        while not batch.done:
-            queued = {id(request) for request in self._queue}
-            lost = [r for r in batch.requests if not r.done and id(r) not in queued]
-            if lost:
-                raise ValueError(
-                    f"waiting for {lost[0].requested_as!r}, which this manager is "
-                    f"not loading"
-                )
-            if self.pump(budget_ms) == 0:
-                # Every remaining request is mid-decode on a worker.
-                wait(
-                    [r._future for r in self._queue if r._future is not None],
-                    return_when=FIRST_COMPLETED,
-                )
+        self._loads.wait_for(batch, budget_ms)
 
     def shutdown_decode_pool(self, wait: bool = True) -> None:
         """Stop the decode pool, if one was started.
@@ -581,80 +549,14 @@ class ResourceManager:
             wait: Let in-flight decodes finish. A decode holds no device
                 state, so this is cheap.
         """
-        self._decode_pool.shutdown(wait=wait)
-
-    def _schedule_decode(self, request: LoadRequest, loader: IResourceLoader) -> None:
-        """Put a request's decode on a worker, or defer it to the pump.
-
-        Args:
-            request: The request to schedule.
-            loader: Its loader.
-        """
-        if isinstance(loader, ITwoPhaseLoader):
-            decode = partial(self._decode, loader, request.key)
-            if not loader.threaded_decode:
-                request._inline_decode = decode
-                return
-            # One decode for however many asked for it.
-            request._future = next(
-                (
-                    other._future
-                    for other in self._queue
-                    if other.key == request.key and other._future is not None
-                ),
-                None,
-            ) or self._decode_pool.submit(decode)
-            return
-
-        # A single-phase loader cannot be split, so the whole thing runs on
-        # the main thread during a pump. The gain is the spread across
-        # frames, not parallelism -- which for a GIL-holding loader is the
-        # only gain available anyway.
-        request._inline_decode = partial(
-            self._load_from_disk,
-            request.key,
-            request.resource_type,
-            request.requested_as,
-        )
+        self._loads.pool.shutdown(wait=wait)
 
     def _decode(self, loader: ITwoPhaseLoader, key: str) -> _Decoded:
         """Read a file and its sidecar, on whichever thread decodes it."""
         meta = self._meta_loader.load_meta(key)
         return _Decoded(loader.decode(key, meta), meta)
 
-    def _advance(self, request: LoadRequest) -> bool:
-        """Move one request forward as far as it can go now.
-
-        Args:
-            request: The request to advance.
-
-        Returns:
-            True if it reached a terminal state, False if it is waiting on
-            a worker.
-        """
-        # Loaded since it was queued, by an earlier request or a `load()`.
-        if self._settle_from_cache(request):
-            return True
-        try:
-            if request._future is not None:
-                if not request._future.done():
-                    return False
-                request._decoded = request._future.result()
-                request._future = None
-                request.state = LoadState.DECODED
-            elif request._inline_decode is not None:
-                request._decoded = request._inline_decode()
-                request._inline_decode = None
-                request.state = LoadState.DECODED
-
-            self._finish(request)
-        except Exception as e:
-            request.error = e
-            request.state = LoadState.FAILED
-            logger.error("Async load failed for '%s': %s", request.requested_as, e)
-        return True
-
-    def _finish(self, request: LoadRequest) -> None:
+    def _finish(self, request: LoadRequest, decoded: object) -> Resource:
         """Upload a decoded payload, type-check it, and cache it.
 
         Runs on the pumping thread, which is the one that owns the device
@@ -662,6 +564,10 @@ class ResourceManager:
 
         Args:
             request: A request whose decode has completed.
+            decoded: What the decode returned.
+
+        Returns:
+            The resource, in the cache.
 
         Raises:
             TypeError: If the result is not the requested type.
@@ -670,12 +576,13 @@ class ResourceManager:
 
         resource: Resource
         if isinstance(loader, ITwoPhaseLoader):
-            assert isinstance(request._decoded, _Decoded)
-            resource = self._upload(loader, request.key, request._decoded)
+            assert isinstance(decoded, _Decoded)
+            resource = self._upload(loader, request.key, decoded)
         else:
             # A single-phase loader's "decode" already produced the
             # finished, type-checked resource.
-            resource = request._decoded  # type: ignore[assignment]
+            assert isinstance(decoded, Resource)
+            resource = decoded
 
         if not isinstance(resource, request.resource_type):
             self._discard(request.key, resource)
@@ -686,9 +593,7 @@ class ResourceManager:
             )
 
         self._store(request.key, resource)
-        request._decoded = None
-        request.resource = resource
-        request.state = LoadState.READY
+        return resource
 
     def _upload(
         self,
@@ -1243,6 +1148,17 @@ class ResourceManager:
         """
         yield from list(self._path_index.items())
 
+    def cached(self, path_or_name: str) -> Resource | None:
+        """Return a resource if it is loaded, and None if it is not.
+
+        It is not loaded by asking, and asking does not count as a use for
+        the cache budget.
+
+        Raises:
+            AmbiguousResourceError: If more than one indexed file has the name.
+        """
+        return self._cache.get(self._resolve(path_or_name))
+
     def iter_cached(self) -> Iterator[tuple[str, Resource]]:
         """Yield `(path, resource)` for every currently loaded resource.
 
@@ -1281,106 +1197,9 @@ class ResourceManager:
             region = atlas.get_region("player_idle")
         """
         key = self._resolve(metadata_path)
-        atlas = self.build(key, Atlas, partial(self._read_atlas, atlas_path, key))
+        loader = AtlasLoader(partial(self.load, resource_type=Texture))
+        atlas = self.build(key, Atlas, partial(loader.load, atlas_path, key))
         self.acquire(key)
-        return atlas
-
-    def _read_atlas(self, atlas_path: str, metadata_path: str) -> Atlas:
-        """Read an atlas's region map and load its pages.
-
-        Raises:
-            InvalidMetadataError: If the region map is missing or malformed.
-            ResourceLoadError: If a page fails to load.
-        """
-        # Check metadata file exists first (fail fast)
-        if not assets.is_file(metadata_path):
-            raise InvalidMetadataError(metadata_path, "File not found")
-
-        # Load and parse the metadata JSON with detailed error reporting
-        try:
-            metadata = json.loads(assets.read_text(metadata_path))
-        except json.JSONDecodeError as e:
-            raise InvalidMetadataError(
-                metadata_path,
-                f"JSON parsing failed: {e.msg}",
-                line=e.lineno,
-                column=e.colno,
-            ) from e
-
-        # Validate metadata structure
-        if "regions" not in metadata:
-            raise InvalidMetadataError(
-                metadata_path,
-                "Missing required 'regions' key",
-            )
-
-        page_paths = _atlas_page_paths(atlas_path, metadata_path, metadata)
-
-        # Parse regions from metadata with detailed error reporting
-        regions: dict[str, AtlasRegion] = {}
-        for name, region_data in metadata["regions"].items():
-            try:
-                region = AtlasRegion(
-                    name=name,
-                    rect=Rect(
-                        region_data["x"],
-                        region_data["y"],
-                        region_data["width"],
-                        region_data["height"],
-                    ),
-                    original_size=_int_pair(region_data["original_size"]),
-                    offset=_int_pair(region_data.get("offset", (0, 0))),
-                    page=int(region_data.get("page", 0)),
-                    pivot=_optional_pivot(region_data.get("pivot")),
-                    nine_slice=_optional_insets(region_data.get("nine_slice")),
-                )
-            except KeyError as e:
-                raise InvalidMetadataError(
-                    metadata_path,
-                    f"Region '{name}' is missing required field: {e}",
-                ) from e
-            except (TypeError, ValueError) as e:
-                raise InvalidMetadataError(
-                    metadata_path,
-                    f"Region '{name}' has invalid data: {e}",
-                ) from e
-            if not 0 <= region.page < len(page_paths):
-                raise InvalidMetadataError(
-                    metadata_path,
-                    f"Region '{name}' is on page {region.page}, but the atlas "
-                    f"has {len(page_paths)}",
-                )
-            regions[name] = region
-
-        # Load the page textures using existing infrastructure
-        pages: list[Texture] = []
-        for page_path in page_paths:
-            try:
-                pages.append(self.load(page_path, Texture))  # type: ignore[type-abstract]
-            except Exception as e:
-                raise ResourceLoadError(page_path, str(e)) from e
-
-        sequences = metadata.get("sequences", {})
-        if not isinstance(sequences, dict) or not all(
-            isinstance(frames, list) and all(isinstance(f, str) for f in frames)
-            for frames in sequences.values()
-        ):
-            raise InvalidMetadataError(
-                metadata_path, "'sequences' must map names to lists of region names"
-            )
-        try:
-            atlas = Atlas(
-                texture=pages[0],
-                regions=regions,
-                pages=pages,
-                path=metadata_path,
-                sequences=sequences,
-            )
-        except ValueError as e:
-            raise InvalidMetadataError(metadata_path, str(e)) from e
-
-        logger.debug("Loaded atlas '%s' with %d regions", atlas_path, len(regions))
-
         return atlas
 
 
@@ -1408,82 +1227,3 @@ def _free(key: str, resource: Resource) -> None:
         # Worth knowing about, but it must not leave the entry in the cache
         # or abort the caller's unload.
         logger.error("Releasing resource failed, dropping it anyway: %s (%s)", key, exc)
-
-
-def _int_pair(value: Any) -> tuple[int, int]:
-    """Read a two-number list from atlas metadata, as integers."""
-    first, second = value
-    return int(first), int(second)
-
-
-def _optional_pivot(value: Any) -> tuple[float, float] | None:
-    """Read a region's pivot: two finite numbers, or None when absent.
-
-    Raises:
-        ValueError: If it is present and not two finite numbers.
-    """
-    if value is None:
-        return None
-    if not isinstance(value, list) or len(value) != 2:
-        raise ValueError(f"pivot must be [x, y], got {value!r}")
-    x, y = (float(v) for v in value)
-    if not (math.isfinite(x) and math.isfinite(y)):
-        raise ValueError(f"pivot must be finite, got {value!r}")
-    return (x, y)
-
-
-def _optional_insets(value: Any) -> tuple[int, int, int, int] | None:
-    """Read a region's nine-slice insets: four non-negative ints, or None.
-
-    Raises:
-        ValueError: If it is present and not four non-negative integers.
-    """
-    if value is None:
-        return None
-    if (
-        not isinstance(value, list)
-        or len(value) != 4
-        or not all(isinstance(v, int) and not isinstance(v, bool) for v in value)
-        or min(value) < 0
-    ):
-        raise ValueError(
-            f"nine_slice must be [left, top, right, bottom] in pixels, got {value!r}"
-        )
-    left, top, right, bottom = value
-    return (left, top, right, bottom)
-
-
-def _atlas_page_paths(
-    atlas_path: str, metadata_path: str, metadata: dict[str, Any]
-) -> list[str]:
-    """Return every page's image path, `atlas_path` first.
-
-    A later page's file is named in the metadata and lives beside
-    `atlas_path`. A name that could reach anywhere else is refused.
-
-    Raises:
-        InvalidMetadataError: If `pages` is malformed or names a path.
-    """
-    pages = metadata.get("pages")
-    if pages is None:
-        return [atlas_path]
-    if not isinstance(pages, list) or not pages:
-        raise InvalidMetadataError(metadata_path, "'pages' must be a non-empty list")
-    folder = os.path.dirname(atlas_path)
-    paths = [atlas_path]
-    for index, page in enumerate(pages[1:], start=1):
-        image = page.get("image") if isinstance(page, dict) else None
-        if (
-            not isinstance(image, str)
-            or not image
-            or image != os.path.basename(image)
-            or "/" in image
-            or "\\" in image
-            or image in (".", "..")
-        ):
-            raise InvalidMetadataError(
-                metadata_path,
-                f"Page {index} must name an image file beside the atlas, not {image!r}",
-            )
-        paths.append(os.path.join(folder, image))
-    return paths
