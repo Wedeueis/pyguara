@@ -110,15 +110,15 @@ class Game(Scene):
         floor.add_component(RigidBody(body_type=BodyType.STATIC))
         floor.add_component(Collider.box(760, 40))
 
-        ball = self.entity_manager.create_entity("ball")
-        ball.add_component(Transform(position=Vector2(120, 80)))
-        ball.add_component(RigidBody())
-        ball.add_component(Collider.circle(24))
+        self.ball = self.entity_manager.create_entity("ball")
+        self.ball.add_component(Transform(position=Vector2(120, 80)))
+        self.ball.add_component(RigidBody())
+        self.ball.add_component(Collider.circle(24))
 
     def render(self, world_renderer, ui_renderer) -> None:
         world_renderer.clear(Color(20, 24, 32))
         super().render(world_renderer, ui_renderer)  # sprites, maps and lights
-        ball = self.entity_manager.get_entity("ball").get_component(Transform)
+        ball = self.ball.get_component(Transform)
         world_renderer.draw_circle(ball.position, 24, Color(240, 180, 60))
         world_renderer.draw_line(
             Vector2(20, 520), Vector2(780, 558), Color(120, 130, 150), 4
@@ -135,7 +135,7 @@ is, turned with it, lit, and smooth at any refresh rate.
 
 ## See it run
 
-`examples/` holds a small game, seven tutorial modules, eight larger demos and
+`examples/` holds a small game, seven tutorial modules, nine larger demos and
 a networking demo.
 [examples/README.md](examples/README.md) lists them.
 
@@ -152,14 +152,16 @@ uv run python tools/studio_demo.py   # a demo with Studio attached
 - **It needs a GPU by default.** The default renderer is wgpu; on a
   machine with no usable GPU, startup stops and says so. Set
   `display.backend` to `pygame` for the software renderer, which runs
-  anywhere but has no lighting or post-processing. pygame is not
-  installed by default: `pip install 'pyguara[pygame]'`.
-- **Where it has been run.** CI runs the whole suite on Linux, the wgpu
-  renderer included on a software GPU, and the network suite on Windows.
-  The wgpu renderer, native audio, gamepads and Steam have been run by
-  hand on Windows; two players over Steam have not yet
-  ([#402](https://github.com/Wedeueis/pyguara/issues/402)). macOS wheels
-  build but have not been run.
+  anywhere but has no lighting or post-processing, or
+  `display.software_fallback` to use it only where there is no GPU.
+  pygame is not installed by default: `pip install 'pyguara[pygame]'`.
+- **Where it has been run.** CI runs the whole suite on Linux and Windows
+  for every pull request, and on macOS and Python 3.13 for every merge, the
+  wgpu renderer included, on a software GPU where there is no real one. The
+  wgpu renderer, native audio, gamepads and Steam have been run by hand on
+  Windows; two players over Steam have not yet
+  ([#402](https://github.com/Wedeueis/pyguara/issues/402)). Nobody has played
+  a game on macOS yet.
 - **Not here:** skeletal animation, 3D, visual scripting, and a tile editor.
   Maps come from Tiled or LDtk.
 

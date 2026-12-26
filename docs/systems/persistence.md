@@ -7,7 +7,7 @@ migrates old save files forward as your schema changes.
 ```python
 from pyguara.persistence import PersistenceManager
 
-pm = container.get(PersistenceManager)
+pm = self.container.get(PersistenceManager)   # in a scene
 
 pm.save_data("slot_1", {"level": 3, "hp": 100})
 state = pm.load_data("slot_1")            # -> {"level": 3, "hp": 100} or None
@@ -15,7 +15,13 @@ state = pm.load_data("slot_1")            # -> {"level": 3, "hp": 100} or None
 
 The bootstrap wires a `PersistenceManager` backed by a `FileStorageBackend`
 rooted at `./saves` and a `MigrationManager` at `current_version=1`. With an
-`app_name`, `pyguara.run` saves to the per-user data directory instead.
+`app_name`, `pyguara.run` saves to the per-user data directory instead, which is
+where `user_data_path(app_name)` points: `~/.local/share` on Linux,
+`%LOCALAPPDATA%` on Windows, `~/Library/Application Support` on macOS.
+
+`list_saves()`, `exists(key)` and `delete(key)` do what they say, and
+`read_metadata(key)` reads a save's date and version without its payload, for a
+load menu.
 
 ## `save_data` / `load_data`
 
@@ -53,6 +59,26 @@ them is neither written nor read.
 failed checksum, or a failed migration all log and return `None`. A damaged
 save is replaced by its backup, once the backup has been read and upgraded;
 a good save this build cannot use is left where it is.
+
+A `load()` that came from the backup is `RECOVERED`, and one that came from the
+save itself is `LOADED`. Both are `ok`.
+
+## A run and a profile
+
+Some of what a game saves ends with a run, and some never does.
+`MultiScopePersistence` keeps the two apart, each a `PersistenceManager` with a
+folder and a migration version of its own:
+
+```python
+from pyguara.persistence import MultiScopePersistence
+
+scopes = MultiScopePersistence.from_directories("saves", ("run", "meta"))
+scopes.store("meta").save_data("unlocks", unlocks)
+
+run = scopes.begin_run()          # the scope named "run", unless told another
+run.save("floor", floor)
+run.end()                         # the run is over: its saves are deleted
+```
 
 ## Saving during play
 
@@ -168,5 +194,5 @@ check ahead of a load.
 
 `SceneSerializer` (`pyguara.scene`) is the higher-level entry point for
 saving a whole scene's entities and components; it serializes each entity to
-a dict and hands the result to `PersistenceManager.save_data`. See the
-Scenes page for that layer.
+a dict and hands the result to `PersistenceManager.save_data`. See
+[Scenes](../core/scenes.md) for that layer.

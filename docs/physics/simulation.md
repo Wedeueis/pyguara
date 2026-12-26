@@ -1,8 +1,25 @@
 # Physics System
 
 PyGuara simulates physics with **Rapier**, in the native extension, behind
-the `IPhysicsEngine` protocol. It replaced **pymunk** (Chipmunk2D); see
-[Coming from pymunk](#coming-from-pymunk).
+the `IPhysicsEngine` protocol. A game that ran on pymunk, before 0.8, should
+read [Coming from pymunk](#coming-from-pymunk).
+
+A scene asks for physics in `on_enter()`, and everything with a `RigidBody` in
+it is simulated from then on, joints and trigger volumes included:
+
+```python
+def on_enter(self) -> None:
+    self.use_physics(gravity=Vector2(0, 900))   # pixels per second squared, y down
+
+    crate = self.entity_manager.create_entity()
+    crate.add_component(Transform(position=Vector2(400, 100)))
+    crate.add_component(RigidBody())
+    crate.add_component(Collider.box(32, 32))
+```
+
+Without `gravity` it takes the configuration's `physics.gravity_x` and
+`gravity_y`, which are 0. Each scene has a world of its own, `physics_engine`,
+which ends with the scene.
 
 ## Components
 
@@ -11,6 +28,11 @@ Represents a physical object the physics engine simulates.
 - **Dynamic**: Affected by forces and gravity.
 - **Static**: Immovable (walls, ground).
 - **Kinematic**: Moved by code but affects dynamic bodies (platforms).
+
+`velocity` and `angular_velocity` read and set how it moves, from the moment it
+is created. `linear_damping` and `angular_damping` slow it down as drag would,
+`gravity_scale` changes how much gravity pulls on it, and `fixed_rotation` keeps
+it upright.
 
 A **player character is the exception** — it should carry a `CharacterBody`,
 not a `RigidBody`. See [Platformer characters](#platformer-characters-charactermover-not-rigidbody)
@@ -22,14 +44,27 @@ Defines the collision shape and properties.
   `capsule(width, height)`, `polygon(points)` and `segment(points)`, in world
   pixels. Any other field goes by keyword.
 - **Properties**: Friction, Restitution (bounciness), Density.
+- **Layers**: `CollisionLayer(category, mask, group)` says what it collides
+  with. Two shapes meet when each one's mask accepts the other's category, and
+  members of one non-zero group never do.
+- **One-way**: `one_way=True` makes a platform that is solid only from
+  `one_way_normal`, which is up by default.
 - **Trigger**: `is_sensor=True` makes it a non-solid trigger volume.
+
+An entity has one `Collider`. `ExtraColliders` adds shapes to the same body, for
+one that no single shape fits.
 
 ## PhysicsSystem
 
 The `PhysicsSystem` synchronizes the ECS `Transform` component with the physics engine's bodies.
-- **Pre-Step**: Updates the engine's bodies if ECS transforms changed (Kinematic/Manual).
+- **Pre-Step**: Moves the bodies whose `Transform` your code changed.
 - **Step**: Advances simulation (`dt`).
-- **Post-Step**: Updates ECS transforms from the engine's bodies (Dynamic).
+- **Post-Step**: Updates the `Transform` of the bodies that moved.
+
+A `Transform` you write to is therefore followed, for a body of any type: a
+dynamic one is moved there and keeps its velocity. A `RigidBody` or a `Collider`
+already in use is not watched: after changing a field of one, call
+`entity_manager.notify_component_changed(entity.id, Collider)`.
 
 A force from `apply_force` lasts for the whole of the next step, whatever the
 number of substeps, and then is gone: apply it each tick to keep pushing.
@@ -38,25 +73,25 @@ A size that is not above zero, or a number that is not finite, raises
 
 ### Substepping
 
-The world runs no continuous collision detection, so in principle a body
-moving `velocity × dt` in one solver step can pass through anything thinner
-than that jump. `physics.substeps` (default **4**) splits each tick into
-that many solver steps to shorten it.
-
-What they buy in practice is joints. A chain of 20 pinned links with a
+`physics.substeps` (default **4**) splits each tick into that many solver
+steps. What they buy is joints. A chain of 20 pinned links with a
 weight 50 times a link's on the end stretches 0.3% at four substeps, 30% at
 two, and comes apart at one. Stacking does not change: a column of 20
 boxes sinks 12 px at any count. Four cost 2.7x one while bodies move and
 1.4x once they sleep; `docs/guides/performance.md` has the table. A game
 with many moving bodies and no joints can set `physics.substeps` to 1 or 2.
 
-Nor do thin walls need them: Rapier keeps them solid without substeps.
-Measured with `tests/integration/test_collision_robustness.py`'s
-`fire_at_wall` and **one** substep, an 8px box stops at a 10px wall at 20,000 px/s (333px a step), and
-a 1px box at a 1px wall. Only a circle of 1 or 2px fired into a wall as
-thin, at 20,000 px/s, came out just past it. Chipmunk tunnelled at 1,200
-px/s through that 10px wall with one substep. Fast projectiles should still
-use `raycast` rather than lean on the solver.
+### Fast bodies
+
+Static walls stop a fast body whatever the substeps: with **one**, an 8px box
+stops at a 10px wall at 20,000 px/s (333px a step), and a 1px box at a 1px
+wall. Only a circle of 1 or 2px fired into a wall as thin, at 20,000 px/s, came
+out just past it.
+
+*Moving* bodies are another matter: two of them can pass through each other
+between two steps. `RigidBody(continuous=True)` prevents it for the body that
+has it, at some cost, so give it to bullets and not to everything. A shot that
+hits at once needs no body at all: use `raycast`.
 
 ### The engine
 
@@ -110,7 +145,10 @@ wires to the physics engine. Subscribe on the `EventDispatcher`:
     overlapping a sensor collider.
 
 ```python
-def on_collision(self, event: OnCollisionBegin):
+def on_enter(self) -> None:
+    self.event_dispatcher.subscribe(OnCollisionBegin, self.on_collision)
+
+def on_collision(self, event: OnCollisionBegin) -> None:
     print(f"Entities {event.entity_a} and {event.entity_b} collided!")
 ```
 
@@ -222,5 +260,5 @@ The same model extends to what the character touches:
 
 `RigidBody` is still the right choice for everything else — crates before
 they're pushed, ragdolls, projectiles, the level's static geometry. See
-`docs/physics/character-movement.md` for why this split exists and the
-defects it fixes.
+[Character Movement](character-movement.md) for how it works and the order the
+systems run in.

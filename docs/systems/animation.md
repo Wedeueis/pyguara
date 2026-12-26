@@ -135,10 +135,6 @@ That is the whole of it. `TweenSystem` is registered on every scene's
 `SystemManager` (priority **120**), so the value is written every tick and the
 binding is dropped when it finishes.
 
-Before this, tweening one property was about forty lines per effect: hold a
-reference, own a `TweenManager`, tick it in a system you wrote, read
-`current_value`, write it back.
-
 ### Paths
 
 The first segment names a component the way `entity.transform` does; the rest
@@ -185,11 +181,11 @@ stop_tweens(entity)                           # everything on this entity
 ### Why a scene system, not a global manager
 
 An app-wide `TweenManager` outlives the scene whose entities it animates, and
-goes on writing to components of entities that no longer exist. That is the
-same leak #55 fixed for coroutines. A scene-owned system cannot have it: the
-scene's `SystemManager.cleanup()` takes the tweens with it.
+goes on writing to components of entities that no longer exist. A scene-owned
+system cannot have that leak: the scene's `SystemManager.cleanup()` takes the
+tweens with it.
 
-Priority 120 puts it **first** in the engine band, before steering, AI and the
+Priority 120 puts it early in the engine band, before steering, AI and the
 scene's own update — otherwise every reader is one frame behind the animation
 it can see on screen.
 
@@ -277,7 +273,7 @@ does not drop frames or drift behind. A clip that ends, `ONCE` or
 
 ### Playback modes
 
-`loop` could only say "start over" or "stop". `mode` says more:
+`loop` can only say "start over" or "stop". `mode` says more:
 
 | `PlaybackMode` | At the last frame |
 | --- | --- |

@@ -1,22 +1,15 @@
 # Developer Tools
 
-PyGuara ships an in-game **developer overlay** (`pyguara.tools`) drawn on the
-engine's own backend-agnostic `UIRenderer` -- no external GUI toolkit. It is a
-*debug and inspection* surface. A full scene-authoring application (level
-editor, animation editor, agentic authoring harness) is tracked separately as
-[#53](https://github.com/Wedeueis/pyguara/issues/53).
+Two surfaces help while a game is being made. This page covers both:
 
-> An earlier Dear ImGui editor (`pyguara/editor`) was removed: its pygame
-> integration hard-imports `OpenGL.GL`, PyOpenGL was never a dependency, so it
-> had never executed. Its useful parts were rebuilt as the tools below.
->
-> A **second**, working ImGui layer now exists beside them --
-> [the ImGui editor layer](#the-imgui-editor-layer) -- drawing through the
-> engine's own wgpu device instead of PyOpenGL. It lives in
-> `pyguara.studio`, with the authoring application built on it; there is no
-> `pyguara/editor` package any more. The two surfaces are independent:
-> attaching the editor layer changes nothing about the overlay, and the
-> overlay remains the only dev surface on the Pygame backend.
+- **The overlay** (`pyguara.tools`) reports on a running game: frame time,
+  events, collision shapes. It draws through the engine's own `UIRenderer`, so it
+  works on every backend.
+- **The editor layer** (`pyguara.studio`) draws Dear ImGui panels over the game.
+  It needs the wgpu backend and the `studio` extra.
+
+To change a scene and keep the result, use [PyGuara Studio](studio.md), which is
+built on the second.
 
 ## Enabling the overlay
 
@@ -26,7 +19,7 @@ editor, animation editor, agentic authoring harness) is tracked separately as
 from pyguara.application.bootstrap import create_sandbox_application
 
 app = create_sandbox_application()
-app.run(MyScene("main", app._event_dispatcher))
+app.run(MyScene())
 ```
 
 Press **F12** to toggle the whole overlay, then a function key per tool.
@@ -38,76 +31,12 @@ Press **F12** to toggle the whole overlay, then a function key per tool.
 | F4 | `PhysicsDebugger` | Collision shape wireframes |
 | F8 | `ShortcutsPanel` | This table, in-game (read live from the `ToolManager`) |
 
-`ShortcutsPanel` builds its table from `ToolManager.iter_shortcuts()` at
-render time, so it stays in step with whatever `SandboxApplication`
-registered rather than a hand-kept copy.
+The other function keys are free. The collision shapes are drawn through the
+scene's camera, where the bodies are. The sandbox also reloads
+[assets as they are saved](dev.md).
 
-### What the overlay does not do, and where it went
-
-**F2, F5, F6, F7 and F9 are unbound**, and the gaps are deliberate rather
-than a renumbering: a developer reaching for the old key finds nothing
-there instead of something else.
-
-| Was | Does what | Now |
-| --- | --- | --- |
-| F5 `HierarchyTool` | List entities, click to select | Studio's **Hierarchy** panel |
-| F2 `EntityInspector` | Inspect and live-edit components | Studio's **Inspector** panel |
-| F9 `TransformGizmo` | Translate/rotate/scale handles | Studio's **viewport gizmo** |
-| F6 `ConfigInspector` | Live-edit `GameConfig`, `S` to save | Studio's **Config** panel |
-| F7 `AssetsTool` | Browse resources, spawn from a `DataResource` | Studio's **Resources** panel |
-
-The first three were duplicates, and the weaker of the two copies.
-Studio's gizmo is 814 lines against 353: it has drag state, handle
-hit-testing, axis locking, snapping and one undo entry per drag, where
-the overlay's drew arrows and read `Q`/`W`/`E`. Its Inspector routes an
-accepted edit through `set_field`, so the change lands on an undo stack
-and in an audit journal; the overlay's wrote straight onto the component.
-Keeping both meant two ways to change the world, only one of which kept a
-record.
-
-**The last two were not duplicates**, and removing them removed
-capability. Both have since been rebuilt in Studio, as the **Config**
-and **Resources** panels. They went with the rest because they were built on the same
-widget layer, `pyguara/tools/tweakable.py`, and that layer is why none of
-these were good enough to keep: **nothing in the overlay scrolls** — a
-grep for `scroll` or `wheel` across the package returned nothing, so a
-list longer than its panel simply ran off the bottom — and its number
-editor stepped by a hard-coded `1.0` when you clicked the left or right
-half of a row, which cannot express a `0.5` damping value at all.
-Studio has a scrolling dockable surface, and its number fields take any
-value.
-
-> **Screen-space only.** `PhysicsDebugger` draws using `Transform.position`
-> as a *screen* coordinate -- no camera transform. It lines up only with
-> the camera at the origin at zoom 1. The world-to-screen unification
-> (issue #23) is the fix.
-
-## Authoring, as opposed to diagnosing
-
-The overlay reports; it does not author. Everything that *changes* the
-world now lives in [PyGuara Studio](studio.md), which is attached
-explicitly and needs the wgpu backend:
-
-```python
-from pyguara.application.bootstrap import create_application
-from pyguara.studio import attach_studio
-
-app = create_application()
-attach_studio(app.container)
-app.run(MyScene("game", app._event_dispatcher))
-```
-
-**On the Pygame backend there is no authoring surface**, and that is the
-honest statement of the trade. Studio and the editor layer need the GL
-context the render graph owns, and a Pygame window is a software surface
-with none. What that backend keeps is this overlay: frame timing, the
-event stream, collision wireframes and the shortcut table -- enough to
-debug a running game, not enough to build a scene in one.
-
-Scene save/load remains available programmatically through
-`SceneSerializer` (`save_scene` / `load_scene`), and `EntityManager.clear()`
-is the supported way to empty a world before reloading -- it fires
-`subscribe_entity_removed` callbacks and flushes cached queries.
+The overlay reports and does not edit. On the Pygame backend it is the only
+surface there is, since the editor layer needs a GPU device.
 
 ## Writing a custom tool
 
@@ -141,10 +70,11 @@ class SpawnCounter(Tool):
 ```
 
 ```python
-import pygame
+from pyguara.input import keys
+from pyguara.tools import ToolManager
 
 app = create_sandbox_application()
-app._tool_manager.register_tool(SpawnCounter(app.container), pygame.K_F10)
+app.container.get(ToolManager).register_tool(SpawnCounter(app.container), keys.F10)
 ```
 
 Registering a name that is already taken **replaces** the old tool (its
@@ -155,11 +85,9 @@ undo anything `__init__` acquired, such as an `EventDispatcher` subscription
 way before the engine tears down.
 
 `Tool._entity_manager` resolves the active scene's `EntityManager` on every
-access. **Before the first scene switch there is no world**, so it returns a
-single throwaway empty manager -- fine to read, but a tool that *mutates* the
-world in that window is writing into an orphan no scene will ever see. Return
-`True` from `process_event` to stop an event reaching the game.
-
+access. **Before the first scene starts there is no world**, so it returns an
+empty manager that no scene will ever see: fine to read, pointless to write.
+Return `True` from `process_event` to stop an event reaching the game.
 
 ## The ImGui editor layer
 
@@ -172,7 +100,7 @@ from pyguara.studio import attach_editor
 
 app = create_application()
 attach_editor(app.container)
-app.run(MyScene("game", app._event_dispatcher))
+app.run(MyScene())
 ```
 
 `attach_editor` gives you the layer and nothing else: a context, the input
@@ -183,25 +111,12 @@ and `attach_studio` calls `attach_editor` to get it. Ask for the layer when
 you want to look at the world, and for Studio when you want to change it
 and keep a record.
 
-The two used to be separate packages, `pyguara/editor` and
-`pyguara/studio`, with ten imports and a panel subclass crossing between
-them. They are one package now. What *is* a boundary is the `pyguara.tools`
-overlay above: it draws through `UIRenderer`, needs no ImGui, and works on
-the Pygame backend, which has no GPU device for this layer to draw into.
-
 `attach_editor` returns the `EditorLayer`, and registers it in the container
 so game code can reach it. It returns `None` -- logging why -- when the
 editor cannot run: ImGui is not installed, or the backend has no GPU render
 graph. It does not half-install.
 
-It works on both `create_application()` and `create_sandbox_application()`,
-which draw a frame the same way. That was briefly not true:
-`SandboxApplication` used to override `_render()` wholesale and never
-executed a single render-graph pass, so the editor attached and was then
-never drawn -- and the sandbox also skipped lighting, compositing and
-post-processing on the GPU backend. It now overrides the
-`_render_overlays()` hook instead and inherits the frame loop, so an
-overlay adds itself without restating how a frame is drawn.
+It works with both `create_application()` and `create_sandbox_application()`.
 
 ### Why wgpu-only
 
@@ -211,24 +126,9 @@ has none: its `PygameRenderGraph` is a stub with no device, and the window it
 opens is a software surface. On that backend `attach_editor` declines and the
 `pyguara.tools` overlay above stays the dev surface.
 
-### Why not `imgui_bundle.python_backends`
-
-Those backends import `OpenGL.GL`. An undeclared PyOpenGL dependency is
-exactly what made the *first* editor dead code, so the renderer here
-(`pyguara.studio.wgpu_renderer.WgpuImGuiRenderer`) draws through the frame
-the renderer is already using rather than standing up a second graphics
-stack. `pyguara.studio.availability.IMGUI_AVAILABLE` records whether ImGui
-imported, and a test asserts it is `True`, so the editor cannot quietly
-switch itself off again.
-
-ImGui itself stays optional, and the thing that keeps it so is an import
-rule rather than a flag: nothing the agent transport loads --
-`pyguara.studio`, `pyguara.studio.ops.*`, `pyguara.studio.session`,
-`pyguara.studio.attach` -- may import Dear ImGui at module scope, so
-`pyguara studio ops` runs on an install without it. Now that the layer and
-Studio share a package that is one unguarded import away at all times, and
-`tests/studio/test_attach.py` asserts it in a fresh interpreter: not that
-the transport still works without ImGui, but that it never asked for it.
+ImGui is optional. `pyguara.studio.availability.IMGUI_AVAILABLE` says whether it
+imported. The agent transport, `pyguara studio ops`, runs without it: nothing it
+loads imports ImGui.
 
 ### Panels
 
@@ -239,21 +139,17 @@ the transport still works without ImGui, but that it never asked for it.
 
 Both read `PanelContext`, which carries the active scene's `EntityManager`
 (or `None` when no scene is active yet) and the shared `Selection`. The
-inspector edits `bool`, `int`, `float`, `str`, `Vector2` and `Color` fields
+inspector edits `bool`, `int`, `float`, `str`, enum, `Vector2` and `Color` fields
 and draws anything else read-only. A `frozen=True` component is drawn
 read-only rather than assigned to, and every accepted edit ends with
 `EntityManager.notify_component_changed()` so anything mirroring the
 component -- physics bodies, render batches, the spatial index -- is told.
 
 **Where an accepted edit goes depends on who attached the panel.** Under
-`attach_editor` it is the direct write above, which is all a layer with no
-history can honestly do. Under `attach_studio` the panel is given the
-attachment, and every accepted field becomes the same `set_field`
-operation an agent calls -- so it lands on the same undo stack, in the same
-journal, and under the same approval mode. That used to be a
-`StudioInspectorPanel` subclass in the other package, overriding the one
-method that writes; with both in `pyguara.studio` it is one class and a
-constructor argument.
+`attach_editor` it is the direct write above, with no undo. Under
+`attach_studio` every accepted field becomes the same `set_field` operation an
+agent calls, so it lands on the same undo stack, in the same journal, and under
+the same approval mode.
 
 ### Custom panels
 
@@ -287,8 +183,6 @@ ImGui owes an `End` even for a collapsed window.
 
 ### Input
 
-`EditorLayer.process_event()` takes the engine's own events -- the editor
-never imports pygame -- and returns `True` when ImGui is using that kind of
-input, so the caller can stop the event reaching the game. Scroll and typing
-arrive as `MouseWheelEvent` and `TextInputEvent`, which the window backends
-translate from SDL alongside the existing key and mouse events.
+`EditorLayer.process_event()` takes the engine's own events and returns `True`
+when ImGui is using that kind of input, so it does not reach the game. Scroll and
+typing arrive as `MouseWheelEvent` and `TextInputEvent`.

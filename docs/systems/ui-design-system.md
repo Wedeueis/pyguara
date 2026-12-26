@@ -22,8 +22,7 @@ caller.
 ## Semantic colour roles
 
 `ColorScheme` has two layers. The **base** five -- `primary`, `secondary`,
-`background`, `text`, `border` -- are the shorthand themes have always been
-written in. The **semantic roles** are what components actually read:
+`background`, `text`, `border` -- are a shorthand to write a theme in. The **semantic roles** are what components actually read:
 
 | Group | Roles |
 | --- | --- |
@@ -31,12 +30,6 @@ written in. The **semantic roles** are what components actually read:
 | Text | `text_heading`, `text_body`, `text_muted`, `text_faint`, `text_on_primary`, `text_on_disabled` |
 | Edges | `edge`, `edge_strong`, `focus_ring` |
 | Actions | `action_primary`, `action_primary_hover`, `action_primary_press`, `action_secondary`, `action_disabled` |
-
-The roles exist because the base five had to be overloaded: `secondary`
-meant the accent *and* the hover fill *and* the focus ring *and* a
-checkbox's tick, and a placeholder was drawn in the border colour because
-it happened to be dim enough. A design system cannot be stated in that
-vocabulary.
 
 ### Deriving a scheme
 
@@ -101,13 +94,10 @@ raised.
 ### Why the bevel is opaque
 
 The obvious bevel is white at low alpha on the top edge and black on the
-bottom. It does not work: both UI backends draw through `pygame.draw`, which
-**replaces** the destination pixel including its alpha rather than blending.
-On the pygame backend the surface is opaque, so a 45/255 white lands as
-solid white; on the (since retired) ModernGL backend the overlay was `SRCALPHA`, so the same
-call punches a transparent hole in the element. `bevel_edges()` mixes the
-highlight into the fill colour on the CPU instead, which gives the same
-result on both backends and is deterministic enough to assert in a test.
+bottom. The pygame backend draws shapes with `pygame.draw`, which **replaces** the
+pixel rather than blending, so a faint white would land as solid white.
+`bevel_edges()` mixes the highlight into the fill colour first, which gives the
+same result on both backends.
 
 ## Fonts
 
@@ -139,7 +129,7 @@ menu and an options panel, all skinned by `cerrado_dusk()` and none of them
 holding a colour of their own.
 
 ```bash
-uv run python tools/agent_view.py guara_falcao --gl --frames 40 --shot 39
+uv run python tools/agent_view.py guara_falcao --frames 40 --shot 39
 ```
 
 It is also where the pieces that are *not* colour get exercised —

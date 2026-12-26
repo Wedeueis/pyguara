@@ -1,15 +1,13 @@
 # Declarative UI Builder
 
-`UIBuilder` builds a UI tree the way the imperative API builds one, with the
-parent threaded through a `with` block instead of a local variable. It is
-**opt-in sugar, not a replacement**: every screen already written against
-`add_child()` keeps working untouched, and the builder produces an
-indistinguishable tree.
+`UIBuilder` builds a UI tree with nested `with` blocks. The tree it makes is the
+same one `add_child()` calls would, so the two can be mixed freely.
 
 ```python
 from pyguara.common.types import Vector2
 from pyguara.ui import UIBuilder
 
+# In a scene's on_enter(), where ui_manager is self.ui_manager.
 with UIBuilder(ui_manager) as ui:
     with ui.box(Vector2(270, 288), Vector2(260, 220), spacing=14) as column:
         ui.label("Main Menu", font_size=44)
@@ -83,9 +81,7 @@ with UIBuilder(ui_manager) as ui:
 
 ## Custom widgets
 
-A game's own elements are the normal case, not the exception --
-`guara_falcao` builds its screens out of `BevelPanel`, `BevelButton` and
-`Scrim`. `add()` takes any `UIElement` and returns it with its own type
+`add()` takes any `UIElement` and returns it with its own type
 intact; `nest()` does the same and descends into it:
 
 ```python
@@ -104,7 +100,7 @@ panel rather than silently adding nothing.
 
 | Containers | Leaves |
 | --- | --- |
-| `box()`, `panel()`, `navbar()`, `canvas()` | `label()`, `button()`, `checkbox()`, `slider()`, `text_input()`, `progress_bar()`, `image()` |
+| `box()`, `panel()`, `nine_patch_panel()`, `navbar()`, `canvas()` | `label()`, `rich_label()`, `button()`, `checkbox()`, `slider()`, `text_input()`, `progress_bar()`, `image()` |
 | `nest(element)` — any element | `add(element)` — any element |
 
 Positions default to the origin: a child's position is overwritten by its
@@ -189,4 +185,5 @@ text_case.upper("iptal")    # "İPTAL"
 `RichLabel` is its own text draw, so a line of five styles costs five.
 
 Bold and italic come from `UIRenderer.draw_text(..., bold=, italic=)`, so a custom
-renderer has to accept them. They use whatever faces the system's font provides.
+renderer has to accept them. They use the bundled face's own bold and
+italic, or the [theme's](ui-design-system.md#fonts).

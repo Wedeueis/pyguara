@@ -13,7 +13,7 @@ per frame:
   1. measure frame time, clamped to physics.max_frame_time
   2. poll input and system events
   3. drain the queued-event backlog  (once, under a time budget)
-  4. while accumulator >= fixed_dt:  _fixed_update(fixed_dt)
+  4. while accumulator >= fixed_dt:  _fixed_update(fixed_dt)  (a few at most)
   5. _update(frame_time)
   6. _render()
 ```
@@ -30,12 +30,19 @@ coroutines.
 fixed steps — and hands it to the scene so `Transform.interpolate` entities do
 not visibly move at the physics rate.
 
-### Why the frame time is clamped
+### Why a slow frame does not catch up in full
 
-`physics.max_frame_time` (0.25s by default) bounds how much backlog one frame
-can add. Without it, a frame that takes longer than the work it schedules
-compounds into an ever-growing queue of fixed updates — the "spiral of death".
-At 60 Hz the clamp caps a single frame at 15 fixed steps.
+A frame that takes longer than the work it schedules would add ever more fixed
+updates to the next one — the "spiral of death". Two settings stop it:
+
+| Setting | Default | What it bounds |
+| --- | --- | --- |
+| `physics.max_frame_time` | 0.25 s | How much time one frame can add |
+| `physics.max_steps_per_frame` | 5 | How many fixed updates one frame runs |
+
+What is owed beyond the last step is dropped, so the game slows down instead of
+falling further behind. At 60 Hz, five steps keep real time down to 12 frames a
+second. `Application.dropped_fixed_steps` counts what was dropped.
 
 ### Why the event queue is drained outside that loop
 
@@ -43,9 +50,22 @@ Queued events are drained **once per frame**, before the fixed updates that
 consume them, under `event_queue_time_budget_ms` (5ms by default).
 
 Draining inside the accumulator loop would multiply the budget by the step
-count — a frame lagging by the full `max_frame_time` would spend 15× the
-budget, at exactly the moment a spiral is beginning. The budget exists to
-prevent that, so it is spent per frame.
+count, at exactly the moment a spiral is beginning. The budget exists to
+prevent that, so it is spent per frame. While a replay is recorded or played
+there is no budget, since how many events fit in one differs every time.
+
+## Slow motion and pausing
+
+```python
+self.application.time_scale = 0.3   # slow motion
+self.application.paused = True      # game time stops; frames still draw
+```
+
+Both change how much game time a frame is worth, not `fixed_dt`: slow motion
+means fewer fixed updates per real second, and a paused game runs none.
+`update(dt)` gets the scaled time too, and so does what waits in
+`EventDispatcher.dispatch_after()`. `paused` wins over `time_scale`, which
+keeps its value for when play resumes.
 
 ## Lifecycle events
 
@@ -160,21 +180,27 @@ app.run(MyScene())
 | Entry point | Backend |
 | --- | --- |
 | `create_application()` | The configured backend — wgpu or pygame |
+| `create_container()` | Same, handed over before the `Application` is built from it, for a game that adds services or render passes |
 | `create_sandbox_application()` | Same, plus the developer tool overlays |
-| `create_headless_application()` | No SDL video at all; for tests |
+| `create_headless_application()` | No window and no GPU; for tests |
+| `create_headless_container()` | Its container, as `create_container()` is the other's |
 | `create_headless_sandbox_application()` | Headless, plus tools |
 
-The headless entry points are **test-only**. They swap the
-window/renderer/UI-renderer/texture-factory quartet for no-op equivalents so
-the suite can boot a real `Application` without a display; everything else
-wires up identically.
+The headless entry points swap the window, the two renderers and the texture
+factory for equivalents that do nothing, so a test can boot a real
+`Application` without a display. Everything else wires up identically.
+Studio's servers use the container too, on a machine with no GPU.
+
+`create_application()`, `create_container()` and `pyguara.run()` take an
+`app_name`, and an optional `app_author`. With a name, saves, settings and logs
+go in the player's data folder; see [Persistence](../systems/persistence.md).
 
 ## Configuration
 
 Configuration is managed by `ConfigManager` (`pyguara/config`) — see
 **[Configuration](configuration.md)** for the full reference. In brief:
 - **Loading/Saving**: JSON serialization.
-- **Validation**: Rules checking (e.g., "Screen width must be > 640").
+- **Validation**: Rules checking (e.g., the screen must be at least 640 wide).
 - **Events**: Dispatches `OnConfigurationChanged` when settings are modified.
 
 ---

@@ -1,10 +1,9 @@
 # AI System
 
-The AI module (`pyguara.ai`) provides a robust suite of tools for creating intelligent agents, from simple state machines to complex behavior trees.
+`pyguara.ai` has what an agent needs to decide and to move: behaviour trees, state
+machines, pathfinding, steering, flocks and hordes.
 
-## 🧠 Behavior Trees
-
-PyGuara features a professional-grade Behavior Tree (BT) implementation, perfect for complex decision-making.
+## Behavior trees
 
 ### Core Components
 
@@ -14,7 +13,13 @@ PyGuara features a professional-grade Behavior Tree (BT) implementation, perfect
     *   **ConditionNode**: Checks a boolean predicate (Leaf).
     *   **SequenceNode**: Runs children in order until one fails (AND logic).
     *   **SelectorNode**: Runs children in order until one succeeds (OR logic).
-    *   **ParallelNode**: Runs children simultaneously.
+    *   **ParallelNode**: Ticks all its children, every tick.
+    *   **ReactiveSequenceNode**, **ReactiveSelectorNode**: The same as the first
+        two, and re-checked from the first child on every tick, so a guard that
+        fails or a more urgent branch interrupts what is running.
+    *   **RandomSelector**: A selector that tries its children in a random order.
+    *   **WaitNode**, **BlackboardCondition**, **SetBlackboard**: Leaves for a
+        pause, and for testing and writing a blackboard key.
 *   **Decorators**:
     *   `InverterNode`, `RepeaterNode`, `SucceederNode`, `UntilFailNode`.
     *   `CooldownNode(seconds, child)`: fails for that long after its child
@@ -25,7 +30,7 @@ PyGuara features a professional-grade Behavior Tree (BT) implementation, perfect
 ### Usage Example
 
 ```python
-from pyguara.ai import AIComponent
+from pyguara.ai import AIComponent, AISystem
 from pyguara.ai.behavior_tree import BehaviorTree, SequenceNode, ActionNode, NodeStatus
 
 def move_to_player(context):
@@ -41,8 +46,10 @@ root = SequenceNode([
     ActionNode(attack_player),
 ])
 
-# Attach to an entity; AISystem ticks the tree once per frame
-ai_component = AIComponent(behavior_tree=BehaviorTree(root))
+enemy.add_component(AIComponent(behavior_tree=BehaviorTree(root)))
+
+# In on_enter(). Ticks every AIComponent's tree or state machine, once a tick.
+self.system_manager.register(AISystem(self.entity_manager), Phase.LOGIC)
 ```
 
 ### The tick context
@@ -52,19 +59,21 @@ ai_component = AIComponent(behavior_tree=BehaviorTree(root))
 `context.dt`; ticking a tree with a bare object that has no `dt` falls back to a
 fixed step and drifts with the real frame rate.
 
-## 🔄 Finite State Machines (FSM)
+## State machines
 
-For simpler logic, use the FSM system.
+For simpler logic, give the `AIComponent` an `fsm` instead of a tree.
 
 *   **State**: Abstract base class with `on_enter`, `update`, `on_exit`.
 *   **StateMachine**: Manages current state and transitions. `add_state(name,
-    state)` registers a state; `set_initial_state(name)` and a state's
-    `update()` return value drive transitions by name. An unknown name is
+    state)` registers a state and `set_initial_state(name)` starts it. A state
+    moves on by returning the next one's name from `update()`, or
+    `add_transition(from, to, predicate)` moves it from outside, with `None` as
+    `from` for any state, or `on_event="hit"` instead of a predicate. An unknown name is
     logged as a warning and ignored -- the machine is not left in a half-
     transitioned state. An event posted with `post_event()`, from anywhere, is
     delivered once, on the next update.
 
-## 🧭 Pathfinding & Steering
+## Pathfinding and steering
 
 *   **AStarPathfinder**: A generic A* solver over any `Graph` (a `get_neighbors`
     / `cost` protocol). Graph nodes only need to be hashable, not orderable.
@@ -75,6 +84,10 @@ For simpler logic, use the FSM system.
     grid `offset` works). `OctileDistance` and `EuclideanDistance` never
     overestimate, so the path found is the shortest, unless a cell's weight is
     below 1. A smoothed path cuts no solid corner, as a step in the grid does not.
+*   **FlowFieldService**: One field for many agents going to the same place.
+    `recompute([goal_cell])` works it out, and does nothing when neither the goal
+    nor the grid has changed. `vector_at(position, cell_size)` is the way to go
+    from there, and `cost_at(cell)` how far it is.
 *   **Steering**: `SteeringSystem` runs an entity's `SteeringAgent` each frame.
     `SteeringAgent.behavior` is a `SteeringBehaviorType`: `SEEK`, `ARRIVE`,
     `FLEE`, `WANDER`, `PURSUIT`, `EVADE`. `PURSUIT` and `EVADE` intercept or
@@ -88,9 +101,10 @@ For simpler logic, use the FSM system.
     polygon graph and returns the shortest path inside the polygons it chose,
     bending only at corners. Edges shared only in part do not connect.
 
-## 📝 Blackboard
+## Blackboard
 
-The **Blackboard** pattern allows different AI systems (or nodes in a BT) to share data (e.g., "TargetPosition", "AlertLevel") without tight coupling.
+What an agent knows, such as its target or how alert it is, shared by the nodes of
+its tree or the states of its machine. `set(key, value)` and `get(key)` use it,
 `delete(key)` forgets one, and `clear()` all of them.
 
 ## Flocking in a level with walls
@@ -99,7 +113,7 @@ The **Blackboard** pattern allows different AI systems (or nodes in a BT) to sha
 goes straight through walls. In a level, steer with the flock and move with something that
 collides: build it with `integrate=False`, and it only updates each agent's `velocity`.
 Copy that into the agent's `TopDownBody.velocity`, and `TopDownSystem` moves it through
-`CharacterMover`, sliding along solids. Both stores honour it.
+`CharacterMover`, sliding along solids.
 
 ```python
 flock = FlockingSystem(entity_manager, integrate=False)
@@ -169,19 +183,13 @@ swarm.kill(swarm.query_radius(player_position, 150.0))
 `FlockingSystem` has been benchmarked — see
 [Measured Limits](../guides/performance.md) for the full table.
 
-**Roughly 1,000 fully-simulated boids fit in a 60 Hz frame**, or about 2,000
-with steering staggered to 20 Hz. Three things follow from the measurements:
+**3,000 boids take about 6 ms a tick**, a little over a third of a 60 Hz frame.
+Most of that is reading and writing their components, so:
 
-- **Density is an independent variable.** A flocking tick is O(n·k) — n agents
-  each visiting k neighbours — so a flock converging on one point costs far
-  more than the same flock spread out: 3,000 agents cost 53 ms scattered and
-  162 ms clumped. A horde running at a player is the clumped case.
-- **Steering can be spread across ticks.** `FlockingSystem(..., groups=N)`
-  re-decides one group's heading per tick while every agent keeps integrating
-  its position, so nothing stutters and only the decision rate drops. It does
-  not scale as 1/N — the hash rebuild and the integration are paid every tick
-  whatever group an agent is in.
-- **The spatial hash was never the bottleneck.** Rebuilding it for 3,000 agents
-  takes 3.1 ms, which supports the full per-tick rebuild `FlockingSystem`
-  deliberately does. The cost that dominated was `Vector2` arithmetic in the
-  inner loop, ahead of per-neighbour entity and component re-lookup.
+- **Density matters less than the count.** The same 3,000 converging on one point
+  take about 8 ms.
+- **Spreading the steering across ticks saves little.** `FlockingSystem(...,
+  groups=N)` re-decides one group's heading per tick, while every agent keeps
+  moving. Measure before using it.
+- **Past a couple of thousand, use a `Swarm`**, whose agents have no components to
+  read.
