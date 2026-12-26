@@ -24,7 +24,7 @@ import click
 
 from pyguara import __version__
 from pyguara.cli._pillow import pillow_image
-from pyguara.cli.packing import PACKERS
+from pyguara.cli.packing import PACKERS, skyline_pack_turning
 from pyguara.resources.meta import SpritesheetMeta, TextureMeta
 
 if TYPE_CHECKING:
@@ -74,19 +74,22 @@ class PackedSprite:
         page: int = 0,
         offset: tuple[int, int] = (0, 0),
         original_size: tuple[int, int] | None = None,
+        rotated: bool = False,
     ):
         """Initialize packed sprite data.
 
         Args:
             name (str): Sprite identifier (filename without extension).
-            image (Image.Image): The sprite image, trimmed if trimming is on.
+            image (Image.Image): The image as it goes on the page: trimmed if
+                trimming is on, and turned if `rotated`.
             x (int): X position in its page.
             y (int): Y position in its page.
-            width (int): Sprite width.
-            height (int): Sprite height.
+            width (int): Its width on the page.
+            height (int): Its height on the page.
             page: Which page it is on.
             offset: Where the trimmed image sat in the source image.
             original_size: The source image's size. None means untrimmed.
+            rotated: Whether the image was turned a quarter clockwise.
         """
         self.name = name
         self.image = image
@@ -96,7 +99,10 @@ class PackedSprite:
         self.height = height
         self.page = page
         self.offset = offset
-        self.original_size = original_size or (width, height)
+        self.original_size = original_size or (
+            (height, width) if rotated else (width, height)
+        )
+        self.rotated = rotated
 
 
 FITS = ("fixed", "tight", "pot")
@@ -122,6 +128,7 @@ class AtlasGenerator:
         recursive: bool = True,
         packer: str = "skyline",
         extrude: int = 1,
+        rotate: bool = False,
     ):
         """Initialize the atlas generator.
 
@@ -139,10 +146,13 @@ class AtlasGenerator:
                 its edge, so that a scaled or turned sprite blends with its
                 own colour there and not with empty space. No more than
                 `padding` is used.
+            rotate: Let the skyline packer turn a sprite a quarter clockwise
+                where it fits better. Only a sprite or a table draws it.
 
         Raises:
             ValueError: If a size is not positive, padding or `extrude` is
-                negative, `fit` is not one of `FITS`, or `packer` is unknown.
+                negative, `fit` is not one of `FITS`, `packer` is unknown, or
+                `rotate` is asked of another packer than `skyline`.
         """
         if atlas_size <= 0 or (atlas_height is not None and atlas_height <= 0):
             raise ValueError("an atlas page must be at least 1x1 pixel")
@@ -156,6 +166,8 @@ class AtlasGenerator:
             raise ValueError(
                 f"packer must be one of {', '.join(PACKERS)}, not {packer!r}"
             )
+        if rotate and packer != "skyline":
+            raise ValueError(f"only the skyline packer can rotate, not {packer!r}")
         self.atlas_size = atlas_size
         self.atlas_height = atlas_height if atlas_height is not None else atlas_size
         self.padding = padding
@@ -164,6 +176,7 @@ class AtlasGenerator:
         self.recursive = recursive
         self.packer = packer
         self.extrude = min(extrude, padding)
+        self.rotate = rotate
 
     def load_images(
         self,
@@ -306,8 +319,8 @@ class AtlasGenerator:
     ) -> tuple[list[Image.Image], dict[str, Any]]:
         """Pack images into as many pages as they need.
 
-        A sprite with nine-slice insets is never trimmed, since its insets
-        are measured from its edges.
+        A sprite with nine-slice insets is never trimmed or turned, since its
+        insets are measured from its edges.
 
         Args:
             images: List of (name, image) tuples.
@@ -350,16 +363,30 @@ class AtlasGenerator:
         # layout does not depend on the input order.
         if self.packer == "shelf":
             sources.sort(key=lambda source: (-source[0].height, source[2]))
+        elif self.rotate:
+            sources.sort(
+                key=lambda source: (
+                    -max(source[0].size),
+                    -min(source[0].size),
+                    source[2],
+                )
+            )
         else:
             sources.sort(
                 key=lambda source: (-source[0].height, -source[0].width, source[2])
             )
 
         padded: list[tuple[int, int]] = []
+        may_turn: list[bool] = []
         for img, _offset, name, _size in sources:
             width = img.width + self.padding * 2
             height = img.height + self.padding * 2
-            if width > self.atlas_size or height > self.atlas_height:
+            turns = (
+                self.rotate and details.get(name, SpriteDetails()).nine_slice is None
+            )
+            if (width > self.atlas_size or height > self.atlas_height) and not (
+                turns and height <= self.atlas_size and width <= self.atlas_height
+            ):
                 # Both dimensions: a sprite wider than the atlas would
                 # otherwise be clipped by Image.paste while its metadata kept
                 # the full width.
@@ -370,24 +397,37 @@ class AtlasGenerator:
                     f"padding). Try increasing --size or reducing sprite count."
                 )
             padded.append((width, height))
+            may_turn.append(turns)
 
-        placements = PACKERS[self.packer](padded, self.atlas_size, self.atlas_height)
-        packed_sprites = [
-            PackedSprite(
-                name,
-                img,
-                x + self.padding,
-                y + self.padding,
-                img.width,
-                img.height,
-                page=page,
-                offset=offset,
-                original_size=original_size,
+        page_size = (self.atlas_size, self.atlas_height)
+        if self.rotate:
+            placed = skyline_pack_turning(padded, may_turn, *page_size)
+        else:
+            placed = [
+                (placement, False)
+                for placement in PACKERS[self.packer](padded, *page_size)
+            ]
+        packed_sprites = []
+        for (img, offset, name, original_size), ((page, x, y), turned) in zip(
+            sources, placed, strict=True
+        ):
+            if turned:
+                # Pillow counts its angles the other way round.
+                img = img.transpose(pillow_image().Transpose.ROTATE_270)
+            packed_sprites.append(
+                PackedSprite(
+                    name,
+                    img,
+                    x + self.padding,
+                    y + self.padding,
+                    img.width,
+                    img.height,
+                    page=page,
+                    offset=offset,
+                    original_size=original_size,
+                    rotated=turned,
+                )
             )
-            for (img, offset, name, original_size), (page, x, y) in zip(
-                sources, placements, strict=True
-            )
-        ]
         page = max(sprite.page for sprite in packed_sprites)
 
         sizes = [self._page_size(packed_sprites, index) for index in range(page + 1)]
@@ -415,6 +455,7 @@ class AtlasGenerator:
                     "original_size": list(sprite.original_size),
                     "offset": list(sprite.offset),
                     "page": sprite.page,
+                    **({"rotated": True} if sprite.rotated else {}),
                     **_detail_fields(details.get(sprite.name)),
                 }
                 for sprite in sorted(packed_sprites, key=lambda s: s.name)
@@ -948,6 +989,12 @@ def _parse_size(
     "older versions did (default: skyline)",
 )
 @click.option(
+    "--rotate/--no-rotate",
+    default=False,
+    help="Turn a sprite on its side where that packs denser. For atlases "
+    "that only sprites and tables draw from",
+)
+@click.option(
     "--incremental",
     is_flag=True,
     help="Skip the build when the sprites and settings match the last one, "
@@ -969,6 +1016,7 @@ def atlas(
     fit: str,
     recursive: bool,
     packer: str,
+    rotate: bool,
     incremental: bool,
     watch: bool,
 ) -> None:  # noqa: D301  (\b is Click's no-wrap marker; r""" would defeat it)
@@ -999,6 +1047,7 @@ def atlas(
             recursive=recursive,
             packer=packer,
             extrude=extrude,
+            rotate=rotate,
         )
         if (incremental or watch) and metadata is None:
             raise click.UsageError("--incremental and --watch need -m")

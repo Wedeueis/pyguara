@@ -251,8 +251,9 @@ turned and flipped as the whole image would be. Sprites that follow one another
 in the draw order and share a page are drawn in one batch.
 
 Only sprites draw them. A widget takes the page and the region instead:
-`atlas.texture_of(name)` with the region's `rect` as `source_rect`. A `Swarm`
-needs whole textures.
+`atlas.texture_of(name)` with the region's `rect` as `source_rect`. That holds
+for an atlas packed without `--rotate`: a region that is `rotated` lies on its
+side there. A `Swarm` needs whole textures.
 
 A saved scene names the image, not its place on the page, so packing the atlas
 again does not break it. Load the atlas before the scene: a sprite whose atlas

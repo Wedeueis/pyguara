@@ -356,6 +356,7 @@ whose names start with a dot are skipped.
 | `--trim` | off | Cut each sprite's fully transparent border off before packing. |
 | `--recursive/--flat` | recursive | Include subfolders, naming sprites by path. |
 | `--packer` | `skyline` | `skyline` packs mixed sizes densest; `shelf` lays rows as tall as their first sprite, as older versions did. Measured in `docs/guides/performance.md`. |
+| `--rotate` | off | Turn a sprite on its side where that packs denser. See below. |
 | `--incremental` | off | Skip the build when nothing it reads has changed since the one `-m` records. Needs `-m`. |
 | `--watch` | off | Build, then rebuild on every change under `-i` until Ctrl+C. Needs `-m`. |
 | `--fit` | `fixed` | Page size: `fixed` is the full `--size`, `tight` crops to what the page holds, `pot` crops and rounds each side up to a power of two, never past `--size`. |
@@ -373,6 +374,18 @@ trimming changes each region's size, and code that draws a region at its
 rect's size would draw it smaller. A `Sprite` showing `Atlas.image(name)` does
 all of this itself.
 
+### Rotating
+
+With `--rotate`, the skyline may lay a sprite on its side, turned a quarter
+clockwise. Its region then has `rotated`, and its `width` and `height` are
+those of the area on the page; `AtlasRegion.size` is the sprite's own. A
+`Sprite` or a `TableView` turns it back, so nothing else changes for them.
+
+Anything else that draws a region by its `rect`, such as a widget, would show
+it lying down. That is why it is off by default: keep a UI's images in an
+atlas of their own. A nine-slice sprite is never turned. `--packer shelf`
+cannot rotate.
+
 ### Pivots, nine-slices and spritesheets
 
 A sprite's `.meta` sidecar (`hero.png.meta`, the file the resource loaders
@@ -388,7 +401,7 @@ read) adds to its region:
 - `pivot` is in pixels from the source image's top-left, so it holds with
   or without `--trim`.
 - `nine_slice` is `[left, top, right, bottom]`. A nine-slice sprite is
-  never trimmed, since its insets are measured from its edges.
+  never trimmed or turned, since its insets are measured from its edges.
 - A spritesheet is cut row by row, as `SpriteSheet.slice_grid` cuts it, and
   each frame is a region of its own: `goblin/walk/0`, `goblin/walk/1` and so
   on. `sequences` in the metadata lists them in order, and
@@ -452,7 +465,8 @@ the new run no longer needs.
 
 A region's name is the source's path below `-i`, **without extension**,
 with `/` between folders on every platform. `pivot`, `nine_slice` and
-`sequences` appear only when a sidecar gave them. `sprite_count` always equals
+`sequences` appear only when a sidecar gave them, and `rotated` only on a
+region that is. `sprite_count` always equals
 `len(regions)`. `atlas_size` is page 0's size. Metadata
 without `pages`, `offset` or `page`, as older versions wrote it, loads as
 one untrimmed page. A page `image` must be a bare file name; a path is

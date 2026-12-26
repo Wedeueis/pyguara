@@ -79,6 +79,7 @@ class AtlasLoader:
                     page=int(region_data.get("page", 0)),
                     pivot=_optional_pivot(region_data.get("pivot")),
                     nine_slice=_optional_insets(region_data.get("nine_slice")),
+                    rotated=_flag(region_data.get("rotated", False)),
                 )
             except KeyError as e:
                 raise InvalidMetadataError(
@@ -134,6 +135,17 @@ def _int_pair(value: Any) -> tuple[int, int]:
     """Read a two-number list from atlas metadata, as integers."""
     first, second = value
     return int(first), int(second)
+
+
+def _flag(value: Any) -> bool:
+    """Read a region's `rotated`.
+
+    Raises:
+        ValueError: If it is not true or false.
+    """
+    if not isinstance(value, bool):
+        raise ValueError(f"rotated must be true or false, got {value!r}")
+    return value
 
 
 def _optional_pivot(value: Any) -> tuple[float, float] | None:

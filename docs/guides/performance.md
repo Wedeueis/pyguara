@@ -1762,6 +1762,27 @@ small, and fills the last page better in all but two cells, where it is
 within 1%. It costs milliseconds where shelves cost fractions of one, but
 under 90 ms for 3000 sprites is small beside writing the pages out.
 
+`--rotate` lets the skyline lay a sprite on its side, and orders the sprites by
+their longest side. The same kinds of set from another seed, each cell as above:
+
+| Sprites | `--rotate` | 256×256 pages | 512×512 pages | 1024×1024 pages |
+| --- | --- | --- | --- | --- |
+| 400 mixed, 12-100 px | off | 22, 90.6%, 9.5 ms | 6, 93.0%, 7.4 ms | 2, 94.0%, 5.9 ms |
+| | on | **21**, 94.2%, 17.0 ms | 6, 95.8%, 12.0 ms | 2, 93.5%, 12.5 ms |
+| 300 tiles of 36 px, 80 wider or taller | off | 8, 96.0%, 1.7 ms | 2, 95.4%, 1.1 ms | 1, 96.9%, 1.0 ms |
+| | on | 8, 96.0%, 1.9 ms | 2, 95.4%, 1.2 ms | 1, 96.9%, 1.1 ms |
+| 300 tall and thin | off | 7, 90.7%, 5.5 ms | 2, 94.3%, 5.8 ms | 1, 94.4%, 8.4 ms |
+| | on | 7, 93.8%, 8.2 ms | 2, 93.9%, 6.4 ms | 1, 89.3%, 6.9 ms |
+| 400, half wide and half tall | off | 16, 87.5%, 10.6 ms | 4, 91.7%, 8.6 ms | 1, 92.1%, 7.4 ms |
+| | on | **15**, 94.7%, 14.5 ms | 4, 94.3%, 10.3 ms | 1, 91.1%, 9.7 ms |
+| 3000 mixed, 12-68 px | off | 78, 93.4%, 130 ms | 20, 95.4%, 51 ms | 5, 97.5%, 22 ms |
+| | on | **75**, 97.0%, 327 ms | **19**, 96.8%, 214 ms | 5, 96.9%, 160 ms |
+
+It saves a page in twenty where many are needed. Where every sprite is a tile it
+changes nothing, and on a single page it can fill a little worse. The GPU
+renderer draws a turned sprite as any other; the software one turns the image at
+each draw, as it does for any rotated sprite.
+
 MaxRects (best short side fit) was measured on the same sets and not
 kept. It saved a page or two on 256-pixel pages, but filled a cropped
 last page worst of the three (61% on the tiles at 1024) and took up to

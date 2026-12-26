@@ -58,36 +58,62 @@ def skyline_pack(
     Raises:
         ValueError: If a rectangle is larger than a page.
     """
+    upright = [False] * len(sizes)
+    placed = skyline_pack_turning(sizes, upright, page_width, page_height)
+    return [placement for placement, _ in placed]
+
+
+def skyline_pack_turning(
+    sizes: list[tuple[int, int]],
+    may_turn: list[bool],
+    page_width: int,
+    page_height: int,
+) -> list[tuple[Placement, bool]]:
+    """Pack as `skyline_pack` does, laying a rectangle on its side where that is lower.
+
+    Args:
+        sizes: The rectangles, in the order to place them.
+        may_turn: For each, whether it may be turned a quarter.
+        page_width: The width of a page.
+        page_height: The height of a page.
+
+    Returns:
+        Where each went, and whether it is turned: a turned one takes its
+        height across the page and its width down.
+
+    Raises:
+        ValueError: If a rectangle is larger than a page either way.
+    """
     pages: list[list[list[int]]] = []  # per page: segments [x, y, width]
-    placements: list[Placement] = []
-    for width, height in sizes:
-        found = next(
-            (
-                (page, skyline, spot)
-                for page, skyline in enumerate(pages)
+    placed: list[tuple[Placement, bool]] = []
+    for (width, height), turns in zip(sizes, may_turn, strict=True):
+        ways = [(width, height, False)]
+        if turns and width != height:
+            ways.append((height, width, True))
+        for page in range(len(pages) + 1):
+            if page == len(pages):
+                pages.append([[0, 0, page_width]])
+            spots = [
+                (spot[1] + tall, spot[1], spot[0], wide, turned)
+                for wide, tall, turned in ways
                 if (
                     spot := _lowest_spot(
-                        skyline, width, height, page_width, page_height
+                        pages[page], wide, tall, page_width, page_height
                     )
                 )
                 is not None
-            ),
-            None,
-        )
-        if found is None:
-            skyline = [[0, 0, page_width]]
-            pages.append(skyline)
-            spot = _lowest_spot(skyline, width, height, page_width, page_height)
-            if spot is None:
-                raise ValueError(
-                    f"a {width}x{height} rectangle cannot fit a "
-                    f"{page_width}x{page_height} page"
-                )
-            found = (len(pages) - 1, skyline, spot)
-        page, skyline, (x, y) = found
-        _raise_skyline(skyline, x, y + height, width)
-        placements.append((page, x, y))
-    return placements
+            ]
+            if spots:
+                break
+        else:
+            raise ValueError(
+                f"a {width}x{height} rectangle cannot fit a "
+                f"{page_width}x{page_height} page"
+            )
+        bottom, y, x, wide, turned = min(spots)
+        _raise_skyline(pages[page], x, bottom, wide)
+        placed.append(((page, x, y), turned))
+    return placed
 
 
 def _lowest_spot(

@@ -159,11 +159,12 @@ def _batches(
         if index == len(textures):
             textures.append(texture)
         if region is None:
-            frames.append((index, None, texture.width, texture.height, 0.0, 0.0))
+            frames.append((index, None, texture.width, texture.height, 0.0, 0.0, False))
         else:
             rect, offset = region.rect, region.center_offset
             cut = (rect.x, rect.y, rect.width, rect.height)
-            frames.append((index, cut, rect.width, rect.height, offset.x, offset.y))
+            placed_at = (*region.size, offset.x, offset.y)
+            frames.append((index, cut, *placed_at, region.rotated))
 
     bounds = None
     if view.cull:
